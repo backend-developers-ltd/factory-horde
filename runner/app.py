@@ -1,7 +1,5 @@
 """The runner's pieces wired together: one sandbox, the conversations and the builds."""
 
-from __future__ import annotations
-
 import fcntl
 from http.server import ThreadingHTTPServer
 from typing import TextIO
@@ -53,11 +51,16 @@ class Runner:
         )
 
     def stop(self) -> None:
-        """Stop the builds and remove this runner's containers. Does nothing without the lock."""
+        """Stop the turns and builds, remove this runner's containers and free the data folder. A step that
+        fails is logged and the others still run. Does nothing without the lock."""
         if self._lock is None:
             return
-        self.builds.stop()
-        self.sandbox.stop()
+        steps = (("turns", self.conversations.stop), ("builds", self.builds.stop), ("sandbox", self.sandbox.stop))
+        for name, step in steps:
+            try:
+                step()
+            except Exception as error:  # noqa: BLE001 - shutting down goes on whatever one step left
+                log("stop_failed", step=name, error=str(error))
         self._lock.close()
         self._lock = None
         log("runner_stopped")

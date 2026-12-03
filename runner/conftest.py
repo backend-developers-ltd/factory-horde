@@ -1,4 +1,6 @@
-"""Pytest settings for the runner's tests."""
+"""Pytest settings for the runner's package folder."""
 
-# The runner's default data folder: finished builds there hold factories' projects, tests included.
+# runner/data is the runner's default data folder, and factories write code there: every build's project,
+# tests included. Collecting a test imports it, so pytest must never collect anything there: that would run
+# untrusted factory output on this machine.
 collect_ignore = ["data"]

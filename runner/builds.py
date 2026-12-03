@@ -1,7 +1,5 @@
 """Builds: one run of the build command each, a few at once, with their status kept on disk."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import stat
@@ -87,13 +85,32 @@ class Build:
         partial.write_text(json.dumps(record), encoding="utf-8")
         partial.replace(self.folder / "status.json")
 
+    def settle(self) -> bool:
+        """Save the status just set, before anyone can see it; returns whether that worked. Call with the lock
+        held.
+
+        When the status cannot be saved the build fails instead; saving that is best effort, and a restarted
+        runner reports a build still saved as waiting or running as failed too.
+        """
+        try:
+            self.save()
+        except OSError as failure:
+            self.status, self.error = "failed", f"the build's status could not be saved: {failure}"
+            try:
+                self.save()
+            except OSError as again:
+                log("build_not_saved", build=self.id, error=str(again))
+            return False
+        return True
+
     def finish(self, status: str, error: str | None = None) -> None:
-        """Record how the build ended, unless it was cancelled or the runner stopped first."""
+        """Record how the build ended, on disk first, unless it was cancelled or the runner stopped first."""
         with self.lock:
             if self.status not in ACTIVE:
                 return
             self.status, self.error = status, error
-            self.save()
+            self.settle()
+            status, error = self.status, self.error
         log("build_finished", build=self.id, status=status, error=error)
 
     @classmethod
@@ -125,6 +142,7 @@ class Builds:
         self._builds: dict[str, Build] = {}
         self._guard = threading.Lock()
         self._slots = threading.Semaphore(settings.max_builds)
+        self._stopping = False
 
     def load(self) -> None:
         """Read the earlier builds back. A build whose status cannot be read keeps its ID reserved:
@@ -138,13 +156,20 @@ class Builds:
                 log("build_unreadable", build=folder.name, error=str(error))
 
     def stop(self) -> None:
-        """Stop every build still running; a stopped build cannot be continued later."""
-        for build in list(self._builds.values()):
+        """Refuse new builds and stop every build still waiting or running; a stopped build cannot be continued
+        later."""
+        with self._guard:
+            self._stopping = True
+            builds = list(self._builds.values())
+        for build in builds:
             with build.lock:
+                build.stop.set()
                 if build.status in ACTIVE:
                     build.status, build.error = "failed", "the runner stopped during the build"
-                    build.save()
-                build.stop.set()
+                    try:
+                        build.save()
+                    except OSError as error:
+                        log("build_not_saved", build=build.id, error=str(error))
 
     def put(self, build_id: str, body: object) -> tuple[int, dict[str, object]]:
         """PUT /builds/{id}."""
@@ -162,6 +187,8 @@ class Builds:
                     return 409, {"error": "another specification was already built under this id"}
                 with build.lock:
                     return 200, build.view()
+            if self._stopping:
+                return 503, {"error": "the runner is stopping"}
             build = self._create(build_id, specification, digest)
             self._builds[build_id] = build
         threading.Thread(target=self._run, args=(build,), daemon=True).start()
@@ -195,8 +222,13 @@ class Builds:
         with build.lock:
             if build.status in ACTIVE:
                 build.status = "cancelled"
-                build.save()
                 build.stop.set()
+                try:
+                    build.save()
+                except OSError as error:
+                    # The disk still says waiting or running, so after a restart this build reads as failed
+                    # because the runner restarted; until then it is cancelled.
+                    log("build_not_saved", build=build_id, error=str(error))
                 log("build_cancelled", build=build_id)
             return 200, build.view()
 
@@ -232,7 +264,11 @@ class Builds:
             raise BuildUnreadable(str(error)) from error
         if build.status in ACTIVE:
             build.status, build.error = "failed", "the runner restarted during the build"
-            build.save()
+            try:
+                build.save()
+            except OSError as error:
+                # The disk still says waiting or running; the next run reads it as failed again.
+                log("build_not_saved", build=build.id, error=str(error))
         return build
 
     def _create(self, build_id: str, specification: str, digest: str) -> Build:
@@ -264,11 +300,12 @@ class Builds:
                 return
         try:
             with build.lock:
-                if build.status == "cancelled":
+                if build.status not in ACTIVE:
                     return
                 build.status = "running"
                 build.deadline = deadline_after(self.settings.build_seconds)
-                build.save()
+                if not build.settle():
+                    return
             mounts = {"/input": build.folder / "input", "/output": build.folder / "output"}
             log_path = build.folder / "factory.log"
             container = self.sandbox.name("build", build.id)

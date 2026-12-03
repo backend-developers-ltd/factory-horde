@@ -1,7 +1,5 @@
 """The HTTP API: each route hands a request to the conversations or the builds."""
 
-from __future__ import annotations
-
 import json
 import re
 import uuid
@@ -33,6 +31,7 @@ def routes(conversations: Conversations, builds: Builds) -> list[Route]:
     """The whole API; every path carries one ID."""
     return [
         Route("POST", re.compile(r"/conversations/([^/]+)/turns"), conversations.turn, True),
+        Route("GET", re.compile(r"/conversations/([^/]+)/turns/latest"), conversations.latest, False),
         Route("DELETE", re.compile(r"/conversations/([^/]+)"), conversations.forget, False),
         Route("PUT", re.compile(r"/builds/([^/]+)"), builds.put, True),
         Route("GET", re.compile(r"/builds/([^/]+)"), builds.get, False),

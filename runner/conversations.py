@@ -1,16 +1,17 @@
-"""Interview turns: one run of the interview command per turn, and each conversation's /state folder."""
-
-from __future__ import annotations
+"""Interview turns: one run of the interview command per turn in the background, its status kept on disk, and
+each conversation's /state folder."""
 
 import json
 import shutil
 import stat
 import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
 from . import files
+from .builds import deadline_after
 from .log import log
 from .sandbox import INTERVIEW, DockerError, Sandbox
 
@@ -95,11 +96,83 @@ def history(conversation: dict[str, object]) -> list[list[str]]:
     return [[message["role"], message["text"]] for message in messages]
 
 
+@dataclass
+class Turn:
+    """A conversation's latest turn. Its status is kept in the turn folder's status.json."""
+
+    folder: Path
+    status: str = "running"
+    deadline: str | None = None
+    reply: dict[str, object] | None = None
+    error: str | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    stop: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def view(self) -> dict[str, object]:
+        """What GET /conversations/{id}/turns/latest answers. Call with the lock held."""
+        result: dict[str, object] = {"status": self.status}
+        if self.status == "running" and self.deadline is not None:
+            result["deadline"] = self.deadline
+        if self.reply is not None:
+            result["reply"] = self.reply
+        if self.error is not None:
+            result["error"] = self.error
+        return result
+
+    def save(self) -> None:
+        """Keep the status on disk, so a restarted runner still answers how the turn ended."""
+        record = {"status": self.status, "deadline": self.deadline, "reply": self.reply, "error": self.error}
+        partial = self.folder / ".status.json.partial"
+        partial.write_text(json.dumps(record), encoding="utf-8")
+        partial.replace(self.folder / "status.json")
+
+    def finish(self, status: str, reply: dict[str, object] | None = None, error: str | None = None) -> bool:
+        """Record how the running turn ended, on disk first; returns whether that worked. Call with the lock
+        held, so nobody sees the status before it is saved.
+
+        When the status cannot be saved the turn fails instead; saving that is best effort, and a restarted
+        runner reports a turn still saved as running as failed too.
+        """
+        self.status, self.reply, self.error = status, reply, error
+        try:
+            self.save()
+        except OSError as failure:
+            self.status, self.reply, self.error = "failed", None, f"the turn's status could not be saved: {failure}"
+            try:
+                self.save()
+            except OSError as again:
+                log("turn_not_saved", folder=str(self.folder), error=str(again))
+            return False
+        return True
+
+    @classmethod
+    def load(cls, folder: Path) -> Turn:
+        """Read a turn back from its status.json.
+
+        Raises:
+            OSError, ValueError, KeyError: The record is missing or unreadable.
+        """
+        record = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+        return cls(
+            folder=folder,
+            status=record["status"],
+            deadline=record.get("deadline"),
+            reply=record.get("reply"),
+            error=record.get("error"),
+        )
+
+
 class Conversations:
-    """Every conversation's kept /state folder, one subfolder per conversation.
+    """Every conversation's kept /state folder and latest turn, one subfolder per conversation.
 
     A conversation's folder holds `state/` (what the factory kept), `state.json` (the image and history
-    that state belongs to) and `turn/` (the latest turn's input, output and log).
+    that state belongs to) and `turn/` (the latest turn's input, output, log and status.json).
+
+    Locks, always taken in this order: a conversation's lock (only ever tried, never waited for; held from a
+    turn's admission until its end is recorded, and by DELETE), then `_guard` (the maps and `_stopping`), then
+    a turn's lock (its status; held while a new turn is written and while a turn's end is decided, saved and
+    its state kept). A turn's end releases the conversation's lock before the turn's lock, so once a GET can
+    see the end, the next POST or DELETE is accepted.
     """
 
     def __init__(self, folder: Path, sandbox: Sandbox, turn_seconds: float):
@@ -107,34 +180,91 @@ class Conversations:
         self.sandbox = sandbox
         self.turn_seconds = turn_seconds
         self._locks: dict[str, threading.Lock] = {}
-        self._locks_guard = threading.Lock()
+        self._turns: dict[str, Turn] = {}
+        self._guard = threading.Lock()
+        self._stopping = False
+
+    def stop(self) -> None:
+        """Refuse new turns and stop every turn still running; it fails and can be sent again."""
+        with self._guard:
+            self._stopping = True
+            turns = list(self._turns.values())
+        for turn in turns:
+            with turn.lock:
+                if turn.status == "running":
+                    turn.status, turn.error = "failed", "the runner stopped during the turn"
+                    turn.stop.set()
+                    try:
+                        turn.save()
+                    except OSError as error:
+                        log("turn_not_saved", folder=str(turn.folder), error=str(error))
 
     def turn(self, conversation_id: str, body: object) -> tuple[int, dict[str, object]]:
-        """POST /conversations/{id}/turns."""
+        """POST /conversations/{id}/turns: start the turn in the background."""
         if not self.sandbox.interviews:
             return 404, {"error": "this factory does not interview, so build straight from the brief"}
         error = conversation_error(body)
         if error is not None:
             return 400, {"error": error}
         conversation = cast(dict[str, object], body)
+        # One deadline for the whole turn, preparation included: the one shown is the one enforced.
+        ends = time.monotonic() + self.turn_seconds
+        turn = Turn(folder=self.folder / conversation_id / "turn", deadline=deadline_after(self.turn_seconds))
         lock = self._lock(conversation_id)
         if not lock.acquire(blocking=False):
             return 409, {"error": "another turn of this conversation is still running"}
-        started = time.monotonic()
+        # In memory before on disk, so turns/latest never reads this turn's file as one an earlier run left.
+        # Its lock is held until its folder and status are written: a GET or stop() waits for that.
+        with self._guard:
+            if self._stopping:
+                lock.release()
+                return 503, {"error": "the runner is stopping"}
+            self._turns[conversation_id] = turn
+            turn.lock.acquire()
         try:
-            reply = self._run_turn(conversation_id, conversation)
-        except TurnFailed as failure:
-            log(
-                "turn_failed",
-                conversation=conversation_id,
-                seconds=round(time.monotonic() - started),
-                error=str(failure),
+            files.remove(turn.folder)
+            turn.folder.mkdir(parents=True)
+            turn.save()
+            view = turn.view()
+            thread = threading.Thread(
+                target=self._run, args=(conversation_id, conversation, turn, lock, ends), daemon=True
             )
-            return 502, {"error": str(failure)}
-        finally:
+            thread.start()
+        except BaseException:
+            turn.status, turn.error = "failed", "the runner could not start the turn"
+            turn.lock.release()
+            with self._guard:
+                if self._turns.get(conversation_id) is turn:
+                    del self._turns[conversation_id]
             lock.release()
-        log("turn", conversation=conversation_id, seconds=round(time.monotonic() - started), kind=reply["kind"])
-        return 200, reply
+            raise
+        turn.lock.release()
+        log("turn_started", conversation=conversation_id)
+        return 202, view
+
+    def latest(self, conversation_id: str) -> tuple[int, dict[str, object]]:
+        """GET /conversations/{id}/turns/latest."""
+        with self._guard:
+            turn = self._turns.get(conversation_id)
+            if turn is None:
+                folder = self.folder / conversation_id / "turn"
+                if not (folder / "status.json").exists():
+                    return 404, {"error": "this conversation has no turn"}
+                try:
+                    turn = Turn.load(folder)
+                except (OSError, ValueError, KeyError) as error:
+                    log("turn_unreadable", conversation=conversation_id, error=str(error))
+                    return 500, {"error": "the latest turn's status cannot be read"}
+                if turn.status == "running":
+                    # Not one of this process's turns, so an earlier run left it.
+                    turn.status, turn.error = "failed", "the runner restarted during the turn"
+                    try:
+                        turn.save()
+                    except OSError as error:
+                        log("turn_not_saved", folder=str(folder), error=str(error))
+                self._turns[conversation_id] = turn
+        with turn.lock:
+            return 200, turn.view()
 
     def forget(self, conversation_id: str) -> tuple[int, dict[str, object] | None]:
         """DELETE /conversations/{id}."""
@@ -142,41 +272,75 @@ class Conversations:
         if not lock.acquire(blocking=False):
             return 409, {"error": "a turn of this conversation is still running"}
         try:
-            files.remove(self.folder / conversation_id)
+            # The files go before the cached turn, both under the guard, so no GET can read them back.
+            with self._guard:
+                files.remove(self.folder / conversation_id)
+                self._turns.pop(conversation_id, None)
         finally:
             lock.release()
         return 204, None
 
     def _lock(self, conversation_id: str) -> threading.Lock:
-        with self._locks_guard:
+        with self._guard:
             return self._locks.setdefault(conversation_id, threading.Lock())
 
-    def _run_turn(self, conversation_id: str, conversation: dict[str, object]) -> dict[str, object]:
-        """One run of the interview command. A failed turn leaves the kept state as it was.
+    def _run(
+        self, conversation_id: str, conversation: dict[str, object], turn: Turn, lock: threading.Lock, ends: float
+    ) -> None:
+        """Run the turn and end it under its lock: unless stop() failed it first, save how it ended, keep the
+        state of a completed turn, and free the conversation before anyone can see the end."""
+        started = time.monotonic()
+        reply: dict[str, object] | None = None
+        error: str | None = None
+        try:
+            reply = self._run_turn(conversation_id, conversation, turn, ends)
+        except Exception as failure:  # noqa: BLE001 - a turn thread must always leave a final status
+            error = str(failure) if isinstance(failure, TurnFailed) else f"the runner could not run the turn: {failure}"
+        with turn.lock:
+            try:
+                if turn.status == "running":
+                    status = "completed" if reply is not None else "failed"
+                    if turn.finish(status, reply, error) and reply is not None:
+                        self._keep_state(conversation_id, turn.folder / "state", conversation, reply)
+            finally:
+                lock.release()
+            status, error = turn.status, turn.error
+        seconds = round(time.monotonic() - started)
+        if status == "completed" and reply is not None:
+            log("turn", conversation=conversation_id, seconds=seconds, kind=reply["kind"])
+        else:
+            log("turn_failed", conversation=conversation_id, seconds=seconds, error=error)
+
+    def _run_turn(
+        self, conversation_id: str, conversation: dict[str, object], turn: Turn, ends: float
+    ) -> dict[str, object]:
+        """One run of the interview command, ending at ends (time.monotonic()); returns the checked reply.
 
         Raises:
             TurnFailed: The turn produced no usable reply.
         """
-        folder = self.folder / conversation_id
-        turn = folder / "turn"
-        self._prepare(folder, turn, conversation)
-        mounts = {"/input": turn / "input", "/output": turn / "output", "/state": turn / "state"}
+        self._prepare(self.folder / conversation_id, turn.folder, conversation)
+        mounts = {"/input": turn.folder / "input", "/output": turn.folder / "output", "/state": turn.folder / "state"}
         name = self.sandbox.name("turn", conversation_id)
+        remaining = ends - time.monotonic()
+        if remaining <= 0:
+            raise TurnFailed(f"no reply within {self.turn_seconds:g} s")
         try:
-            code, timed_out = self.sandbox.run(name, INTERVIEW, mounts, turn / "factory.log", self.turn_seconds)
+            code, timed_out = self.sandbox.run(
+                name, INTERVIEW, mounts, turn.folder / "factory.log", remaining, turn.stop
+            )
         except DockerError as error:
             raise TurnFailed(str(error)) from error
-        files.unlock(turn / "state")
+        files.unlock(turn.folder / "state")
         if timed_out:
             raise TurnFailed(f"no reply within {self.turn_seconds:g} s")
         if code != 0:
             raise TurnFailed(f"the interview command exited with code {code}")
-        reply = checked_reply(turn / "output" / "reply.json", conversation.get("finish") is True)
+        reply = checked_reply(turn.folder / "output" / "reply.json", conversation.get("finish") is True)
         try:
-            files.plain_entries(turn / "state")
+            files.plain_entries(turn.folder / "state")
         except files.NotPlainFiles:
             raise TurnFailed("the state folder holds something other than plain files and folders") from None
-        self._keep_state(conversation_id, folder, turn / "state", conversation, reply)
         return reply
 
     def _prepare(self, folder: Path, turn: Path, conversation: dict[str, object]) -> None:
@@ -185,9 +349,8 @@ class Conversations:
         Raises:
             TurnFailed: The kept state could not be copied.
         """
-        files.remove(turn)
         for name in ("input", "output"):
-            (turn / name).mkdir(parents=True)
+            (turn / name).mkdir()
         (turn / "input" / "conversation.json").write_text(json.dumps(conversation), encoding="utf-8")
         try:
             if self._state_fits(folder, conversation) and (folder / "state").is_dir():
@@ -199,7 +362,8 @@ class Conversations:
 
     def _state_fits(self, folder: Path, conversation: dict[str, object]) -> bool:
         """Kept state belongs to one image and one history: another image, or a changed brief or earlier
-        answer, starts from an empty folder."""
+        answer, starts from an empty folder. So does a factory message after that history: the state was kept
+        before the latest reply (a turn's completion is saved before its state is kept)."""
         try:
             record: object = json.loads((folder / "state.json").read_text(encoding="utf-8"))
         except OSError, ValueError:
@@ -208,24 +372,25 @@ class Conversations:
             return False
         fields = cast(dict[str, object], record)
         saved = fields.get("history")
-        return (
-            isinstance(saved, list)
-            and fields.get("image") == self.sandbox.image_id
-            and history(conversation)[: len(cast(list[object], saved))] == saved
-        )
+        if not isinstance(saved, list) or fields.get("image") != self.sandbox.image_id:
+            return False
+        messages = history(conversation)
+        kept = len(cast(list[object], saved))
+        return messages[:kept] == saved and all(role != "factory" for role, _ in messages[kept:])
 
     def _keep_state(
-        self, conversation_id: str, folder: Path, state: Path, conversation: dict[str, object], reply: dict[str, object]
+        self, conversation_id: str, state: Path, conversation: dict[str, object], reply: dict[str, object]
     ) -> None:
-        """The turn worked, so its copy becomes the kept state.
+        """The turn completed, so its copy becomes the kept state. Call with the turn's lock held.
 
         Without state.json the folder is never used, so a failure halfway leaves an empty folder for the
         next turn, never a mix of two.
         """
+        folder = self.folder / conversation_id
         record_path = folder / "state.json"
-        record_path.unlink(missing_ok=True)
-        files.remove(folder / "state")
         try:
+            record_path.unlink(missing_ok=True)
+            files.remove(folder / "state")
             state.rename(folder / "state")
             saved = history(conversation) + [["factory", str(reply["text"])]]
             record_path.write_text(json.dumps({"image": self.sandbox.image_id, "history": saved}), encoding="utf-8")

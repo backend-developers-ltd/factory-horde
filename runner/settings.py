@@ -1,7 +1,5 @@
 """The runner's settings, read from the RUNNER_* environment variables."""
 
-from __future__ import annotations
-
 import hashlib
 import os
 from dataclasses import dataclass

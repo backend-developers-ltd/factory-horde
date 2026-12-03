@@ -1,7 +1,7 @@
 """What the runner's tests share: a fake `docker` on PATH that plays the factory container, and a test
 case that starts the runner on it and calls its HTTP API.
 
-Run from the repository root: uv run --frozen --project validator pytest runner -q
+Run from the repository root: uv run --frozen --project validator pytest runner/tests -q
 """
 
 import io
@@ -21,8 +21,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from .app import Runner
-from .settings import Settings
+from ..app import Runner
+from ..settings import Settings
 
 IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
 BRIEF = {"role": "customer", "text": "I want a website for my bakery"}
@@ -170,6 +170,14 @@ class RunnerCase(unittest.TestCase):
         """The turns path of a new conversation, whose ID is kept in conversation_id."""
         self.conversation_id = str(uuid.uuid4())
         return f"/conversations/{self.conversation_id}/turns"
+
+    def take_turn(self, path: str, conversation: object) -> dict[str, Any]:
+        """Post a turn to a turns path, expect 202, and poll turns/latest until it is no longer running."""
+        status, view = self.call("POST", path, conversation)
+        self.assertEqual((status, view["status"]), (202, "running"))
+        views: list[dict[str, Any]] = []
+        wait_for(lambda: views.append(self.call("GET", f"{path}/latest")[1]) or views[-1]["status"] != "running")
+        return views[-1]
 
     def build(self, specification: str = "# Bakery\n") -> str:
         """Start a build and return its ID."""

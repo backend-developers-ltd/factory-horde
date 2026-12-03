@@ -12,20 +12,34 @@ RUNNER_IMAGE=ghcr.io/backend-developers-ltd/fh-miner-pipeline@sha256:... python3
 | `RUNNER_IMAGE` | required | The winning factory image, set by hand for now. Pulled when it is not on the host. |
 | `RUNNER_MINER_HOTKEY` | none | Shown with every build and written into its `task.json`. |
 | `RUNNER_DATA` | `runner/data` | Conversations and builds. One runner per folder: a second runner on the same folder stops at start without touching anything. |
-| `RUNNER_HOST`, `RUNNER_PORT` | `127.0.0.1`, `8080` | The runner has no authentication: only the facilitator's backend may reach it. |
+| `RUNNER_HOST`, `RUNNER_PORT` | `127.0.0.1`, `8080` | The runner has no authentication: only the facilitator's backend may reach it (see below). |
 | `RUNNER_TURN_SECONDS`, `RUNNER_BUILD_SECONDS` | `180`, `3600` | Time limits for a turn and a build. |
 | `RUNNER_MAX_BUILDS` | `2` | Builds that run at once; the rest wait. |
+
+Every host that can reach the runner's address can run builds on its Claude subscription, and read or delete conversations and projects. A private address alone does not stop the other hosts on that network. When the facilitator's backend runs on another machine, also allow the port only from the backend's address with a firewall rule or security group, or reach the runner through an authenticated tunnel such as SSH or WireGuard.
 
 ## API
 
 The facilitator chooses every conversation and build ID, a canonical UUID. Errors come back as `{"error": "..."}`.
 
-- `POST /conversations/{id}/turns` takes `conversation.json` and, after one run of the interview command, answers 200 with `reply.json`, both exactly as in [the interview contract](https://github.com/backend-developers-ltd/factory-horde-demo-miners/blob/master/README.md#the-interview-contract). 400: the conversation breaks the contract. 404: the image has no interview command, so build straight from the brief. 409: another turn of this conversation is still running. 502: the turn failed (exit code, missing or broken reply, bad state folder, time limit); it left no trace, so it can simply be sent again.
-- `DELETE /conversations/{id}` deletes the conversation's state folder: 204.
-- `PUT /builds/{id}` with `{"specification": "..."}` starts the build command, as the validator does: 202. The same request again answers 200 without a second build; another specification under the same ID answers 409.
+- `POST /conversations/{id}/turns` takes `conversation.json`, exactly as in [the interview contract](https://github.com/backend-developers-ltd/factory-horde-demo-miners/blob/master/README.md#the-interview-contract), starts one run of the interview command and answers 202 with the turn's status. 400: the conversation breaks the contract. 404: the image has no interview command, so build straight from the brief. 409: another turn of this conversation is still running; once `turns/latest` shows it `completed` or `failed`, the next turn is accepted. 503: the runner is stopping, so nothing starts.
+- `GET /conversations/{id}/turns/latest` answers the status of the conversation's latest turn; poll it every second or two. 404: the conversation has no turn.
+- `DELETE /conversations/{id}` deletes the conversation's state folder and its latest turn: 204, or 409 while a turn runs. After the 204, `turns/latest` answers 404.
+- `PUT /builds/{id}` with `{"specification": "..."}` starts the build command, as the validator does: 202. The same request again answers 200 without a second build; another specification under the same ID answers 409. 503: the runner is stopping, so no new build starts.
 - `GET /builds/{id}` answers the build's status; poll it every few seconds.
 - `GET /builds/{id}/artifact` answers the project as a zip once the build is `completed`, otherwise 409.
 - `DELETE /builds/{id}` cancels a waiting or running build and answers its status.
+
+A turn's status:
+
+```json
+{ "status": "running", "deadline": "2026-12-03T11:15:00Z" }
+```
+
+- `status` is `running`, `completed` or `failed`. `completed` adds `reply`, the factory's `reply.json` exactly as in the interview contract. `failed` adds `error`: the exit code, a missing or broken reply, a bad state folder, the time limit, the runner stopping, or a status that could not be saved. A failed turn, whatever the reason, leaves the kept state as it was, so it can simply be sent again.
+- `deadline` is fixed when the POST is accepted, and it is the one enforced: copying the kept state and setting up the container's network count against it. If it passes before the container starts, the turn fails with the usual time-limit error and no container runs.
+
+A build's status:
 
 ```json
 {
@@ -35,11 +49,20 @@ The facilitator chooses every conversation and build ID, a canonical UUID. Error
 }
 ```
 
-- `status` is `waiting` (every build slot is busy), `running`, `completed`, `failed` or `cancelled`. `deadline` appears once the build runs, and `error` says why a build failed.
+- `status` is `waiting` (every build slot is busy), `running`, `completed`, `failed` or `cancelled`. `deadline` appears once the build runs, and the time limit counts from then, setting up the network included. `error` says why a build failed, including a status that could not be saved.
 - A build delivers when the command exits 0 and `/output` holds at least one file, and plain files and folders only.
 - Nothing limits the size of a request, a reply, a state folder or a project. Only the two time limits apply.
-- Restarting the runner fails the builds that were still waiting or running. Finished builds stay in `RUNNER_DATA`.
+- Restarting or stopping the runner fails the turns and builds that were still waiting or running. Finished ones stay in `RUNNER_DATA`, so a turn's reply can still be fetched.
 - A build whose folder exists but whose status cannot be read keeps its ID: `PUT` answers 409 and the other calls 500 until the status reads again. A build's files are never replaced.
+
+## What stays on disk
+
+Customer data stays in `RUNNER_DATA` until someone removes it, so count it in storage and backups:
+
+- `conversations/<id>/` for each conversation. `DELETE /conversations/{id}` removes the whole folder.
+  - `turn/` is the latest turn only; each new turn replaces it. It holds `input/conversation.json` (the whole conversation as last sent), `output/` (`reply.json` and anything else the factory wrote there), `status.json` (the turn's status, the reply included) and `factory.log` (the interview command's output). After a failed turn it also holds that turn's copy of `state/`.
+  - `state/` is whatever the factory kept, which may include the conversation or an agent session. `state.json` names the image and the history (who said what) that state belongs to.
+- `builds/<id>/` for each build: `input/specification.md`, `input/task.json`, `output/` (the project), `artifact.zip`, `factory.log` (the build command's output) and `status.json`. The runner never deletes a build: `DELETE /builds/{id}` only cancels it. Removing old builds is the operator's job.
 
 ## Docker
 
@@ -49,10 +72,10 @@ Everything the runner creates in Docker is named `fh-runner-<owner>-…` and lab
 
 ## Code and tests
 
-Each module of the package does one job: `sandbox` (Docker, the image and the proxy), `conversations` (turns and `/state`), `builds`, `files` (checking and zipping what a container left), `server` (the HTTP API), `settings`, and `app`, which wires them together. The offline tests live beside the code, with a fake `docker` standing in for the factory; run them from the repository root:
+Each module of the package does one job: `sandbox` (Docker, the image and the proxy), `conversations` (turns and `/state`), `builds`, `files` (checking and zipping what a container left), `server` (the HTTP API), `settings`, and `app`, which wires them together. The offline tests live in `runner/tests/`, with a fake `docker` standing in for the factory. `runner/conftest.py` keeps pytest and IDEs from collecting anything under `runner/data/`, where factories write code that must never be imported on the host. Run the tests from the repository root:
 
 ```sh
-uv run --frozen --project validator pytest runner -q
+uv run --frozen --project validator pytest runner/tests -q
 ```
 
 ## Running a factory locally
@@ -67,7 +90,7 @@ RUNNER_IMAGE=fh-miner-pipeline:dev python3 -m runner
 
 `--provenance=false` keeps an unchanged image's ID the same between builds, so a rebuild does not drop the conversations' state folders.
 
-In another terminal, start a conversation. Every turn sends the whole conversation: before the next call, add the factory's reply (with `"role": "factory"`) and the customer's next message to `messages`.
+In another terminal, start a conversation and fetch the factory's reply once the turn is `completed`. Every turn sends the whole conversation: before the next call, add the factory's reply (with `"role": "factory"`) and the customer's next message to `messages`.
 
 ```sh
 conversation=$(python3 -c 'import uuid; print(uuid.uuid4())')
@@ -75,6 +98,7 @@ curl -s -X POST "localhost:8080/conversations/$conversation/turns" -d '{
   "protocol_version": 1,
   "messages": [ { "role": "customer", "text": "I want a website for my bakery" } ]
 }'
+curl -s "localhost:8080/conversations/$conversation/turns/latest"  # until "status" is "completed"
 ```
 
 Build an accepted proposal's `specification`, or any specification file, and fetch the project:

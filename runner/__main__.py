@@ -19,6 +19,8 @@ def main() -> int:
     except (KeyError, ValueError) as error:
         print(f"Set RUNNER_IMAGE and check the RUNNER_* numbers: {error}", file=sys.stderr)
         return 2
+    # Temporary, to match our demo miners: their factories run on a Claude subscription token, which the
+    # runner's inference proxy holds.
     if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         print("Set CLAUDE_CODE_OAUTH_TOKEN (see claude setup-token)", file=sys.stderr)
         return 2

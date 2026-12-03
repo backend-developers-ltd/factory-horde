@@ -1,7 +1,5 @@
 """Folders a container leaves behind: making them removable, checking them and zipping them."""
 
-from __future__ import annotations
-
 import os
 import shutil
 import stat

@@ -1,18 +1,17 @@
 """How the runner uses Docker: one network per workload, and only its own containers."""
 
-import threading
 import uuid
 
-from .app import Runner, RunnerBusy
+from ..app import Runner, RunnerBusy
+from ..sandbox import ISOLATED_GATEWAY
+from ..settings import Settings
 from .harness import IMAGE, QUESTION, RunnerCase, wait_for
-from .sandbox import ISOLATED_GATEWAY
-from .settings import Settings
 
 
 class SandboxTests(RunnerCase):
     def test_each_workload_gets_its_own_internal_network_with_only_the_proxy(self):
         self.start()
-        self.call("POST", self.turn_path(), self.conversation())
+        self.take_turn(self.turn_path(), self.conversation())
         sandbox = self.runner.sandbox
         network = sandbox.name("turn", self.conversation_id, "net")
         calls = self.calls()
@@ -29,14 +28,14 @@ class SandboxTests(RunnerCase):
         self.plan("turn", files={"/output/reply.json": QUESTION}, sleep=1)
         self.start(max_builds=2)
         builds = [self.build(), self.build()]
-        turn = threading.Thread(target=self.call, args=("POST", self.turn_path(), self.conversation()))
-        turn.start()
+        path = self.turn_path()
+        self.assertEqual(self.call("POST", path, self.conversation())[0], 202)
         wait_for(lambda: len([call for call in self.calls() if call[0] == "run" and "--detach" not in call]) == 3)
         networks = [
             call[call.index("--network") + 1] for call in self.calls() if call[0] == "run" and "--detach" not in call
         ]
         self.assertEqual(len(set(networks)), 3)
-        turn.join()
+        wait_for(lambda: self.call("GET", f"{path}/latest")[1]["status"] != "running")
         for build_id in builds:
             self.call("DELETE", f"/builds/{build_id}")
 

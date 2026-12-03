@@ -1,7 +1,5 @@
 """Docker: the factory image, the inference proxy and one sandboxed container per call."""
 
-from __future__ import annotations
-
 import os
 import subprocess
 import threading
@@ -91,15 +89,21 @@ class Sandbox:
     ) -> tuple[int, bool]:
         """Run one container of the image to its end, keeping its output in log_path.
 
-        Once timeout passes or stop is set, the container is removed, retrying while Docker may still be
-        creating it. Returns the exit code and whether the time ran out.
+        timeout counts from this call, so setting up the network is part of it. Once it passes or stop is
+        set, the container is removed, retrying while Docker may still be creating it. When the time is up
+        before the container starts, none starts (exit code -1). Returns the exit code and whether the time
+        ran out.
 
         Raises:
             DockerError: The workload's network could not be created.
         """
+        ends = time.monotonic() + timeout
         stop = stop or threading.Event()
         network = self._open_network(name)
         try:
+            remaining = ends - time.monotonic()
+            if remaining <= 0:
+                return -1, True
             command = self._command(name, network, entrypoint, mounts)
             with (
                 log_path.open("wb") as output,
@@ -108,7 +112,7 @@ class Sandbox:
                 timed_out = threading.Event()
 
                 def watch() -> None:
-                    if not stop.wait(timeout):
+                    if not stop.wait(remaining):
                         timed_out.set()
                     while process.poll() is None:
                         docker("rm", "--force", name, check=False)
