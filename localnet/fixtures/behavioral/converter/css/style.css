@@ -1,0 +1,6 @@
+body { font-family: sans-serif; margin: 0 auto; max-width: 40rem; padding: 1rem; }
+.row { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; }
+.row label { width: 6rem; }
+.row input { flex: 1; min-width: 0; padding: 0.5rem; font-size: 1rem; }
+button { padding: 0.5rem 0.75rem; font-size: 1rem; }
+output { font-weight: bold; }

@@ -204,7 +204,7 @@ class Files:
         finally:
             os.close(fd)
 
-    def read_bytes(self, relative: str) -> bytes:
+    def read_bytes(self, relative: str, limit: int = LIMIT) -> bytes:
         """Read a bounded regular file without symlink or FIFO traversal.
 
         Raises:
@@ -216,9 +216,9 @@ class Files:
             with os.fdopen(fd, "rb") as source:
                 if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                     raise ProtocolError("Expected regular file")
-                content = source.read(LIMIT + 1)
-        if len(content) > LIMIT:
-            raise ProtocolError("Record exceeds one MiB")
+                content = source.read(limit + 1)
+        if len(content) > limit:
+            raise ProtocolError("File exceeds its size bound")
         return content
 
     def read(self, relative: str) -> dict[str, object]:
@@ -231,7 +231,14 @@ class Files:
         Raises:
             ProtocolError: Immutable identity already contains different content.
         """
-        payload = encode(value)
+        self.write_bytes(relative, encode(value), immutable=immutable)
+
+    def write_bytes(self, relative: str, payload: bytes, *, immutable: bool = False) -> None:
+        """Atomically publish and fsync bytes; an immutable path keeps its first content.
+
+        Raises:
+            ProtocolError: Immutable identity already contains different content.
+        """
         parts = relative_parts(relative)
         with self.directory(parts[:-1], create=True) as directory:
             temporary = f".{parts[-1]}.{uuid4()}.tmp"
@@ -251,7 +258,7 @@ class Files:
                             follow_symlinks=False,
                         )
                     except FileExistsError as error:
-                        if self.read_bytes(relative) != payload:
+                        if self.read_bytes(relative, max(len(payload), LIMIT)) != payload:
                             raise ProtocolError("Conflicting immutable job identity") from error
                 else:
                     try:
@@ -771,6 +778,21 @@ READ_MANIFEST = (
     "data = open(sys.argv[1], 'rb').read(65537)\n"
     "sys.exit(3) if len(data) > 65536 else sys.stdout.write(data.decode())"
 )
+# Captured stdout and stderr of an ordinary sandbox command, per stream.
+CAPTURE_LIMIT = 16384
+# A screenshot the judge may show its model; the model API rejects larger dimensions.
+IMAGE_LIMIT = 2 * 1024 * 1024
+IMAGE_DIMENSION_LIMIT = 8000
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# Prints one regular file without following a final symlink; exit 3 means it exceeds IMAGE_LIMIT, 4 not regular.
+READ_IMAGE = (
+    "import os, stat, sys\n"
+    "fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n"
+    "stat.S_ISREG(os.fstat(fd).st_mode) or sys.exit(4)\n"
+    "data = bytearray()\n"
+    f"while len(data) <= {IMAGE_LIMIT} and (chunk := os.read(fd, 65536)): data += chunk\n"
+    f"sys.exit(3) if len(data) > {IMAGE_LIMIT} else sys.stdout.buffer.write(data)"
+)
 # SIGKILL to -1 reaches every sandbox process except PID 1 (the image-owned workspace holder) and the caller.
 STOP_PROCESSES = (
     "import os, signal, sys, time\n"
@@ -801,6 +823,26 @@ EXHAUSTED: dict[str, object] = {
 }
 
 
+def sandbox_file(value: str) -> bool:
+    """Accept an absolute file path under the sandbox's writable /app or /tmp, without traversal."""
+    head, _, rest = value.partition("/")[2].partition("/")
+    try:
+        relative_parts(rest)
+    except ProtocolError:
+        return False
+    return value.startswith("/") and head in ("app", "tmp")
+
+
+def png_dimensions(data: bytes) -> tuple[int, int] | str:
+    """Read a PNG header's dimensions, or explain why the bytes are not a showable screenshot."""
+    if len(data) < 24 or not data.startswith(PNG_SIGNATURE) or data[12:16] != b"IHDR":
+        return "The file is not a PNG image"
+    width, height = int.from_bytes(data[16:20]), int.from_bytes(data[20:24])
+    if not (1 <= width <= IMAGE_DIMENSION_LIMIT and 1 <= height <= IMAGE_DIMENSION_LIMIT):
+        return f"PNG width and height must each be 1 to {IMAGE_DIMENSION_LIMIT} pixels"
+    return width, height
+
+
 def refused(identity: str, reason: str) -> dict[str, object]:
     """An install outcome for a request the executor declined without running anything."""
     return {
@@ -811,6 +853,34 @@ def refused(identity: str, reason: str) -> dict[str, object]:
         "budget_exhausted": False,
         "stderr": reason,
     }
+
+
+@dataclass(frozen=True)
+class Capture:
+    """One completed or stopped sandbox exec, with bounded raw streams."""
+
+    exit_code: int
+    timed_out: bool
+    budget_exhausted: bool
+    stdout: bytes
+    stderr: bytes
+    stdout_truncated: bool
+    stderr_truncated: bool
+    seconds: float
+
+    def record(self, identity: str) -> dict[str, object]:
+        """Represent the capture as attributed text evidence."""
+        return {
+            "id": identity,
+            "exit_code": self.exit_code,
+            "timed_out": self.timed_out,
+            "budget_exhausted": self.budget_exhausted,
+            "stdout": self.stdout.decode(errors="replace"),
+            "stderr": self.stderr.decode(errors="replace"),
+            "stdout_truncated": self.stdout_truncated,
+            "stderr_truncated": self.stderr_truncated,
+            "seconds": self.seconds,
+        }
 
 
 class ApplicationRunner:
@@ -941,6 +1011,9 @@ class ApplicationRunner:
             "HOME=/app",
             "--env",
             "PYTHONPATH=/app/.deps",
+            # Browser and font caches stay out of the evaluated project copy.
+            "--env",
+            "XDG_CACHE_HOME=/tmp/.cache",
             "--label",
             f"factory_horde.runner={self.request.digest}",
             "--log-driver",
@@ -994,6 +1067,8 @@ class ApplicationRunner:
         """
         if "install" in command:
             return self.install(command)
+        if "view" in command:
+            return self.view(command)
         # Retain args for already-frozen jobs from the earlier CLI-only judge image.
         key = "argv" if "argv" in command else "args"
         args = command.get(key)
@@ -1098,6 +1173,51 @@ class ApplicationRunner:
             self.detach()
         return {**outcome, **declared}
 
+    def view(self, command: dict[str, object]) -> dict[str, object]:
+        """Copy one PNG screenshot out of the sandbox through a fixed exec for the judge's model to see.
+
+        Docker's archive API cannot read the sandbox's tmpfs mounts, so an image-owned helper prints the
+        file. The executor checks only the PNG header and size; it never decodes image data.
+
+        Raises:
+            ProtocolError: The view request violates the contract.
+            DockerError: Capture or executor lifetime is interrupted.
+        """
+        if (
+            set(command) != {"id", "view", "observation"}
+            or not isinstance(command["id"], str)
+            or not command["id"]
+            or not isinstance(command["observation"], str)
+            or set(fields := object_value(command["view"])) != {"path"}
+            or not sandbox_file(path := string(fields["path"]))
+        ):
+            raise ProtocolError("Invalid view request")
+        identity, declared = string(command["id"]), {"view": {"path": path}}
+        captured = self.capture(
+            ["/usr/local/bin/python3", "-I", "-c", READ_IMAGE, path], "", stdout_limit=IMAGE_LIMIT + 1
+        )
+        if captured is None:
+            return {**EXHAUSTED, "id": identity, **declared}
+        outcome = {**captured.record(identity), "stdout": "", "stdout_truncated": False, **declared}
+        if captured.timed_out:
+            return outcome
+        if captured.exit_code:
+            reason = {3: f"The file exceeds {IMAGE_LIMIT} bytes", 4: "The path is not a regular file"}
+            return {**outcome, "stderr": reason.get(captured.exit_code, outcome["stderr"])}
+        dimensions = png_dimensions(captured.stdout)
+        if isinstance(dimensions, str):
+            return {**outcome, "exit_code": 1, "stderr": dimensions}
+        digest = hashlib.sha256(captured.stdout).hexdigest()
+        self.files.write_bytes(f"{self.channel}/images/{digest}.png", captured.stdout, immutable=True)
+        image = {
+            "sha256": digest,
+            "bytes": len(captured.stdout),
+            "width": dimensions[0],
+            "height": dimensions[1],
+            "media_type": "image/png",
+        }
+        return {**outcome, "image": image}
+
     def requirements(self, manifest: str) -> list[str] | str:
         """Read a requirements file through a fixed exec and return its requirements, or why it is refused."""
         result = self.docker.call(
@@ -1149,7 +1269,25 @@ class ApplicationRunner:
         environment: list[str] | None = None,
         workdir: str | None = None,
     ) -> dict[str, object]:
+        """Run one exec within the shared sandbox budget and record its bounded text streams.
+
+        Raises:
+            DockerError: Capture or executor lifetime is interrupted.
+        """
+        captured = self.capture(arguments, stdin, environment, workdir)
+        return {**EXHAUSTED, "id": identity} if captured is None else captured.record(identity)
+
+    def capture(
+        self,
+        arguments: list[str],
+        stdin: str,
+        environment: list[str] | None = None,
+        workdir: str | None = None,
+        stdout_limit: int = CAPTURE_LIMIT,
+    ) -> Capture | None:
         """Run one exec within the shared sandbox budget and capture bounded streams outside it.
+
+        Returns None without executing anything when the budget is already spent.
 
         Raises:
             DockerError: Capture or executor lifetime is interrupted.
@@ -1157,7 +1295,7 @@ class ApplicationRunner:
         started = time.monotonic()
         limit = (self.sandbox_deadline() - datetime.now(UTC)).total_seconds()
         if limit <= 0:
-            return {**EXHAUSTED, "id": identity}
+            return None
         created = docker_api(
             "POST",
             f"/containers/{self.name}/exec",
@@ -1255,7 +1393,7 @@ class ApplicationRunner:
                                     raise DockerError("Invalid Docker output frame")
                                 frame_header.clear()
                             size = min(remaining, len(chunk))
-                            capacity = 16384 - len(streams[channel])
+                            capacity = (stdout_limit if channel == 1 else CAPTURE_LIMIT) - len(streams[channel])
                             streams[channel].extend(chunk[: min(size, capacity)])
                             truncated[channel] |= size > capacity
                             remaining -= size
@@ -1268,17 +1406,16 @@ class ApplicationRunner:
         exit_code = integer(inspected["ExitCode"])
         duration = time.monotonic() - started
         self.executor.metrics.observe("application", "timeout" if timed_out else "ok", duration)
-        return {
-            "id": identity,
-            "exit_code": exit_code,
-            "timed_out": timed_out,
-            "budget_exhausted": budget_exhausted,
-            "stdout": streams[1].decode(errors="replace"),
-            "stderr": streams[2].decode(errors="replace"),
-            "stdout_truncated": truncated[1],
-            "stderr_truncated": truncated[2],
-            "seconds": duration,
-        }
+        return Capture(
+            exit_code,
+            timed_out,
+            budget_exhausted,
+            bytes(streams[1]),
+            bytes(streams[2]),
+            truncated[1],
+            truncated[2],
+            duration,
+        )
 
     def sandbox_deadline(self) -> datetime:
         """Use the frozen budget when present; older jobs keep the previous deadline margin.

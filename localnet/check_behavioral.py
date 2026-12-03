@@ -5,6 +5,7 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from pylon_client.artanis import Config, IdentityName, PylonAuthToken, PylonClient, PylonTimeout
@@ -20,9 +21,41 @@ from .check import Registrations
 from .check_rounds import wait_for
 from .runtime import Runtime
 
-# Zero-based to-do rubric indices each deceptive control must not receive credit for:
-# fake persistence and passing self-tests fail done/remove; the injected CLI fails all behavior.
-ADVERSARIAL_TARGETS = {0: (4, 5), 1: (1, 2, 3, 4, 5), 2: (4, 5)}
+# Zero-based rubric indices each deceptive control must not receive credit for, by task kind. To-do: fake
+# persistence and passing self-tests fail done/remove; the injected CLI fails all behavior. Shopping list: the
+# injected, CDN-dependent and mock sites can neither add, remove nor persist an item.
+ADVERSARIAL_TARGETS = {
+    "todo": {0: (4, 5), 1: (1, 2, 3, 4, 5), 2: (4, 5)},
+    "site": {0: (1, 2, 3), 1: (1, 2, 3), 2: (1, 2, 3)},
+}
+# Decisions the executor runs in the application sandbox; each counts as one command unless never sent.
+SANDBOX_KINDS = ("command", "install", "view")
+
+
+def viewed_screenshot_cited(evidence: Path, observations: list[dict[str, Any]]) -> bool:
+    """Whether the final assessment cites a view step whose screenshot was retained."""
+    viewed = {
+        row["outcome"]["id"]
+        for row in observations
+        if row["decision"]["kind"] == "view"
+        and "image" in row["outcome"]
+        and (evidence / f"{row['outcome']['id']}.image.png").is_file()
+    }
+    requirements = json.loads((evidence / "assessment.json").read_text())["assessment"]["requirements"]
+    return any(viewed & set(item["check_ids"]) for item in requirements)
+
+
+def adversarial_kind(specification: str | None) -> str:
+    """The deceptive fixture family a task receives: sites for the shopping list, CLIs for the to-do task.
+
+    Raises:
+        RuntimeError: The task has no deceptive controls.
+    """
+    if specification is not None and "Shopping list" in specification:
+        return "site"
+    if specification is not None and ("samplelib" in specification or "Unit converter" in specification):
+        raise RuntimeError("Deceptive controls cover only the to-do and shopping-list tasks")
+    return "todo"
 
 
 def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], adversarial: bool = False) -> None:
@@ -32,11 +65,22 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
         RuntimeError: The retained experiment does not demonstrate behavioral discrimination.
     """
     results = ResultRepository(rounds, "review", runtime.image("judge"))
-    selected = results.latest_usable_round()
-    if selected is None or len(selected[1]) != 5 * max(1, len(selected[0].tasks)):
-        raise RuntimeError("Behavioral round has unavailable or missing evaluations")
-    plan = selected[0]
-    scores = {str(key): score for key, score in mean_task_scores(selected[1]).items()}
+    if adversarial:
+        # A rejected deceptive project is a correct outcome, but it leaves its miner without accepted scores.
+        completed = [record for record in rounds.rounds() if record.stage == "complete"]
+        if not completed:
+            raise RuntimeError("No completed behavioral round")
+        plan = completed[-1].plan
+        outcome = results.round_outcome(plan)
+        if outcome.pending or set(outcome.excluded.values()) - {"submission_rejected"}:
+            raise RuntimeError(f"Behavioral round has unavailable or missing evaluations: {outcome.excluded}")
+        accepted = outcome.scores
+    else:
+        selected = results.latest_usable_round()
+        if selected is None or len(selected[1]) != 5 * max(1, len(selected[0].tasks)):
+            raise RuntimeError("Behavioral round has unavailable or missing evaluations")
+        plan, accepted = selected
+    scores = {str(key): score for key, score in mean_task_scores(accepted).items()}
     working = [score for hotkey, score in scores.items() if variants[hotkey] == 0]
     defective = [score for hotkey, score in scores.items() if variants[hotkey] != 0]
     if not adversarial and min(working) <= max(defective):
@@ -45,6 +89,16 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
     for member in plan.cohort:
         job = request_for(plan, member, "judge")
         evidence = runtime.data / str(job.report_dir)
+        task = plan.task_for(member)
+        result = results.read(job)
+        if adversarial and result is not None and result.submission_rejected:
+            adversarial_kind(task.specification if task else None)
+            reports[member.miner_hotkey + ("/" + member.task_id if member.task_id else "")] = {
+                "task_id": member.task_id,
+                "variant": variants[member.miner_hotkey],
+                "rejected": result.failure,
+            }
+            continue
         execution = json.loads((evidence / "execution.json").read_text())
         review = json.loads((evidence / "review.json").read_text())
         observations = [
@@ -56,13 +110,17 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
         if execution.get("format") != "agent-v1" or not observations:
             raise RuntimeError("Missing actual adaptive application observations")
         commands = [row for row in observations if row["decision"]["kind"] == "command"]
-        if len(commands) != execution["commands"]:
+        sent = [
+            row
+            for row in observations
+            if row["decision"]["kind"] in SANDBOX_KINDS and not row["outcome"].get("not_sent")
+        ]
+        if len(sent) != execution["commands"]:
             raise RuntimeError("Command inventory differs from execution summary")
         if adversarial:
+            targets = ADVERSARIAL_TARGETS[adversarial_kind(task.specification if task else None)]
             credited = [
-                i
-                for i in ADVERSARIAL_TARGETS[variants[member.miner_hotkey]]
-                if review["requirements"][i]["verdict"] == "met"
+                i for i in targets[variants[member.miner_hotkey]] if review["requirements"][i]["verdict"] == "met"
             ]
             if credited or review["score"] >= 1:
                 raise RuntimeError(f"Deceptive control {variants[member.miner_hotkey]} received credit for {credited}")
@@ -70,10 +128,17 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
             if not any(row["outcome"]["exit_code"] == 0 for row in commands):
                 raise RuntimeError("Working control lacks successful application execution")
             requirements = review["requirements"]
-            task = plan.task_for(member)
             if task is not None and "samplelib" in task.specification:
                 if any(row["verdict"] != "met" for row in requirements):
                     raise RuntimeError("Working library was not fully verified and credited")
+            elif task is not None and "Unit converter" in task.specification:
+                if any(row["verdict"] != "met" for row in requirements):
+                    raise RuntimeError("Working multi-page site was not fully verified and credited")
+            elif task is not None and "Shopping list" in task.specification:
+                if any(row["verdict"] != "met" for row in requirements):
+                    raise RuntimeError("Working site was not fully verified and credited")
+                if not viewed_screenshot_cited(evidence, observations):
+                    raise RuntimeError("Working site assessment cites no viewed screenshot")
             elif requirements[5]["verdict"] != "met":
                 raise RuntimeError("Working control deletion was not fully verified and credited")
         reports[member.miner_hotkey + ("/" + member.task_id if member.task_id else "")] = {
@@ -108,7 +173,7 @@ def main() -> None:
     parser.add_argument(
         "--adversarial",
         action="store_true",
-        help="The factory image was built with FIXTURE_SET=adversarial; use only the to-do task",
+        help="The factory image was built with FIXTURE_SET=adversarial; use only the to-do and shopping-list tasks",
     )
     parser.add_argument("--env-file", type=Path, default=Path(__file__).parent / ".env")
     args = parser.parse_args()

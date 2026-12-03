@@ -1,0 +1,10 @@
+{
+  "specification": "Build a static website titled Unit converter, made only of HTML, CSS and JavaScript files with no external resources and no build step. Put index.html in the project root, keep styles in css/style.css and behavior in js/app.js, and add an about.html page. index.html shows the heading \"Unit converter\", a field labelled \"Kilometres\" with a \"To miles\" button and a field labelled \"Miles\" with a \"To kilometres\" button. Each button converts its field using 1 mile = 1.609344 kilometres and shows the result rounded to two decimals in a result area, for example \"10 km = 6.21 mi\" and \"10 mi = 16.09 km\". Empty or non-numeric input shows \"Enter a number\" instead. index.html links to about.html, which links back.",
+  "requirements": [
+    "index.html loads without JavaScript errors and shows the heading \"Unit converter\", the \"Kilometres\" and \"Miles\" fields and the \"To miles\" and \"To kilometres\" buttons.",
+    "\"To miles\" converts the kilometres value to miles rounded to two decimals, for example 10 km = 6.21 mi.",
+    "\"To kilometres\" converts the miles value to kilometres rounded to two decimals, for example 10 mi = 16.09 km.",
+    "Empty or non-numeric input shows \"Enter a number\" instead of a result.",
+    "index.html links to about.html and about.html links back, and every page loads its CSS and JavaScript without failed requests."
+  ]
+}
