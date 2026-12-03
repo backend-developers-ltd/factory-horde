@@ -2,7 +2,7 @@
 name = "miner"
 version = "0.1.0"
 description = "One-shot FactoryHorde GHCR image submission through Pylon."
-requires-python = ">=3.14"
+requires-python = "~=3.14.0"
 dependencies = [
     "bittensor-pylon-client==2.5.0",
     "click>=8.3.2",

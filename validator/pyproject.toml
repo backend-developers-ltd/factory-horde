@@ -2,7 +2,7 @@
 name = "validator"
 version = "0.1.0"
 description = "Nexus-based Bittensor subnet validator."
-requires-python = ">=3.14"
+requires-python = "~=3.14.0"
 dependencies = [
     "attrs>=26.1.0", # previously this was required for Nexus (litestar needed it) #TODO: See if this is still the case
     "bittensor-nexus-library",
