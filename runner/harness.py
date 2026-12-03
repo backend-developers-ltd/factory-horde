@@ -1,0 +1,190 @@
+"""What the runner's tests share: a fake `docker` on PATH that plays the factory container, and a test
+case that starts the runner on it and calls its HTTP API.
+
+Run from the repository root: uv run --frozen --project validator pytest runner -q
+"""
+
+import io
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from .app import Runner
+from .settings import Settings
+
+IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
+BRIEF = {"role": "customer", "text": "I want a website for my bakery"}
+QUESTION = {
+    "protocol_version": 1,
+    "kind": "question",
+    "text": "What should a visitor be able to do?",
+    "suggestions": ["Hours"],
+}
+
+# Records each call. A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines,
+# writes its files into the mounted folders, then sleeps until its time is up or `docker rm` removes it.
+FAKE_DOCKER = f"""#!{sys.executable}
+import json, os, sys, time
+from pathlib import Path
+
+args = sys.argv[1:]
+home = Path(os.environ["FAKE_DOCKER_DIR"])
+with (home / "calls.jsonl").open("a") as out:
+    out.write(json.dumps(args) + "\\n")
+if args[0] == "image":
+    print("sha256:" + os.environ.get("FAKE_IMAGE_ID", "first"))
+elif args[0] == "create":
+    print("probe")
+elif args[0] == "cp" and os.environ.get("FAKE_NO_INTERVIEW"):
+    message = "Could not find the file /usr/local/bin/factory-horde-interview in container probe"
+    sys.exit("Error response from daemon: " + message)
+elif args[0] == "rm":
+    for name in args[1:]:
+        (home / ("removed-" + name)).touch()
+elif args[0] == "run" and "--detach" not in args:
+    name = args[args.index("--name") + 1]
+    interview = args[args.index("--entrypoint") + 1].endswith("interview")
+    mounts = {{}}
+    for index, arg in enumerate(args):
+        if arg == "--mount":
+            fields = dict(part.split("=", 1) for part in args[index + 1].split(",") if "=" in part)
+            mounts[fields["dst"]] = fields["src"]
+    plan = json.loads(os.environ["FAKE_TURN" if interview else "FAKE_BUILD"])
+    if "/state" in mounts:
+        state = Path(mounts["/state"])
+        seen = sorted(str(path.relative_to(state)) for path in state.rglob("*"))
+        (home / "state-seen.json").write_text(json.dumps(seen))
+    for line in plan.get("lines", []):
+        print(line, flush=True)
+    for target, content in plan.get("files", {{}}).items():
+        mount, _, relative = target[1:].partition("/")
+        path = Path(mounts["/" + mount], relative)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content if isinstance(content, str) else json.dumps(content))
+    for target, source in plan.get("links", {{}}).items():
+        mount, _, relative = target[1:].partition("/")
+        Path(mounts["/" + mount], relative).symlink_to(source)
+    deadline = time.monotonic() + plan.get("sleep", 0)
+    while time.monotonic() < deadline:
+        if (home / ("removed-" + name)).exists():
+            sys.exit(137)
+        time.sleep(0.05)
+    sys.exit(plan.get("exit", 0))
+"""
+
+
+def wait_for(condition: Callable[[], object], seconds: float = 10) -> None:
+    """Poll condition until it holds.
+
+    Raises:
+        AssertionError: It still does not hold after seconds.
+    """
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out waiting")
+        time.sleep(0.05)
+
+
+class RunnerCase(unittest.TestCase):
+    """A test case with the fake docker on PATH and helpers to start the runner and call its API."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.fake = self.root / "docker"
+        for folder in (self.root / "bin", self.fake):
+            folder.mkdir()
+        docker = self.root / "bin" / "docker"
+        docker.write_text(FAKE_DOCKER)
+        docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
+        environment = {
+            "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_DOCKER_DIR": str(self.fake),
+            "FAKE_TURN": json.dumps({"files": {"/output/reply.json": QUESTION}}),
+            "FAKE_BUILD": json.dumps({"files": {"/output/index.html": "<h1>Bakery</h1>"}}),
+        }
+        # The runner logs to stdout; the tests keep that out of their own output.
+        for patcher in (patch.dict(os.environ, environment), patch("sys.stdout", io.StringIO())):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def start(self, **settings: Any) -> None:
+        """Start a runner on the fake docker with these Settings fields, and serve its API on a free port."""
+        self.runner = Runner(Settings(image=IMAGE, data=self.root / "data", **settings))
+        self.runner.start()
+        server = self.runner.serve("127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(self.runner.stop)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(self, method: str, path: str, body: object = None) -> tuple[int, Any]:
+        """One API call: the status and the decoded JSON body, or the raw bytes of anything else."""
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(self.base + path, data=data, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                status, raw, kind = response.status, response.read(), response.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as error:
+            with error:
+                status, raw, kind = error.code, error.read(), error.headers.get("Content-Type", "")
+        return status, json.loads(raw) if kind == "application/json" else raw
+
+    def plan(self, kind: str, **plan: object) -> None:
+        """What the fake docker's next turn or build container does."""
+        os.environ[f"FAKE_{kind.upper()}"] = json.dumps(plan)
+
+    def calls(self) -> list[list[str]]:
+        """Every docker command so far, as its arguments."""
+        path = self.fake / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def workload_runs(self, entrypoint: str) -> list[list[str]]:
+        """The `docker run` commands that ran this entrypoint."""
+        return [call for call in self.calls() if call[0] == "run" and entrypoint in call]
+
+    def state_seen(self) -> list[str]:
+        """The files the latest turn found in its /state folder."""
+        return json.loads((self.fake / "state-seen.json").read_text())
+
+    def conversation(self, *messages: Mapping[str, object], **changes: object) -> dict[str, object]:
+        """A conversation.json starting with the brief, followed by messages."""
+        return {"protocol_version": 1, "finish": False, "messages": [BRIEF, *messages], **changes}
+
+    def turn_path(self) -> str:
+        """The turns path of a new conversation, whose ID is kept in conversation_id."""
+        self.conversation_id = str(uuid.uuid4())
+        return f"/conversations/{self.conversation_id}/turns"
+
+    def build(self, specification: str = "# Bakery\n") -> str:
+        """Start a build and return its ID."""
+        build_id = str(uuid.uuid4())
+        status, _ = self.call("PUT", f"/builds/{build_id}", {"specification": specification})
+        self.assertEqual(status, 202)
+        return build_id
+
+    def wait_until_finished(self, build_id: str) -> dict[str, Any]:
+        """Poll the build until it is neither waiting nor running, and return its last view."""
+        views: list[dict[str, Any]] = []
+        wait_for(
+            lambda: (
+                views.append(self.call("GET", f"/builds/{build_id}")[1])
+                or views[-1]["status"] not in ("waiting", "running")
+            )
+        )
+        return views[-1]

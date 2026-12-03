@@ -1,0 +1,21 @@
+# The runner's copy of the validator's inference proxy (envs/deployed/docker-compose.yml).
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	handle /healthz {
+		respond "ok" 200
+	}
+	handle /v1/messages* {
+		reverse_proxy https://api.anthropic.com {
+			header_up Authorization "Bearer {env.CLAUDE_CODE_OAUTH_TOKEN}"
+			header_up -x-api-key
+			flush_interval -1
+		}
+	}
+	handle {
+		respond 404
+	}
+}

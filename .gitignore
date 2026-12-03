@@ -7,3 +7,6 @@ __pycache__/
 !.env.example
 
 /localnet/tasks/
+
+# The runner's conversations and builds (runner/README.md).
+/runner/data/
