@@ -197,41 +197,13 @@ interview turns, build syncs and archive downloads and asks the runner to forget
    `/root/domains/facilitator/facilitator`.
    `deploy.sh` keeps it; when it is recreated, for example by `docker compose down`, check its subnet again.
 
-**On another machine**, reach the runner only through an authenticated tunnel:
+**On another machine**, only the facilitator's host may reach the runner's port:
 
-- SSH: the runner keeps its default `127.0.0.1:8080`, and a tunnel kept running on the facilitator's host forwards
-  the bridge address to it. `FACTORY_RUNNER_URL` and the firewall rule are the same as for a runner on the
-  facilitator's host. On the runner's machine, give the tunnel a user of its own with a login shell of
-  `/usr/sbin/nologin` and only the facilitator host's key in its `~/.ssh/authorized_keys`, limited to the runner's
-  port:
-
-  ```
-  restrict,port-forwarding,permitopen="127.0.0.1:8080",command="/usr/sbin/nologin" ssh-ed25519 AAAA… facilitator
-  ```
-
-  On the facilitator's host, keep the tunnel running with a systemd service, for example
-  `/etc/systemd/system/factory-runner-tunnel.service`, with the runner host's key pinned in its own `known_hosts`:
-
-  ```ini
-  [Unit]
-  Description=SSH tunnel to the FactoryHorde runner
-  Requires=docker.service
-  After=docker.service network-online.target
-  Wants=network-online.target
-
-  [Service]
-  ExecStart=/usr/bin/ssh -NT -i /root/.ssh/runner_tunnel -o IdentitiesOnly=yes -o BatchMode=yes \
-      -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-      -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/runner_tunnel_known_hosts \
-      -L 172.17.0.1:8080:127.0.0.1:8080 <tunnel user>@<runner host>
-  Restart=always
-  RestartSec=5
-
-  [Install]
-  WantedBy=multi-user.target
-  ```
-
-  It needs Docker running, since it listens on Docker's bridge address.
+- Private network: when the two hosts share a private network, such as a Linode VLAN, that no other host is on,
+  and the provider's firewall closes the runner's machine to the internet, set `RUNNER_HOST` to the runner's private
+  address, allow the port on the runner's machine only from the facilitator host's private address, and set
+  `FACTORY_RUNNER_URL=http://<runner private address>:8080`. The facilitator's containers reach it from the host's
+  private address.
 - WireGuard: set `RUNNER_HOST` to the runner's WireGuard address, allow the port on the runner's machine only from
   the facilitator host's WireGuard address, and set `FACTORY_RUNNER_URL=http://<runner WireGuard address>:8080`.
 

@@ -61,7 +61,7 @@ ReadWritePaths=/var/lib/factory-horde-runner
 WantedBy=multi-user.target
 ```
 
-To update the runner or switch the factory, check out another commit in `/opt/factory-horde-runner/src` or change `RUNNER_IMAGE`, then `systemctl restart factory-horde-runner`. The runner logs to the journal (`journalctl -u factory-horde-runner`). When the facilitator runs on another machine, it reaches the runner through a tunnel, as the facilitator's README describes in [Reaching the factory runner](../facilitator/README.md#reaching-the-factory-runner).
+To update the runner or switch the factory, check out another commit in `/opt/factory-horde-runner/src` or change `RUNNER_IMAGE`, then `systemctl restart factory-horde-runner`. The runner logs to the journal (`journalctl -u factory-horde-runner`). When the facilitator runs on another machine, it reaches the runner over a private network or WireGuard, as the facilitator's README describes in [Reaching the factory runner](../facilitator/README.md#reaching-the-factory-runner).
 
 ## API
 
