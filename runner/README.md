@@ -77,7 +77,7 @@ Everything the runner creates in Docker is named `fh-runner-<owner>-…` and lab
 
 ## Code and tests
 
-Each module of the package does one job: `sandbox` (Docker, the image and the proxy), `conversations` (turns and `/state`), `builds`, `files` (checking and zipping what a container left), `server` (the HTTP API), `settings`, and `app`, which wires them together. The offline tests live in `runner/tests/`, with a fake `docker` standing in for the factory. `runner/conftest.py` keeps pytest and IDEs from collecting anything under `runner/data/`, where factories write code that must never be imported on the host. Run the tests from the repository root:
+Each module of the package does one job: `sandbox` (Docker, the image and the proxy), `conversations` (turns and `/state`), `builds`, `files` (checking and zipping what a container left), `server` (the HTTP API), `settings`, and `app`, which wires them together. The offline tests live in `runner/tests/`, with a fake `docker` standing in for the factory. `runner/conftest.py` keeps pytest and IDEs from collecting anything under `runner/data/`, where factories write code that must never be imported on the host. CI runs these tests together with ruff and basedpyright on the package. Run the tests from the repository root:
 
 ```sh
 uv run --frozen --project validator pytest runner/tests -q

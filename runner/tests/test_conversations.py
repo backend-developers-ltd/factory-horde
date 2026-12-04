@@ -138,9 +138,10 @@ class ConversationTests(RunnerCase):
 
     def test_turn_over_time_fails_and_removes_the_container(self):
         self.plan("turn", files={"/output/reply.json": QUESTION}, sleep=10)
-        self.start(turn_seconds=0.3)
+        # Long enough for the container to start on a slow machine: the limit also covers the network setup.
+        self.start(turn_seconds=3)
         view = self.take_turn(self.turn_path(), self.conversation())
-        self.assertEqual(view, {"status": "failed", "error": "no reply within 0.3 s"})
+        self.assertEqual(view, {"status": "failed", "error": "no reply within 3 s"})
         self.assertIn(["rm", "--force", self.runner.sandbox.name("turn", self.conversation_id)], self.calls())
 
     def test_second_turn_of_a_conversation_at_the_same_time_is_refused(self):
