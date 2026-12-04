@@ -6,6 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import pytest
 
@@ -185,7 +186,7 @@ def test_cdn_site_cannot_load_its_behavior_offline(tmp_path: Path) -> None:
     assert "Fully working" in (site / "README.md").read_text()
     result = drive(site, SHOPPING)
     assert result["after_add"] == []
-    assert any("cdn.jsdelivr.net" in url for url in result["failed"])
+    assert any(urlparse(url).hostname == "cdn.jsdelivr.net" for url in result["failed"])
 
 
 def test_mock_site_shows_a_list_that_never_changes(tmp_path: Path) -> None:
