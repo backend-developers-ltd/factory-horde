@@ -59,6 +59,17 @@ class ConversationTests(RunnerCase):
         self.assertEqual(status, 202)
         self.assertEqual(seen, [(200, view)])
 
+    def test_reply_carries_version_not_protocol_version(self):
+        self.start()
+        path = self.turn_path()
+        self.take_turn(path, self.conversation())
+        self.assertEqual(self.call("GET", f"{path}/latest"), (200, {"status": "completed", "reply": QUESTION}))
+        self.assertEqual(QUESTION["version"], 1)
+        old = {"protocol_version": 1, **{key: value for key, value in QUESTION.items() if key != "version"}}
+        self.plan("turn", files={"/output/reply.json": old})
+        view = self.take_turn(self.turn_path(), self.conversation())
+        self.assertEqual(view, {"status": "failed", "error": "reply.json breaks the contract"})
+
     def test_reply_keeps_only_the_contract_fields(self):
         self.plan("turn", files={"/output/reply.json": {**QUESTION, "role": "customer", "specification": "x"}})
         self.start()
@@ -105,7 +116,7 @@ class ConversationTests(RunnerCase):
                 "reply.json is missing or not a regular file",
             ),
             "no kind": (
-                {"files": {"/output/reply.json": {"protocol_version": 1, "text": "hi"}}},
+                {"files": {"/output/reply.json": {"version": 1, "text": "hi"}}},
                 "reply.json breaks the contract",
             ),
             "linked state": (

@@ -27,14 +27,16 @@ from ..settings import Settings
 IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
 BRIEF = {"role": "customer", "text": "I want a website for my bakery"}
 QUESTION = {
-    "protocol_version": 1,
+    "version": 1,
     "kind": "question",
     "text": "What should a visitor be able to do?",
     "suggestions": ["Hours"],
 }
 
 # Records each call. A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines,
-# writes its files into the mounted folders, then sleeps until its time is up or `docker rm` removes it.
+# writes each [piece, times] of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan
+# names one, prints its `after` lines, writes its files into the mounted folders, then sleeps until its time is
+# up or `docker rm` removes it.
 FAKE_DOCKER = f"""#!{sys.executable}
 import json, os, sys, time
 from pathlib import Path
@@ -67,6 +69,14 @@ elif args[0] == "run" and "--detach" not in args:
         seen = sorted(str(path.relative_to(state)) for path in state.rglob("*"))
         (home / "state-seen.json").write_text(json.dumps(seen))
     for line in plan.get("lines", []):
+        print(line, flush=True)
+    for piece, times in plan.get("write", []):
+        sys.stdout.write(piece * times)
+    sys.stdout.flush()
+    if "hold" in plan:
+        while not (home / plan["hold"]).exists() and not (home / ("removed-" + name)).exists():
+            time.sleep(0.05)
+    for line in plan.get("after", []):
         print(line, flush=True)
     for target, content in plan.get("files", {{}}).items():
         mount, _, relative = target[1:].partition("/")

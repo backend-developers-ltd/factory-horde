@@ -45,13 +45,18 @@ A build's status:
 {
   "status": "running",
   "factory": { "miner_hotkey": "5F…", "image": "ghcr.io/…@sha256:…" },
-  "deadline": "2026-12-03T11:15:00Z"
+  "deadline": "2026-12-03T11:15:00Z",
+  "progress": [
+    { "time": "2026-12-03T10:15:00Z", "text": "Planning the project" },
+    { "time": "2026-12-03T10:21:30Z", "text": "Writing the code" }
+  ]
 }
 ```
 
 - `status` is `waiting` (every build slot is busy), `running`, `completed`, `failed` or `cancelled`. `deadline` appears once the build runs, and the time limit counts from then, setting up the network included. `error` says why a build failed, including a status that could not be saved.
+- `progress` is what the factory reported while it ran, in the order it printed it, and `[]` when it reported nothing. A factory reports progress by printing a line that is exactly one JSON object, `{"event": "progress", "text": "Planning the project"}`, on stdout or stderr; any other line only goes to `factory.log`, and so does a line longer than 64 KiB. `text` is stripped of surrounding whitespace and cut to 500 characters, and must not be empty; `time` is when the runner saw the line, in UTC like `deadline`. A build keeps at most 500 entries and ignores later progress lines. The runner reads the log about twice a second and saves new entries in `status.json` before a `GET` shows them, so they stay with the finished build and after a restart. Only builds have progress; turns do not.
 - A build delivers when the command exits 0 and `/output` holds at least one file, and plain files and folders only.
-- Nothing limits the size of a request, a reply, a state folder or a project. Only the two time limits apply.
+- Nothing limits the size of a request, a reply, a state folder or a project. Besides the two time limits, only the limits on `progress` apply.
 - Restarting or stopping the runner fails the turns and builds that were still waiting or running. Finished ones stay in `RUNNER_DATA`, so a turn's reply can still be fetched.
 - A build whose folder exists but whose status cannot be read keeps its ID: `PUT` answers 409 and the other calls 500 until the status reads again. A build's files are never replaced.
 

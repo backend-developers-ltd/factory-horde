@@ -4,10 +4,11 @@ import hashlib
 import json
 import stat
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import BinaryIO, cast
 
 from . import files
 from .log import log
@@ -20,6 +21,13 @@ ROUND_ID = "00000000-0000-4000-8000-000000000001"
 JUDGE_JOB_ID = "00000000-0000-4000-8000-000000000003"
 PLACEHOLDER_HOTKEY = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
 ACTIVE = ("waiting", "running")
+# The facilitator refuses a status with more progress entries or a longer text, so both limits are hard.
+PROGRESS_ENTRIES = 500
+PROGRESS_TEXT = 500
+# A longer line is never progress, so at most this much of an unfinished line is kept while following the log.
+PROGRESS_LINE_BYTES = 64 * 1024
+PROGRESS_CHUNK_BYTES = 64 * 1024
+PROGRESS_POLL_SECONDS = 0.5
 
 
 class ProjectRejected(Exception):
@@ -30,10 +38,33 @@ class BuildUnreadable(Exception):
     """A build's folder exists, but its status cannot be read."""
 
 
+def utc_text(moment: datetime) -> str:
+    """A UTC moment as the status JSON shows it, to the second."""
+    return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
 def deadline_after(seconds: float) -> str:
     """The UTC time seconds from now, as the status JSON shows it."""
-    moment = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=seconds)
-    return moment.isoformat().replace("+00:00", "Z")
+    return utc_text(datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=seconds))
+
+
+def progress_text(line: bytes) -> str | None:
+    """The text of a progress line, `{"event": "progress", "text": "..."}`, stripped and cut to PROGRESS_TEXT
+    characters; None for any other line."""
+    line = line.strip()
+    if not line.startswith(b"{") or len(line) > PROGRESS_LINE_BYTES:
+        return None
+    try:
+        document: object = json.loads(line)
+    except ValueError, RecursionError:
+        return None
+    if not isinstance(document, dict):
+        return None
+    fields = cast(dict[str, object], document)
+    text = fields.get("text")
+    if fields.get("event") != "progress" or not isinstance(text, str) or not text.strip():
+        return None
+    return text.strip()[:PROGRESS_TEXT]
 
 
 def deliver(output: Path, artifact: Path) -> None:
@@ -66,6 +97,8 @@ class Build:
     status: str = "waiting"
     deadline: str | None = None
     error: str | None = None
+    # Only ever replaced, never changed in place, so a view taken under the lock stays as it was.
+    progress: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
@@ -74,6 +107,7 @@ class Build:
         result: dict[str, object] = {"status": self.status, "factory": self.factory}
         if self.deadline is not None:
             result["deadline"] = self.deadline
+        result["progress"] = self.progress
         if self.error is not None:
             result["error"] = self.error
         return result
@@ -129,7 +163,116 @@ class Build:
             status=record["status"],
             deadline=record.get("deadline"),
             error=record.get("error"),
+            progress=record.get("progress", []),
         )
+
+
+class ProgressFollower:
+    """Follows a running build's factory.log from where it last read and turns its progress lines into the
+    build's progress, saved with its status about every PROGRESS_POLL_SECONDS.
+
+    The log is the factory's untrusted output, so memory stays bounded: it is read in chunks, and of a line
+    longer than PROGRESS_LINE_BYTES only the fact that it is too long is kept. Nothing here can fail the build:
+    a failure is logged and following stops, and a save that fails keeps the new entries out of the build until
+    a later save works.
+    """
+
+    def __init__(self, build: Build, log_path: Path):
+        self.build = build
+        self.log_path = log_path
+        self._ended = threading.Event()
+        self._thread = threading.Thread(target=self._follow, daemon=True)
+        self._partial = b""
+        self._too_long = False
+        self._pending: list[dict[str, str]] = []
+        self._seen = len(build.progress)
+        self._full = False
+        self._saved_at = time.monotonic()
+
+    def start(self) -> None:
+        """Start following in the background."""
+        self._thread.start()
+
+    def finish(self) -> None:
+        """The build's container has exited: read what the log still holds, save it and stop."""
+        self._ended.set()
+        self._thread.join()
+
+    def _follow(self) -> None:
+        handle = None
+        try:
+            while True:
+                ended = self._ended.wait(PROGRESS_POLL_SECONDS)
+                if handle is None and self.log_path.exists():
+                    handle = self.log_path.open("rb")
+                if handle is not None:
+                    self._read(handle, ended)
+                self._save()
+                if ended or self._full:
+                    return
+        except Exception as error:  # noqa: BLE001 - progress never stops the build
+            log("progress_failed", build=self.build.id, error=str(error))
+        finally:
+            if handle is not None:
+                handle.close()
+
+    def _read(self, handle: BinaryIO, ended: bool) -> None:
+        """Take every line written since the last read; once the container has exited, its last unfinished
+        line too."""
+        while not self._full:
+            chunk = handle.read(PROGRESS_CHUNK_BYTES)
+            if not chunk:
+                break
+            self._take(chunk)
+            if time.monotonic() - self._saved_at >= PROGRESS_POLL_SECONDS:
+                self._save()
+        if ended and not self._too_long and not self._full:
+            self._line(self._partial)
+            self._partial = b""
+
+    def _take(self, chunk: bytes) -> None:
+        data = self._partial + chunk
+        start = 0
+        while not self._full:
+            end = data.find(b"\n", start)
+            if end < 0:
+                break
+            if self._too_long:
+                self._too_long = False
+            else:
+                self._line(data[start:end])
+            start = end + 1
+        rest = data[start:]
+        if self._too_long or len(rest) > PROGRESS_LINE_BYTES:
+            self._too_long, rest = True, b""
+        self._partial = rest
+
+    def _line(self, line: bytes) -> None:
+        text = progress_text(line)
+        if text is None:
+            return
+        if self._seen >= PROGRESS_ENTRIES:
+            self._full = True
+            log("progress_limit", build=self.build.id, entries=PROGRESS_ENTRIES)
+            return
+        self._seen += 1
+        self._pending.append({"time": utc_text(datetime.now(UTC)), "text": text})
+
+    def _save(self) -> None:
+        """Add the new entries to the build, on disk before anyone can see them."""
+        self._saved_at = time.monotonic()
+        if not self._pending:
+            return
+        with self.build.lock:
+            kept = self.build.progress
+            self.build.progress = kept + self._pending
+            try:
+                self.build.save()
+            except OSError as error:
+                self.build.progress = kept
+                log("progress_not_saved", build=self.build.id, error=str(error))
+                return
+        self._pending = []
 
 
 class Builds:
@@ -309,9 +452,14 @@ class Builds:
             mounts = {"/input": build.folder / "input", "/output": build.folder / "output"}
             log_path = build.folder / "factory.log"
             container = self.sandbox.name("build", build.id)
-            code, timed_out = self.sandbox.run(
-                container, FACTORY, mounts, log_path, self.settings.build_seconds, build.stop
-            )
+            follower = ProgressFollower(build, log_path)
+            follower.start()
+            try:
+                code, timed_out = self.sandbox.run(
+                    container, FACTORY, mounts, log_path, self.settings.build_seconds, build.stop
+                )
+            finally:
+                follower.finish()
             if timed_out:
                 build.finish("failed", f"no result within {self.settings.build_seconds / 60:g} min")
             elif code != 0:

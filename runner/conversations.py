@@ -64,12 +64,12 @@ def checked_reply(path: Path, finish: bool) -> dict[str, object]:
     if not isinstance(document, dict):
         raise TurnFailed("reply.json breaks the contract")
     reply = cast(dict[str, object], document)
-    if reply.get("protocol_version") != 1 or type(reply["protocol_version"]) is not int:
+    if reply.get("version") != 1 or type(reply["version"]) is not int:
         raise TurnFailed("reply.json breaks the contract")
     text, kind = reply.get("text"), reply.get("kind")
     if not isinstance(text, str) or not text.strip():
         raise TurnFailed("reply.json breaks the contract")
-    kept: dict[str, object] = {"protocol_version": 1, "kind": kind, "text": text}
+    kept: dict[str, object] = {"version": 1, "kind": kind, "text": text}
     if kind == "question":
         if finish:
             raise TurnFailed("a question after the customer asked to build")

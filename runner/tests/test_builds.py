@@ -19,7 +19,7 @@ class BuildTests(RunnerCase):
         self.assertEqual(view["status"], "completed")
         self.assertEqual(view["factory"], {"miner_hotkey": "5Fminer", "image": IMAGE})
         self.assertIn("deadline", view)
-        self.assertNotIn("progress", view)
+        self.assertEqual(view["progress"], [])
         self.assertEqual(
             (self.root / "data" / "builds" / build_id / "factory.log").read_text(), "planning the project\n"
         )
