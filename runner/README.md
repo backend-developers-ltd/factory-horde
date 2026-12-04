@@ -36,7 +36,7 @@ A turn's status:
 { "status": "running", "deadline": "2026-12-03T11:15:00Z" }
 ```
 
-- `status` is `running`, `completed` or `failed`. `completed` adds `reply`, the factory's `reply.json` exactly as in the interview contract. `failed` adds `error`: the exit code, a missing or broken reply, a bad state folder, the time limit, the runner stopping, or a status that could not be saved. A failed turn, whatever the reason, leaves the kept state as it was, so it can simply be sent again.
+- `status` is `running`, `completed` or `failed`. `completed` adds `reply`, the factory's `reply.json` exactly as in the interview contract. A `refusal` reply (the factory will not go on) is a completed turn like any other: the state is kept and later turns are not blocked; closing the chat is the facilitator's job. `failed` adds `error`: the exit code, a missing or broken reply, a bad state folder, the time limit, the runner stopping, or a status that could not be saved. A failed turn, whatever the reason, leaves the kept state as it was, so it can simply be sent again.
 - `deadline` is fixed when the POST is accepted, and it is the one enforced: copying the kept state and setting up the container's network count against it. If it passes before the container starts, the turn fails with the usual time-limit error and no container runs.
 
 A build's status:

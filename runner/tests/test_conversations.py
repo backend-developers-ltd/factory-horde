@@ -7,7 +7,7 @@ import uuid
 from unittest.mock import patch
 
 from ..conversations import Turn
-from .harness import BRIEF, QUESTION, RunnerCase, wait_for
+from .harness import BRIEF, QUESTION, REFUSAL, RunnerCase, wait_for
 
 
 class ConversationTests(RunnerCase):
@@ -135,6 +135,18 @@ class ConversationTests(RunnerCase):
         self.start()
         view = self.take_turn(self.turn_path(), self.conversation(finish=True))
         self.assertEqual(view, {"status": "failed", "error": "a question after the customer asked to build"})
+
+    def test_refusal_completes_the_turn_with_only_its_text(self):
+        self.plan("turn", files={"/output/reply.json": {**REFUSAL, "suggestions": ["x"], "specification": "x"}})
+        self.start()
+        view = self.take_turn(self.turn_path(), self.conversation())
+        self.assertEqual(view, {"status": "completed", "reply": REFUSAL})
+
+    def test_refusal_after_finish_completes_the_turn(self):
+        self.plan("turn", files={"/output/reply.json": REFUSAL})
+        self.start()
+        view = self.take_turn(self.turn_path(), self.conversation(finish=True))
+        self.assertEqual(view, {"status": "completed", "reply": REFUSAL})
 
     def test_turn_over_time_fails_and_removes_the_container(self):
         self.plan("turn", files={"/output/reply.json": QUESTION}, sleep=10)

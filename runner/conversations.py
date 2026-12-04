@@ -85,6 +85,10 @@ def checked_reply(path: Path, finish: bool) -> dict[str, object]:
         if not isinstance(specification, str) or not specification.strip():
             raise TurnFailed("reply.json breaks the contract")
         kept["specification"] = specification
+    elif kind == "refusal":
+        # Only its text, and fine even after finish: a factory that cannot go on cannot propose either, and
+        # failing the turn would otherwise be its only way out.
+        pass
     else:
         raise TurnFailed("reply.json breaks the contract")
     return kept

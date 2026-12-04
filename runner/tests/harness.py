@@ -32,6 +32,7 @@ QUESTION = {
     "text": "What should a visitor be able to do?",
     "suggestions": ["Hours"],
 }
+REFUSAL = {"version": 1, "kind": "refusal", "text": "I have used up my budget for this conversation."}
 
 # Records each call. A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines,
 # writes each [piece, times] of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan
