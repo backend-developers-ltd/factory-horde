@@ -34,6 +34,11 @@ for f in letsencrypt/etc/dhparams/dhparam.pem \
         exit 1
     fi
 done
+NGINX_BASIC_AUTH="$(sed -n 's/^NGINX_BASIC_AUTH=//p' .env | tail -n 1 | tr -d '\r"'"'"'')"
+if [ -n "$NGINX_BASIC_AUTH" ] && [ "$NGINX_BASIC_AUTH" != off ] && [ ! -f nginx/basic_auth/htpasswd ]; then
+    echo "Missing nginx/basic_auth/htpasswd, which NGINX_BASIC_AUTH needs; see \"Basic authentication\" in README.md" >&2
+    exit 1
+fi
 
 GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || printf "%s" "unknown")
 export GIT_SHA

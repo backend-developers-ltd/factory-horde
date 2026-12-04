@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import itertools
 import os
 import platform
 import subprocess
@@ -235,8 +236,8 @@ def check_production(session):
     with tempfile.TemporaryDirectory(prefix="nginx-check-") as tmpdir:
         fixtures = Path(tmpdir)
         _nginx_check_certificates(session, fixtures)
-        for nginx, image in configurations:
-            session.log(f"Checking nginx configuration in {nginx}")
+        for (nginx, image), basic_auth in itertools.product(configurations, ("off", "Facilitator")):
+            session.log(f"Checking nginx configuration in {nginx} with NGINX_BASIC_AUTH={basic_auth}")
             nginx = nginx.resolve()
             if not (nginx / "templates/default.conf.template").is_file():
                 session.error(f"Missing nginx template in {nginx / 'templates'}")
@@ -248,6 +249,7 @@ def check_production(session):
                 "--add-host=alloy:127.0.0.1",
                 "--add-host=host.docker.internal:127.0.0.1",
                 "--env=NGINX_HOST=ci.example.test",
+                f"--env=NGINX_BASIC_AUTH={basic_auth}",
                 "--env=NGINX_ALB_VPC_CIDR=192.0.2.0/24",
                 "--env=OTEL_SERVICE_NAME=nginx",
                 "--env=OTEL_SERVICE_NAMESPACE=ci",

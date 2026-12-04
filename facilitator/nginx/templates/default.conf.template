@@ -105,6 +105,9 @@ server {
 
     client_max_body_size 100M;
 
+    auth_basic                "${NGINX_BASIC_AUTH}";
+    auth_basic_user_file      /etc/nginx/basic_auth/htpasswd;
+
     # A location that sets any proxy_set_header inherits none of these headers.
     proxy_pass_header Server;
     proxy_redirect off;
@@ -114,6 +117,7 @@ server {
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For "";
     proxy_set_header Forwarded "";
+    proxy_set_header Authorization "";
 
     location /static/ {
         add_header_inherit merge;
@@ -149,6 +153,12 @@ server {
     location /metrics {
         otel_trace off;
         return 404;
+    }
+
+    location = /alive/ {
+        auth_basic off;
+        otel_trace off;
+        proxy_pass http://gunicorn;
     }
 
     # API requests carry small JSON documents; anything larger is refused before it reaches the app

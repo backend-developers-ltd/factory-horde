@@ -2,7 +2,8 @@
 
 The directory is outside `MEDIA_ROOT` because nginx serves media publicly; archives are reachable only
 through the download view. Each archive is stored as `<build ID>.zip`; a download in progress is written
-to a temporary `*.part` file first.
+to a temporary `*.part` file first. Stored archives are readable by every user: in production nginx sends
+them, and it runs as another user than the app.
 """
 
 import contextlib
@@ -22,6 +23,7 @@ from django.utils import timezone
 logger = structlog.get_logger(__name__)
 
 PARTIAL_SUFFIX = ".part"
+ARCHIVE_MODE = 0o644
 
 
 def file_name(build_id: UUID) -> str:
@@ -43,6 +45,7 @@ def incoming_archive(build_id: UUID) -> Iterator[IO[bytes]]:
             handle.close()
             os.unlink(handle.name)
             raise
+    os.chmod(handle.name, ARCHIVE_MODE)
     os.replace(handle.name, archive_path(build_id))
 
 

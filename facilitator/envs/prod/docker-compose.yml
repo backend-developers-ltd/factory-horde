@@ -183,6 +183,7 @@ services:
       timeout: 10s
     environment:
       NGINX_HOST: ${NGINX_HOST}
+      NGINX_BASIC_AUTH: ${NGINX_BASIC_AUTH:-off}
       <<: *otel-common-envs
       OTEL_SERVICE_NAME: nginx
       OTEL_SERVICE_INSTANCE_ID: ${OTEL_SERVICE_INSTANCE_ID:-prod-1}
@@ -195,6 +196,7 @@ services:
       - ./build-archives:/srv/build-archives:ro
       - ./letsencrypt/etc:/etc/letsencrypt
       - ./nginx/monitoring_certs:/etc/monitoring_certs
+      - ./nginx/basic_auth:/etc/nginx/basic_auth:ro
       - gunicorn-socket:/var/run/gunicorn:ro
     depends_on:
       - app

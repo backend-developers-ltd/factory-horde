@@ -1,3 +1,5 @@
+import stat
+
 import pytest
 
 from facilitator.builds.tasks import sync_active_builds
@@ -43,6 +45,10 @@ def test_an_unknown_link_finds_nothing(api):
     response = api.get("/api/v0/builds/not-a-real-token/")
 
     assert (response.status_code, response.json()) == (404, {"detail": "No build has this link."})
+
+
+def test_the_stored_files_are_readable_by_the_web_server_that_sends_them(completed, archive_root, ids):
+    assert stat.S_IMODE((archive_root / f"{ids.build}.zip").stat().st_mode) == 0o644
 
 
 def test_the_files_download_as_one_zip_archive_as_often_as_needed(completed, other_api):
