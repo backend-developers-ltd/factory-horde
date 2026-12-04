@@ -15,7 +15,7 @@ x-logging: &logging
 
 services:
   redis:
-    image: mirror.gcr.io/valkey/valkey:8.1-alpine
+    image: valkey/valkey:8.1-alpine
     command: valkey-server --appendonly yes
     healthcheck:
       test: valkey-cli ping
@@ -28,7 +28,7 @@ services:
   db:
     image: postgres:14-alpine
     healthcheck:
-      test: pg_isready -U ${POSTGRES_USER} || exit 1
+      test: pg_isready -h 127.0.0.1 -U ${POSTGRES_USER} -d ${POSTGRES_DB} || exit 1
     restart: unless-stopped
     env_file: ./.env
     environment:
@@ -72,7 +72,7 @@ services:
       - EMAIL_PORT=${EMAIL_PORT}
       - EMAIL_HOST_USER=${EMAIL_HOST_USER}
       - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD}
-      - EMAIL_TARGET=${EMAIL_TARGET}
+      - EMAIL_TARGET=${EMAIL_TARGET:-}
       - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL}
       - SENTRY_DSN=${SENTRY_DSN}
     volumes:
@@ -126,7 +126,8 @@ services:
     init: true
     stop_grace_period: 30s
     healthcheck:
-      test: celery -A facilitator status > /dev/null || exit 1
+      # node names must match WORKERS in celery-entrypoint.sh
+      test: ./celery-healthcheck.sh master worker interview
     restart: unless-stopped
     env_file: ./.env
     environment:

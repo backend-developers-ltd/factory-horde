@@ -376,9 +376,7 @@ CONSTANCE_CONFIG: dict[str, tuple[Any, str, type]] = {
 CELERY_BROKER_URL = env("CELERY_BROKER_URL")
 CELERY_RESULT_BACKEND = env("CELERY_BROKER_URL")  # store results in Redis
 CELERY_RESULT_EXPIRES = int(timedelta(days=1).total_seconds())  # time until task result deletion
-CELERY_COMPRESSION = "gzip"  # task compression
-CELERY_MESSAGE_COMPRESSION = "gzip"  # result compression
-CELERY_SEND_EVENTS = True  # needed for worker monitoring
+CELERY_TASK_COMPRESSION = "gzip"
 CELERY_BEAT_SCHEDULE = {
     "sync_active_builds": {
         "task": "facilitator.builds.tasks.sync_active_builds",

@@ -1,6 +1,6 @@
 {
   "template": "https://github.com/reef-technologies/cookiecutter-rt-django",
-  "commit": "fd0e2688709d0a16eb0f457b575b825303c6e036",
+  "commit": "5539fb2070d55dc99f7587a54c2d0366c22962e6",
   "checkout": null,
   "context": {
     "cookiecutter": {
@@ -51,7 +51,7 @@
         "lstrip_blocks": true
       },
       "_template": "https://github.com/reef-technologies/cookiecutter-rt-django",
-      "_commit": "fd0e2688709d0a16eb0f457b575b825303c6e036"
+      "_commit": "5539fb2070d55dc99f7587a54c2d0366c22962e6"
     }
   },
   "directory": null,
