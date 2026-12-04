@@ -45,6 +45,7 @@ coverage; the immutable candidate above predates them.
 - [Miner](miner/README.md): one-shot submission and exact commitment readback.
 - [Baseline factory](miner/factory/README.md) and [judge](judge/README.md): separate published fixture images.
 - [Installer](installer/README.md): the standalone host executor, common Compose stack and coherent updates.
+- [Runner](runner/README.md): the facilitator's HTTP access to one factory image's interview and build commands.
 - [Localnet](localnet/README.md): isolated chain, source-build development and real-container acceptance tools.
 - [Refinery](refinery/README.md): settings and development funding for the shared Refinery development chain.
 - [File protocol](spec/file-protocol.md) and [design](subnet_design.md): ownership, durable records and execution policy.
@@ -52,7 +53,8 @@ coverage; the immutable candidate above predates them.
 There are two independent uv projects, `validator/` and `miner/`, with Python 3.14
 or newer. There is no root Python project or uv workspace. Run `uv sync` in the
 relevant project and preserve its dependency-age restriction. The host executor is
-one standard-library Python file; the validator has no Docker socket or wallet mount.
+one standard-library Python file, the facilitator's runner one standard-library package;
+the validator has no Docker socket or wallet mount.
 
 FactoryHorde runs on Refinery and as mechanism 1 of mainnet subnet 12 ([production](production/README.md)); emission
 splits are left to the subnet owner. Quality calibration,

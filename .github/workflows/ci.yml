@@ -88,3 +88,31 @@ jobs:
         run: uv sync
       - name: Test
         run: uv run pytest -q --tb=short -r fE
+
+  # runner/ has no uv project of its own; it uses the validator's environment and tool configuration.
+  runner:
+    name: Runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: validator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          working-directory: validator
+          cache-suffix: runner
+      - name: Install dependencies
+        run: uv sync
+      - name: Lint
+        run: uv run ruff check --output-format=github ../runner
+      - name: Check formatting
+        run: uv run ruff format --check --diff ../runner
+      # Explicit files: a folder argument would also check factory-written code under runner/data/ locally.
+      - name: Type check
+        run: uv run basedpyright ../runner/*.py ../runner/tests/*.py
+      # The tests put a fake `docker` on PATH, so the job needs no Docker.
+      - name: Test
+        working-directory: .
+        run: uv run --project validator pytest runner/tests -q --tb=short -r fE

@@ -1,0 +1,80 @@
+"""The runner's pieces wired together: one sandbox, the conversations and the builds."""
+
+import fcntl
+from http.server import ThreadingHTTPServer
+from typing import TextIO
+
+from . import server
+from .builds import Builds
+from .conversations import Conversations
+from .log import log
+from .sandbox import Sandbox
+from .settings import Settings
+
+
+class RunnerBusy(RuntimeError):
+    """Another runner already uses this data folder."""
+
+
+class Runner:
+    """One factory image served over HTTP, owning one data folder while started."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.sandbox = Sandbox(settings.image, settings.owner)
+        self.conversations = Conversations(settings.data / "conversations", self.sandbox, settings.turn_seconds)
+        self.builds = Builds(settings.data / "builds", self.sandbox, settings)
+        self._lock: TextIO | None = None
+
+    def start(self) -> None:
+        """Take the data folder, prepare the image and the proxy, then read earlier builds back.
+
+        The lock comes first: preparing removes this owner's containers, which must never be another
+        live runner's.
+
+        Raises:
+            RunnerBusy: Another runner uses the data folder; nothing was touched.
+            DockerError: Docker cannot do what the runner needs.
+        """
+        self._take_lock()
+        try:
+            self.sandbox.start()
+            self.builds.load()
+        except BaseException:
+            self.stop()
+            raise
+        log(
+            "runner_started",
+            image=self.sandbox.image,
+            image_id=self.sandbox.image_id,
+            interviews=self.sandbox.interviews,
+        )
+
+    def stop(self) -> None:
+        """Stop the turns and builds, remove this runner's containers and free the data folder. A step that
+        fails is logged and the others still run. Does nothing without the lock."""
+        if self._lock is None:
+            return
+        steps = (("turns", self.conversations.stop), ("builds", self.builds.stop), ("sandbox", self.sandbox.stop))
+        for name, step in steps:
+            try:
+                step()
+            except Exception as error:  # noqa: BLE001 - shutting down goes on whatever one step left
+                log("stop_failed", step=name, error=str(error))
+        self._lock.close()
+        self._lock = None
+        log("runner_stopped")
+
+    def serve(self, host: str, port: int) -> ThreadingHTTPServer:
+        """Bind the HTTP API to host and port; the caller runs serve_forever()."""
+        return server.serve(self.conversations, self.builds, host, port)
+
+    def _take_lock(self) -> None:
+        self.settings.data.mkdir(parents=True, exist_ok=True)
+        handle = (self.settings.data / "runner.lock").open("a")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            raise RunnerBusy(f"another runner already uses {self.settings.data}") from None
+        self._lock = handle
