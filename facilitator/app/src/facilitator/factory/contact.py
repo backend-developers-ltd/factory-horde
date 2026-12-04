@@ -1,0 +1,37 @@
+"""The facilitator's boundary to the factory.
+
+Application code depends on `FactoryContact`, obtained from `providers.factory_contact()`; only the
+implementations know the runner protocol. Every method raises a `FactoryError` subclass on failure.
+"""
+
+from abc import ABC, abstractmethod
+from typing import IO
+
+from .values import BuildCredentials, BuildId, BuildStatusReport, ConversationId, FactoryReply, InterviewTurn
+
+
+class FactoryContact(ABC):
+    @abstractmethod
+    def next_interview_reply(self, conversation_id: ConversationId, turn: InterviewTurn) -> FactoryReply:
+        """Run one interview turn and return the factory's question, proposal or refusal."""
+
+    @abstractmethod
+    def forget_conversation(self, conversation_id: ConversationId) -> None:
+        """Let the factory drop the state it keeps for a conversation; an unknown conversation is not an error."""
+
+    @abstractmethod
+    def start_build(self, build_id: BuildId, specification: str, credentials: BuildCredentials) -> None:
+        """Start building the specification; repeating the call for the same build ID starts nothing new."""
+
+    @abstractmethod
+    def get_build_status(self, build_id: BuildId) -> BuildStatusReport:
+        """Raises `FactoryBuildNotFoundError` when the runner does not know the build."""
+
+    @abstractmethod
+    def download_build_archive(self, build_id: BuildId, destination: IO[bytes], max_bytes: int) -> None:
+        """Write the zip archive of a completed build to `destination`.
+
+        Raises `FactoryArchiveTooLargeError` when the archive is larger than `max_bytes`, and
+        `FactoryOutcomeUnknownError` when the download takes longer than the contact allows; `destination`
+        then holds a partial download.
+        """

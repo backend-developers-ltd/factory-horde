@@ -1,0 +1,303 @@
+x-otel-common-envs: &otel-common-envs
+  OTEL_SERVICE_NAMESPACE: ${OTEL_SERVICE_NAMESPACE:-facilitator}
+  OTEL_DEPLOYMENT_ENVIRONMENT: ${OTEL_DEPLOYMENT_ENVIRONMENT:-production}
+
+x-otel-app-envs: &otel-app-envs
+  <<: *otel-common-envs
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_SERVICE_INSTANCE_ID: ${OTEL_SERVICE_INSTANCE_ID:-}
+
+x-logging: &logging
+  driver: journald
+  options:
+    tag: '{{.Name}}'
+
+services:
+  redis:
+    image: mirror.gcr.io/valkey/valkey:8.1-alpine
+    command: valkey-server --appendonly yes
+    healthcheck:
+      test: valkey-cli ping
+    restart: unless-stopped
+    volumes:
+      - ./redis/data:/data
+    logging:
+      <<: *logging
+
+  db:
+    image: postgres:14-alpine
+    healthcheck:
+      test: pg_isready -U ${POSTGRES_USER} || exit 1
+    restart: unless-stopped
+    env_file: ./.env
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_EXPORTER_USER=${POSTGRES_EXPORTER_USER}
+      - POSTGRES_EXPORTER_PASSWORD=${POSTGRES_EXPORTER_PASSWORD}
+    volumes:
+      - ./db/data:/var/lib/postgresql/data
+      # first-boot SQL, run only when the data directory is initialised; see db/init/README.md
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    command:
+      - postgres
+      # pg_stat_statements must be preloaded to record per-query timings; postgres-exporter reads it
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.max=10000
+      # makes I/O wait time measurable in pg_stat_statements / pg_stat_database
+      - -c
+      - track_io_timing=on
+    logging:
+      <<: *logging
+
+  backups:
+    build:
+      context: backups/
+      dockerfile: Dockerfile
+    init: true
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - BACKUP_LOCAL_DIR=/var/backups
+      - BACKUP_LOCAL_ROTATE_KEEP_LAST=${BACKUP_LOCAL_ROTATE_KEEP_LAST}
+      - B2_BUCKET=${BACKUP_B2_BUCKET}
+      - B2_FOLDER=${BACKUP_B2_FOLDER}
+      - B2_APPLICATION_KEY_ID=${BACKUP_B2_APPLICATION_KEY_ID}
+      - B2_APPLICATION_KEY=${BACKUP_B2_APPLICATION_KEY}
+      - EMAIL_HOST=${EMAIL_HOST}
+      - EMAIL_PORT=${EMAIL_PORT}
+      - EMAIL_HOST_USER=${EMAIL_HOST_USER}
+      - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD}
+      - EMAIL_TARGET=${EMAIL_TARGET}
+      - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL}
+      - SENTRY_DSN=${SENTRY_DSN}
+    volumes:
+      - backups:/var/backups
+    depends_on:
+      - db
+    logging:
+      <<: *logging
+
+  app:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+    image: facilitator/app
+    healthcheck:
+      test: ["CMD", "./healthcheck.py", "/var/run/gunicorn/gunicorn.sock"]
+    init: true
+    restart: unless-stopped
+    env_file: ./.env
+    environment:
+      # Add this variable to all containers that should dump Prometheus metrics.  Each container besides this one
+      # should use a different subdirectory of /prometheus-multiproc-dir, e.g.
+      # PROMETHEUS_MULTIPROC_DIR: /prometheus-multiproc-dir/other-container
+      # Don't forget to also mount the prometheus-metrics volume in other containers too.
+      PROMETHEUS_MULTIPROC_DIR: /prometheus-multiproc-dir
+      PROMETHEUS_USE_FLOCK: "1"  # this needs to be added to each and every container running this same image/codebase, otherwise things will break
+      <<: *otel-app-envs
+      OTEL_SERVICE_NAME: app
+    volumes:
+      - backend-static:/var/static
+      - gunicorn-socket:/var/run/gunicorn
+      - ./media:${MEDIA_ROOT}
+      - ./build-archives:${BUILD_ARCHIVE_ROOT}
+      # Add this mount to each container that should dump Prometheus metrics.
+      - ./prometheus-metrics:/prometheus-multiproc-dir
+    depends_on:
+      - redis
+      - db
+      - alloy
+    logging:
+      <<: *logging
+    # the factory runner may listen on this host's Docker bridge address; see "Reaching the factory runner" in README.md
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  celery-worker:
+    image: facilitator/app
+    pull_policy: never  # built locally by the `app` service; `docker compose pull` must skip it
+    init: true
+    stop_grace_period: 30s
+    healthcheck:
+      test: celery -A facilitator status > /dev/null || exit 1
+    restart: unless-stopped
+    env_file: ./.env
+    environment:
+      DEBUG: "off"
+      PROMETHEUS_MULTIPROC_DIR: /prometheus-multiproc-dir/celery-worker
+      PROMETHEUS_USE_FLOCK: "1"  # this needs to be added to each and every container running this same image/codebase, otherwise things will break
+      <<: *otel-app-envs
+      OTEL_SERVICE_NAME: celery
+    command: ./celery-entrypoint.sh
+    volumes:
+      - ./prometheus-metrics/celery-worker:/prometheus-multiproc-dir/celery-worker
+      - ./build-archives:${BUILD_ARCHIVE_ROOT}
+    tmpfs: /run
+    depends_on:
+      - redis
+      - db
+      - alloy
+    logging:
+      <<: *logging
+    # the factory runner may listen on this host's Docker bridge address; see "Reaching the factory runner" in README.md
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  celery-beat:
+    image: facilitator/app
+    pull_policy: never  # built locally by the `app` service; `docker compose pull` must skip it
+    init: true
+    restart: unless-stopped
+    env_file: ./.env
+    environment:
+      DEBUG: "off"
+      <<: *otel-app-envs
+      OTEL_SERVICE_NAME: celery-beat
+    # no -l/--loglevel: the setup_logging receiver in celery.py sets the level from LOG_LEVEL
+    command: nice celery -A facilitator beat --schedule /tmp/celerybeat-schedule
+    depends_on:
+      - redis
+      - db
+      - alloy
+    logging:
+      <<: *logging
+
+
+  nginx:
+    image: 'ghcr.io/reef-technologies/nginx-rt:v1.4.1'
+    restart: unless-stopped
+    healthcheck:
+      # HTTPS, so the response comes from the app (port 80 only redirects); -k: this checks the app, not the certificate
+      test: ["CMD-SHELL", "curl -fsSk --resolve \"$NGINX_HOST:443:127.0.0.1\" \"https://$NGINX_HOST/alive/\" -o /dev/null"]
+      interval: 30s
+      retries: 5
+      start_period: 20s
+      timeout: 10s
+    environment:
+      NGINX_HOST: ${NGINX_HOST}
+      <<: *otel-common-envs
+      OTEL_SERVICE_NAME: nginx
+      OTEL_SERVICE_INSTANCE_ID: ${OTEL_SERVICE_INSTANCE_ID:-prod-1}
+      OTEL_SERVICE_VERSION: ${GIT_SHA:-unknown}
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates
+      - ./nginx/config_helpers:/etc/nginx/config_helpers
+      - backend-static:/srv/static:ro
+      - ./media:/srv/media:ro
+      - ./build-archives:/srv/build-archives:ro
+      - ./letsencrypt/etc:/etc/letsencrypt
+      - ./nginx/monitoring_certs:/etc/monitoring_certs
+      - gunicorn-socket:/var/run/gunicorn:ro
+    depends_on:
+      - app
+      - cadvisor
+      - node-exporter
+      - postgres-exporter
+    command: nginx -g 'daemon off;'
+    ports:
+      - 80:80
+      - 443:443
+      - 10443:10443
+    logging:
+      <<: *logging
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: node-exporter
+    restart: unless-stopped
+    network_mode: host
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+      - nodeexporter_collectors:/textfile_collectors
+
+    command:
+      - '--path.rootfs=/host'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|boot|var/.+)($$|/)'
+      - '--collector.textfile.directory=textfile_collectors'
+      - '--collector.tcpstat'
+    logging:
+      <<: *logging
+
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.60.5
+    container_name: cadvisor
+    privileged: false
+    devices:
+      - /dev/kmsg:/dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /cgroup:/cgroup:ro
+    restart: unless-stopped
+    logging:
+      <<: *logging
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.20.1
+    container_name: postgres-exporter
+    restart: unless-stopped
+    environment:
+      # Host and port come from the environment (.env defaults to the bundled db container).
+      # That container does not speak TLS; lib/pq defaults to sslmode=require.
+      # Hosted databases that require TLS need sslmode=require here instead.
+      - DATA_SOURCE_URI=${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}?sslmode=disable
+      # Dedicated read-only role (pg_monitor) when POSTGRES_EXPORTER_USER/PASSWORD are
+      # set (created by db/init/01-monitoring.sh on a fresh database, by hand otherwise);
+      # falls back to the application user so monitoring works without any role setup.
+      - DATA_SOURCE_USER=${POSTGRES_EXPORTER_USER:-${POSTGRES_USER}}
+      - DATA_SOURCE_PASS=${POSTGRES_EXPORTER_PASSWORD:-${POSTGRES_PASSWORD}}
+    command:
+      # per-query calls / time / rows from pg_stat_statements
+      - '--collector.stat_statements'
+      # statements exported, top by total execution time; raise for busier workloads
+      - '--collector.stat_statements.limit=${POSTGRES_EXPORTER_STAT_STATEMENTS_LIMIT:-300}'
+    depends_on:
+      db:
+        condition: service_healthy
+    logging:
+      <<: *logging
+
+  alloy:
+    image: grafana/alloy:v1.21.1
+    restart: unless-stopped
+    environment:
+      - LOKI_URL=${LOKI_URL}
+      - LOKI_USER=${LOKI_USER}
+      - LOKI_PASSWORD=${LOKI_PASSWORD}
+      - TEMPO_URL=${TEMPO_URL}
+      - TEMPO_USER=${TEMPO_USER}
+      - TEMPO_PASSWORD=${TEMPO_PASSWORD}
+      - OTEL_SERVICE_NAME=${OTEL_SERVICE_NAME:-nginx}
+      - OTEL_SERVICE_NAMESPACE=${OTEL_SERVICE_NAMESPACE:-facilitator}
+      - OTEL_DEPLOYMENT_ENVIRONMENT=${OTEL_DEPLOYMENT_ENVIRONMENT:-production}
+      - OTEL_SERVICE_INSTANCE_ID=${OTEL_SERVICE_INSTANCE_ID:-prod-1}
+      - OTEL_SERVICE_VERSION=${GIT_SHA:-unknown}
+    volumes:
+      - ./alloy:/etc/alloy
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy
+    command:
+      - run
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    logging:
+      <<: *logging
+
+volumes:
+  backend-static:
+  backups:
+  gunicorn-socket:
+  nodeexporter_collectors:
+  alloy-data:

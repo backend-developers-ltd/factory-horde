@@ -1,0 +1,12 @@
+.start-over__link {
+  font-size: 18px;
+}
+
+.start-over__link-text {
+  padding: 10px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background: var(--color-sunken);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}

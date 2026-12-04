@@ -1,0 +1,136 @@
+.brief {
+  padding: 28px 32px 12px;
+}
+
+.brief__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.brief__title {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.brief__sections {
+  list-style: none;
+}
+
+.brief-section {
+  display: grid;
+  gap: 8px;
+  padding: 20px 0 24px;
+}
+
+.brief-section + .brief-section {
+  border-top: 1px solid var(--color-line);
+}
+
+.brief-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+}
+
+.brief-section__action {
+  min-height: 32px;
+  font-size: 17px;
+}
+
+.brief-section__value {
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.brief-section__text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow-wrap: anywhere;
+}
+
+.brief-section__placeholder {
+  font-size: 18px;
+}
+
+.brief-section__hint {
+  font-size: 14px;
+}
+
+.brief-answers {
+  display: grid;
+  gap: 14px;
+}
+
+.brief-answers__pair {
+  display: grid;
+  gap: 4px;
+}
+
+.brief-answers dt {
+  font-size: 15px;
+}
+
+.brief-answers dd {
+  margin: 0;
+}
+
+/* Phones: the folded bar */
+
+.brief--bar {
+  padding: 0;
+}
+
+.brief__bar-heading {
+  font-size: inherit;
+}
+
+.brief__toggle {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 56px;
+  padding: 14px 20px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.brief--bar .brief__title {
+  font-size: 19px;
+}
+
+.brief__count {
+  flex: 1;
+  font-weight: 400;
+}
+
+.brief__chevron {
+  width: 22px;
+  height: 22px;
+  transition: transform 150ms ease;
+}
+
+.brief__chevron--open {
+  transform: rotate(180deg);
+}
+
+.brief__panel {
+  margin: 0 20px;
+  border-top: 1px solid var(--color-line);
+}
+
+.brief__panel .brief-section__action {
+  min-height: var(--tap-target);
+}

@@ -1,0 +1,169 @@
+# User Stories
+
+What this project's users can do. Only user stories belong here; [AGENTS.md](AGENTS.md#user-stories) says what qualifies and how to write one. Setup, operations and technical reference are in [README.md](README.md).
+
+Anyone can use the facilitator without an account. Their work is kept in their browser, and a paid build can also be reached through its link.
+
+## Brief
+
+### Choosing my technical experience level
+
+As a user, I can tell the facilitator how technical I am, so that the factory's questions are worded in a way I understand.
+
+- I choose exactly one level: Layman, Intermediate or Expert, each with a short description of who it is for.
+- Before choosing, I can see a few example questions typical for each level.
+- I cannot go on until I have chosen a level.
+
+### Choosing the type of application
+
+As a user, I can pick the kind of application I need, so that the factory builds the right kind of product.
+
+- I choose exactly one type: a static website or a full-stack web app.
+- Each type has a plain-language explanation that a non-technical person can follow.
+- I cannot go on until I have chosen a type.
+
+### Naming and describing the application
+
+As a user, I can name my application and describe in my own words what I want, so that the factory has a starting point for its questions.
+
+- I cannot start the interview while the name or the description is empty; the missing field is pointed out.
+- Finishing this step hands my brief to the factory and opens the interview.
+- When the factory cannot be reached, I see a clear message, nothing I wrote is lost, and I can try again.
+
+## Interview
+
+### Answering the factory's questions in a chat
+
+As a user, I can answer the factory's questions one by one in a chat, so that my rough idea becomes a complete design without writing a specification.
+
+- The whole conversation stays visible in order, and I can scroll back through it.
+- When a question comes with suggested answers, I can pick one or type my own.
+- While the factory prepares its next message, I can see that it is working.
+- When a reply fails or takes too long, I see a clear message and can retry without retyping my answer.
+- I am never asked to pay during the interview.
+
+### Skipping the remaining questions
+
+As a user, I can tell the factory that I have answered enough, so that I get a plan without answering questions I cannot or do not want to answer.
+
+- While the factory is asking questions, I can ask it to stop at any time.
+- The factory then proposes a plan from what it already knows, and the earlier conversation stays visible.
+- The option disappears once the factory has proposed a plan.
+
+### Adding details after the plan is proposed
+
+As a user, I can keep writing in the chat after the factory has proposed a plan, so that I can correct it or add something I forgot before paying.
+
+- The factory answers with an updated plan or with follow-up questions in the same chat.
+- I can tell which proposal is the current one; earlier ones are marked as replaced.
+- Once I have paid, I can still read the conversation but no longer write in it.
+
+### Changing earlier answers before paying
+
+As a user, I can go back to any earlier step and change what I entered, so that I can fix a mistake without losing the interview.
+
+- Until I pay, I can reopen each earlier step and see what I entered there.
+- Changing an answer keeps the conversation, and the factory takes the change into account in its next message.
+- Returning to a step without changing anything leaves the design and the conversation as they were.
+- After payment, the earlier steps can no longer be changed.
+
+### Learning that the factory has closed the interview
+
+As a user, I am told clearly when the factory will not take any more messages, so that I do not write into a chat nobody answers.
+
+- The chat is blocked with a message saying that the factory accepts no more messages.
+- If the factory proposed a plan before closing, the message says that further details can be added to the description of my application, with a way to get there.
+- The conversation stays readable.
+- If the factory proposed a plan before closing, I can still review and pay for it, including the details I add afterwards.
+- If it closed before proposing anything, I am told that there is nothing to pay for and that I can start over.
+
+## Review and payment
+
+### Reviewing the plan and its estimated price
+
+As a user, I can see the final design and its estimated price before I commit, so that I know what will be built and what it will cost.
+
+- I see the factory's short summary, the full plan and the estimated price, or a note that the factory gave no estimate.
+- I always see the most recent plan; looking at it commits me to nothing.
+- Until I pay, I can leave the review to change the design and come back.
+- If my brief changed since the factory last saw it, I am sent back to the interview first.
+
+### Paying with my own LLM API key
+
+As a user, I can pay for the build with my own API key for the factory's LLM provider, so that the build runs on my own account.
+
+- I am told that the key is not checked in advance and that providing a correct key is my responsibility.
+- An empty key is rejected and no build starts.
+- When I confirm, the build starts with my key.
+- After I submit the key, the facilitator never shows it again, not even in error messages.
+
+### Offering only the available payment methods
+
+As a facilitator operator, I can decide which payment methods are offered, so that methods that are not ready, or are meant for testing, never reach customers.
+
+- Users see only the methods currently available, never a disabled one.
+- Paying with a method that is no longer available is refused and starts nothing.
+- By default only "Bring your own key" is available.
+- When no method is available, the review says that a build cannot be ordered at the moment.
+
+### Building free of charge for internal testing
+
+As a team member, I can start a build without paying when I am logged in to the admin, so that I can test the whole path from brief to download without my own key.
+
+- "Free of charge" is offered only when the operator enabled it, and only to logged-in team members.
+- The build then starts at the facilitator's cost without asking for a key, and continues like any other.
+
+## Build and delivery
+
+### Following the build
+
+As a user, I can see that my application is being built and how far it has got, so that I know my payment took effect.
+
+- I see whether the build is starting, waiting, in progress, finished or failed, updating on its own.
+- While the build is in progress, I see by when the factory must finish it.
+- The factory's progress messages appear in order, with their times.
+- When the facilitator cannot learn the state from the factory, I am told that the state is currently unknown.
+- I cannot order a second build of the same design while one is under way.
+
+### Seeing why the build failed
+
+As a user, I am told when the factory fails to build my application and why, so that I am not left waiting.
+
+- I see the error the factory returned, with anything resembling a secret key removed.
+- No download is offered for a failed build.
+- I can go back to the plan and pay again, for example with a corrected key, or change the design.
+
+### Downloading the application with run instructions
+
+As a user, I can download what the factory built and read how to run it, so that I receive what I paid for.
+
+- The finished application downloads as a single zip file, as often as I like.
+- Next to the download I see the factory's instructions for running it, or a short note when there are none.
+- The page warns me to save both the file and the link to the page, which is shown from the moment the build starts.
+- Anyone who opens the saved link sees the build, its plan, the download and the instructions, but not my conversation.
+
+## Progress
+
+### Keeping my draft when I leave the page
+
+As a user, I find my progress where I left it after refreshing the page or reopening the browser, so that I do not have to repeat the wizard and the interview.
+
+- I return to the step I was on, with everything I entered still in place.
+- The conversation is restored in full, including a reply that arrived while I was away.
+- This works in the same browser on the same device; unpaid drafts are kept for 30 days of inactivity.
+
+### Returning to my paid build
+
+As a user, I come back to my build after leaving the page once I have paid, so that I never lose an application I paid for.
+
+- After payment, reopening the facilitator brings me to my build, never to an empty wizard.
+- The build continues while I am away, and I see the state it has reached.
+- I am never asked to pay or to give my key again for the same build.
+
+### Starting over
+
+As a user, I can discard my current work and begin with an empty wizard, so that I can describe a different application.
+
+- I am asked to confirm and told what will be discarded.
+- Afterwards the wizard starts empty, the earlier conversation is gone, and the factory starts a fresh interview.
+- Starting over after paying keeps the paid build reachable through its link.

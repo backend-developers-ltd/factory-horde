@@ -1,0 +1,115 @@
+import logging
+import os
+
+import structlog
+from celery import Celery
+from celery.signals import beat_init, setup_logging, worker_process_init, worker_process_shutdown
+from django.conf import settings
+from django.dispatch import receiver
+from django_structlog.celery.signals import bind_extra_task_metadata
+from django_structlog.celery.steps import DjangoStructLogInitStep
+from more_itertools import chunked
+from prometheus_client import Metric, multiprocess
+from prometheus_client.metrics_core import GaugeMetricFamily
+from prometheus_client.registry import Collector
+
+from facilitator.otel import instrument_before_fork, setup_sdk_after_fork
+
+from .settings import STRUCTLOG_CONFIGURATION
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "facilitator.settings")
+
+app = Celery("facilitator")
+app.config_from_object("django.conf:settings", namespace="CELERY")
+app.steps["worker"].add(DjangoStructLogInitStep)
+app.autodiscover_tasks(lambda: settings.INSTALLED_APPS)
+
+
+@setup_logging.connect
+def receiver_setup_logging(loglevel, logfile, format, colorize, **kwargs):  # pragma: no cover
+    config = settings.LOGGING
+    # Detached workers use the supplied log destination. Beat uses the console handler.
+    if logfile:
+        config["handlers"]["console"]["class"] = "logging.FileHandler"
+        config["handlers"]["console"]["filename"] = logfile
+    config["handlers"]["console"].setdefault("filters", []).append("exclude_pidbox_notifications")
+    logging.config.dictConfig(config)
+    structlog.configure(**STRUCTLOG_CONFIGURATION)
+
+
+@receiver(bind_extra_task_metadata)
+def bind_worker_name(sender, signal, task, logger, **kwargs):
+    worker_name = task.request.hostname.split("@")[0]
+    structlog.contextvars.bind_contextvars(
+        worker_name=worker_name,
+    )
+
+
+def get_tasks_in_queue(queue_name: str) -> list[bytes]:
+    with app.pool.acquire(block=True) as conn:
+        return conn.default_channel.client.lrange(queue_name, 0, -1)
+
+
+def get_num_tasks_in_queue(queue_name: str) -> int:
+    with app.pool.acquire(block=True) as conn:
+        # The consumer client may have an outstanding BRPOP response.
+        # Use Kombu's synchronous pool so LLEN reads its own response.
+        with conn.default_channel.conn_or_acquire() as client:
+            return client.llen(queue_name)
+
+
+class CeleryQueueLenCollector(Collector):
+    @staticmethod
+    def _new_metric() -> GaugeMetricFamily:
+        return GaugeMetricFamily(
+            "celery_queue_len",
+            "How many tasks are there in a queue",
+            labels=["queue"],
+        )
+
+    def describe(self) -> list[Metric]:
+        return [self._new_metric()]
+
+    def collect(self) -> list[Metric]:
+        metric = self._new_metric()
+        for queue in settings.CELERY_TASK_QUEUES:
+            metric.add_metric([queue.name], get_num_tasks_in_queue(queue.name))
+        return [metric]
+
+
+def move_tasks(source_queue: str, destination_queue: str, chunk_size: int = 100) -> None:
+    if source_queue == destination_queue:
+        return
+
+    with app.pool.acquire(block=True) as conn, conn.default_channel.conn_or_acquire() as client:
+        # Limit each run to the initial queue length so it finishes while producers are active.
+        num_tasks = client.llen(source_queue)
+        for chunk in chunked(range(num_tasks), chunk_size):
+            with client.pipeline() as pipe:
+                for _ in chunk:
+                    pipe.lmove(source_queue, destination_queue, src="LEFT", dest="RIGHT")
+                if None in pipe.execute():
+                    return
+
+
+def flush_tasks(queue_name: str) -> None:
+    with app.pool.acquire(block=True) as conn:
+        conn.default_channel.client.delete(queue_name)
+
+
+@worker_process_shutdown.connect
+def child_exit(pid, **kw):
+    multiprocess.mark_process_dead(pid)
+
+
+instrument_before_fork()
+
+
+@worker_process_init.connect(weak=False)
+def init_otel(**kwargs):
+    setup_sdk_after_fork(service_name="celery")
+
+
+@beat_init.connect(weak=False)
+def init_otel_beat(**kwargs):
+    setup_sdk_after_fork(service_name="celery-beat")

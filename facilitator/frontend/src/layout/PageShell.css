@@ -1,0 +1,43 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+
+.page__main {
+  flex: 1;
+}
+
+.page-status {
+  max-width: calc(var(--page-width) + 2 * var(--gutter));
+  margin: 0 auto;
+  padding: 52px var(--gutter);
+}
+
+.page-status__body {
+  display: grid;
+  gap: 20px;
+  justify-items: start;
+  max-width: 640px;
+}
+
+.page-status__title {
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+}
+
+@media (max-width: 767px) {
+  .page-status {
+    padding-top: 28px;
+  }
+
+  .page-status__title {
+    font-size: 30px;
+  }
+
+  .page-status__body .button {
+    width: 100%;
+  }
+}

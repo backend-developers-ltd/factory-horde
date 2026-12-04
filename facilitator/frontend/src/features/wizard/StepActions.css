@@ -1,0 +1,26 @@
+.step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 32px;
+  margin-top: 12px;
+}
+
+.step-actions__button {
+  min-height: 56px;
+  padding: 0 32px 3px;
+  font-size: 20px;
+}
+
+@media (max-width: 767px) {
+  .step-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+    margin-top: 4px;
+  }
+
+  .step-actions__hint {
+    text-align: center;
+  }
+}

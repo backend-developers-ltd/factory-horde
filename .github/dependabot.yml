@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Facilitator only: security updates, which open-pull-requests-limit does not restrict.
+  - package-ecosystem: "uv"
+    directory: "/facilitator"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 14
+      exclude:
+        - "django"
+        - "cryptography"
+        - "certifi"  # carries a CA bundle
+    open-pull-requests-limit: 0
+  - package-ecosystem: "npm"
+    directory: "/facilitator/frontend"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 0

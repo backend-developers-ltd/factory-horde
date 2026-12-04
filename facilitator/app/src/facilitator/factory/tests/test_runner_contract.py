@@ -1,0 +1,491 @@
+"""`HttpFactoryContact` against the real runner from this repository's `runner/`, on the runner's own fake `docker`.
+
+The runner runs in this process with its data in a temporary folder and serves its API on a free port. The fake
+`docker` of `runner/tests/harness.py` plays the factory: each test sets what the next interview or build container
+does. A runner change that breaks the facilitator fails these tests; the same requests sent to the fake runner
+check that it still answers like the real one.
+"""
+
+import http.client
+import importlib.util
+import io
+import json
+import os
+import stat
+import sys
+import threading
+import zipfile
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from functools import cache
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import pytest
+import requests
+
+from facilitator.factory.errors import (
+    FactoryBuildNotFoundError,
+    FactoryConversationBusyError,
+    FactoryNoInterviewError,
+    FactoryRejectedError,
+    FactoryTurnFailedError,
+)
+from facilitator.factory.http_contact import HttpFactoryContact, RunnerTimeouts
+from facilitator.factory.testing.fake_runner import FakeRunner, serving
+from facilitator.factory.values import (
+    ApiKey,
+    BuildCredentials,
+    BuildId,
+    BuildStatusReport,
+    ConversationEntry,
+    ConversationId,
+    CustomerMessage,
+    FactoryProposal,
+    FactoryQuestion,
+    InterviewTurn,
+    RunnerBuildStatus,
+)
+
+RUNNER_PACKAGE = Path(__file__).resolve().parents[6] / "runner"
+CONVERSATION = ConversationId(UUID("00000000-0000-4000-8000-0000000000c1"))
+BUILD = BuildId(UUID("00000000-0000-4000-8000-0000000000b1"))
+CREDENTIALS = BuildCredentials(ApiKey("sk-ant-api03-contract-test-key"))
+BRIEF = CustomerMessage("Application name: Maple Street Bakery\n\nA website for my bakery.")
+ANSWER = CustomerMessage("Check opening hours")
+FINISH = CustomerMessage("That's enough, show me the plan.")
+QUESTION_REPLY = {
+    "version": 1,
+    "kind": "question",
+    "text": "What should a visitor be able to do?",
+    "suggestions": ["Check opening hours", "Order online"],
+}
+PROPOSAL_REPLY = {
+    "version": 1,
+    "kind": "proposal",
+    "text": "A one-page site with opening hours.",
+    "specification": "# Maple Street Bakery\n\nOpening hours.\n",
+}
+QUESTION = FactoryQuestion(
+    text="What should a visitor be able to do?", suggestions=("Check opening hours", "Order online")
+)
+PROPOSAL = FactoryProposal(
+    summary="A one-page site with opening hours.",
+    specification="# Maple Street Bakery\n\nOpening hours.\n",
+    estimated_cost=None,
+)
+SPECIFICATION = "# Maple Street Bakery\n\nOpening hours.\n"
+BUILD_SECONDS = 3_600
+TIMEOUTS = RunnerTimeouts(
+    turn=timedelta(seconds=30),
+    start_build=timedelta(seconds=10),
+    other=timedelta(seconds=10),
+    archive=timedelta(seconds=30),
+)
+
+
+@dataclass(frozen=True)
+class RunnerPackage:
+    """What the tests use from the runner package and its test harness."""
+
+    runner_class: Any
+    settings_class: Any
+    fake_docker_script: str
+    image: str
+    wait_for: Callable[..., None]
+
+
+@cache
+def _load_runner_package() -> RunnerPackage:
+    """Import `runner` from the repository without putting the repository's other folders on `sys.path`."""
+    if "runner" not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            "runner", RUNNER_PACKAGE / "__init__.py", submodule_search_locations=[str(RUNNER_PACKAGE)]
+        )
+        assert spec is not None and spec.loader is not None
+        package = importlib.util.module_from_spec(spec)
+        sys.modules["runner"] = package
+        spec.loader.exec_module(package)
+    app: ModuleType = importlib.import_module("runner.app")
+    settings: ModuleType = importlib.import_module("runner.settings")
+    harness: ModuleType = importlib.import_module("runner.tests.harness")
+    return RunnerPackage(app.Runner, settings.Settings, harness.FAKE_DOCKER, harness.IMAGE, harness.wait_for)
+
+
+@pytest.fixture(scope="session")
+def runner_package() -> RunnerPackage:
+    if not (RUNNER_PACKAGE / "__init__.py").is_file():
+        pytest.fail(
+            f"The runner contract tests need the runner package at {RUNNER_PACKAGE}; run them from a checkout of the"
+            " whole factory-horde repository"
+        )
+    return _load_runner_package()
+
+
+@dataclass(frozen=True)
+class FakeDocker:
+    """The harness's fake `docker`: what the next interview or build container does, and what containers saw."""
+
+    directory: Path
+    monkeypatch: pytest.MonkeyPatch
+
+    def plan_turn(self, **plan: object) -> None:
+        self.monkeypatch.setenv("FAKE_TURN", json.dumps(plan))
+
+    def plan_build(self, **plan: object) -> None:
+        self.monkeypatch.setenv("FAKE_BUILD", json.dumps(plan))
+
+    def release(self, hold: str) -> None:
+        """Let the containers waiting for the file `hold` go on."""
+        (self.directory / hold).touch()
+
+    def state_seen(self) -> list[str]:
+        """The files the latest interview container found in its `/state` folder."""
+        seen: list[str] = json.loads((self.directory / "state-seen.json").read_text())
+        return seen
+
+    def interview_runs(self) -> int:
+        """How many interview containers have started; each one's plan is fixed when it starts."""
+        calls = self.directory / "calls.jsonl"
+        if not calls.exists():
+            return 0
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        return sum(1 for command in commands if command[0] == "run" and _runs_interview(command))
+
+
+def _runs_interview(command: list[str]) -> bool:
+    return "--entrypoint" in command and command[command.index("--entrypoint") + 1].endswith("interview")
+
+
+@dataclass(frozen=True)
+class RealRunner:
+    url: str
+    data: Path
+
+    def conversation_sent(self, conversation_id: ConversationId) -> object:
+        """The latest turn's `conversation.json`, as the factory received it."""
+        path = self.data / "conversations" / str(conversation_id) / "turn" / "input" / "conversation.json"
+        return json.loads(path.read_text())
+
+
+@pytest.fixture
+def fake_docker(runner_package: RunnerPackage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
+    """The harness's fake `docker` first on `PATH`, with containers that answer a question and build a page."""
+    executables, directory = tmp_path / "bin", tmp_path / "docker"
+    executables.mkdir()
+    directory.mkdir()
+    docker = executables / "docker"
+    docker.write_text(runner_package.fake_docker_script)
+    docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{executables}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DOCKER_DIR", str(directory))
+    fake = FakeDocker(directory, monkeypatch)
+    fake.plan_turn(files={"/output/reply.json": QUESTION_REPLY})
+    fake.plan_build(files={"/output/index.html": "<h1>Bakery</h1>"})
+    return fake
+
+
+@pytest.fixture
+def start_runner(
+    runner_package: RunnerPackage, fake_docker: FakeDocker, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Callable[..., RealRunner]]:
+    """Starts real runners on the fake `docker`, each with its own data folder, and stops them after the test."""
+    # the runner logs every event to stdout
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    stops: list[Callable[[], None]] = []
+
+    def start(**settings: object) -> RealRunner:
+        data = tmp_path / f"data-{len(stops)}"
+        runner = runner_package.runner_class(
+            runner_package.settings_class(image=runner_package.image, data=data, **settings)
+        )
+        runner.start()
+        stops.append(runner.stop)
+        server = runner.serve("127.0.0.1", 0)
+        stops.append(server.server_close)
+        # a short poll interval lets `shutdown` return quickly
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        stops.append(server.shutdown)
+        return RealRunner(f"http://127.0.0.1:{server.server_address[1]}", data)
+
+    yield start
+    for stop in reversed(stops):
+        stop()
+
+
+@pytest.fixture
+def real_runner(start_runner: Callable[..., RealRunner]) -> RealRunner:
+    return start_runner()
+
+
+@pytest.fixture(scope="module")
+def fake_runner_url() -> Iterator[str]:
+    with serving(FakeRunner()) as url:
+        yield url
+
+
+@pytest.fixture
+def contact(real_runner: RealRunner) -> HttpFactoryContact:
+    return contact_for(real_runner.url)
+
+
+def contact_for(url: str) -> HttpFactoryContact:
+    return HttpFactoryContact(url, "", TIMEOUTS, turn_poll_interval=timedelta(seconds=0.1))
+
+
+def turn(*conversation: ConversationEntry, finish: bool = False) -> InterviewTurn:
+    return InterviewTurn(experience_level="layman", app_type="static_website", finish=finish, conversation=conversation)
+
+
+def start_turn_directly(runner: RealRunner, conversation_id: ConversationId, text: str) -> None:
+    """Start a turn with the runner's API alone, as an earlier request the facilitator stopped waiting for did."""
+    conversation = {"protocol_version": 1, "finish": True, "messages": [{"role": "customer", "text": text}]}
+    response = requests.post(f"{runner.url}/conversations/{conversation_id}/turns", json=conversation, timeout=10)
+    assert response.status_code == 202
+
+
+def latest_turn(runner: RealRunner, conversation_id: ConversationId) -> requests.Response:
+    return requests.get(f"{runner.url}/conversations/{conversation_id}/turns/latest", timeout=10)
+
+
+def test_an_interview_keeps_the_factorys_state_while_the_history_is_unchanged(contact, real_runner, fake_docker):
+    fake_docker.plan_turn(files={"/output/reply.json": QUESTION_REPLY, "/state/notes.md": "first"})
+    question = contact.next_interview_reply(CONVERSATION, turn(BRIEF))
+    fake_docker.plan_turn(files={"/output/reply.json": PROPOSAL_REPLY})
+
+    proposal = contact.next_interview_reply(CONVERSATION, turn(BRIEF, question, ANSWER))
+
+    assert (question, proposal, fake_docker.state_seen()) == (QUESTION, PROPOSAL, ["notes.md"])
+    assert real_runner.conversation_sent(CONVERSATION) == {
+        "protocol_version": 1,
+        "finish": False,
+        "app_type": "static_website",
+        "experience_level": "layman",
+        "messages": [
+            {"role": "customer", "text": BRIEF.text},
+            {"role": "factory", "kind": "question", **{key: QUESTION_REPLY[key] for key in ("text", "suggestions")}},
+            {"role": "customer", "text": ANSWER.text},
+        ],
+    }
+
+
+def test_a_finish_turn_returns_a_proposal(contact, fake_docker):
+    fake_docker.plan_turn(files={"/output/reply.json": PROPOSAL_REPLY})
+
+    assert contact.next_interview_reply(CONVERSATION, turn(BRIEF, QUESTION, FINISH, finish=True)) == PROPOSAL
+
+
+@pytest.mark.parametrize(
+    ("plan", "finish", "error"),
+    [
+        ({"exit": 1}, False, "the interview command exited with code 1"),
+        ({"files": {"/output/reply.json": QUESTION_REPLY}}, True, "a question after the customer asked to build"),
+    ],
+    ids=["exit-code", "question-after-finish"],
+)
+def test_a_failed_turn_reports_the_runners_reason(contact, fake_docker, plan, finish, error):
+    fake_docker.plan_turn(**plan)
+
+    with pytest.raises(FactoryTurnFailedError) as failed:
+        contact.next_interview_reply(CONVERSATION, turn(BRIEF, finish=finish))
+
+    assert str(failed.value) == error
+
+
+def test_a_turn_over_the_runners_time_limit_fails(start_runner, fake_docker):
+    fake_docker.plan_turn(hold="never-released")
+    contact = contact_for(start_runner(turn_seconds=1).url)
+
+    with pytest.raises(FactoryTurnFailedError) as failed:
+        contact.next_interview_reply(CONVERSATION, turn(BRIEF))
+
+    assert str(failed.value) == "no reply within 1 s"
+
+
+def test_a_conversation_that_breaks_the_contract_is_rejected(contact):
+    with pytest.raises(FactoryRejectedError) as rejected:
+        contact.next_interview_reply(CONVERSATION, turn(QUESTION, BRIEF))
+
+    assert str(rejected.value) == "the first message must be the customer's brief"
+
+
+def test_a_turn_sent_while_an_earlier_one_runs_is_sent_again_once_it_ends(contact, real_runner, fake_docker):
+    fake_docker.plan_turn(files={"/output/reply.json": PROPOSAL_REPLY}, hold="release-earlier")
+    start_turn_directly(real_runner, CONVERSATION, "An earlier brief")
+    wait_for(lambda: fake_docker.interview_runs() == 1)
+    fake_docker.plan_turn(files={"/output/reply.json": QUESTION_REPLY})
+    threading.Timer(0.5, fake_docker.release, args=("release-earlier",)).start()
+
+    reply = contact.next_interview_reply(CONVERSATION, turn(BRIEF))
+
+    assert (reply, fake_docker.interview_runs()) == (QUESTION, 2)
+    assert real_runner.conversation_sent(CONVERSATION) == {
+        "protocol_version": 1,
+        "finish": False,
+        "app_type": "static_website",
+        "experience_level": "layman",
+        "messages": [{"role": "customer", "text": BRIEF.text}],
+    }
+
+
+def test_a_conversation_is_forgotten_once_its_turn_has_ended(contact, real_runner, fake_docker):
+    fake_docker.plan_turn(files={"/output/reply.json": QUESTION_REPLY}, hold="release-turn")
+    start_turn_directly(real_runner, CONVERSATION, "A brief")
+    wait_for(lambda: fake_docker.interview_runs() == 1)
+
+    with pytest.raises(FactoryConversationBusyError) as busy:
+        contact.forget_conversation(CONVERSATION)
+    fake_docker.release("release-turn")
+    wait_for(lambda: latest_turn(real_runner, CONVERSATION).json()["status"] != "running")
+    contact.forget_conversation(CONVERSATION)
+    contact.forget_conversation(ConversationId(UUID("00000000-0000-4000-8000-0000000000c2")))
+
+    assert (str(busy.value), latest_turn(real_runner, CONVERSATION).status_code) == (
+        "a turn of this conversation is still running",
+        404,
+    )
+
+
+def test_a_factory_without_an_interview_command_cannot_interview(start_runner, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_INTERVIEW", "1")
+    contact = contact_for(start_runner().url)
+
+    with pytest.raises(FactoryNoInterviewError) as refused:
+        contact.next_interview_reply(CONVERSATION, turn(BRIEF))
+
+    assert str(refused.value) == "this factory does not interview, so build straight from the brief"
+
+
+def test_a_wrong_runner_path_is_read_as_a_factory_that_cannot_interview(real_runner):
+    contact = contact_for(f"{real_runner.url}/runner")
+
+    with pytest.raises(FactoryNoInterviewError) as refused:
+        contact.next_interview_reply(CONVERSATION, turn(BRIEF))
+
+    assert str(refused.value) == "no such endpoint"
+
+
+def test_a_build_reports_its_progress_and_deadline_and_delivers_its_archive(contact, fake_docker):
+    fake_docker.plan_build(
+        lines=[_progress_line("  Planning the project  "), "a plain log line", _progress_line("Writing the code")],
+        hold="release-build",
+        after=[_progress_line("Finishing the project")],
+        files={"/output/index.html": "<h1>Bakery</h1>", "/output/README.md": "Open index.html"},
+    )
+    started_at = datetime.now(UTC)
+    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS)
+    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS)
+    with pytest.raises(FactoryRejectedError) as other_specification:
+        contact.start_build(BUILD, "# Another application\n", CREDENTIALS)
+    wait_for(lambda: len(contact.get_build_status(BUILD).progress) == 2)
+    running = contact.get_build_status(BUILD)
+    with pytest.raises(FactoryRejectedError) as early_download:
+        contact.download_build_archive(BUILD, io.BytesIO(), max_bytes=100_000)
+    fake_docker.release("release-build")
+    wait_for(lambda: contact.get_build_status(BUILD).status == RunnerBuildStatus.COMPLETED)
+    completed = contact.get_build_status(BUILD)
+    archive = io.BytesIO()
+    contact.download_build_archive(BUILD, archive, max_bytes=100_000)
+    checked_at = datetime.now(UTC)
+
+    assert (str(other_specification.value), str(early_download.value)) == (
+        "another specification was already built under this id",
+        "the build is running",
+    )
+    assert _without_times(running) == (
+        RunnerBuildStatus.RUNNING,
+        ("Planning the project", "Writing the code"),
+        None,
+        None,
+    )
+    assert _without_times(completed) == (
+        RunnerBuildStatus.COMPLETED,
+        ("Planning the project", "Writing the code", "Finishing the project"),
+        None,
+        None,
+    )
+    # the runner's times are whole seconds, moved onto this clock by a `Date` header that is also whole seconds
+    window = (started_at - timedelta(seconds=2), checked_at + timedelta(seconds=2))
+    assert all(window[0] <= entry.time <= window[1] for entry in completed.progress)
+    assert running.deadline is not None
+    assert (
+        window[0] + timedelta(seconds=BUILD_SECONDS) <= running.deadline <= window[1] + timedelta(seconds=BUILD_SECONDS)
+    )
+    with zipfile.ZipFile(archive) as files:
+        assert {name: files.read(name) for name in files.namelist()} == {
+            "index.html": b"<h1>Bakery</h1>",
+            "README.md": b"Open index.html",
+        }
+
+
+def test_an_unknown_build_is_not_found(contact):
+    with pytest.raises(FactoryBuildNotFoundError):
+        contact.get_build_status(BUILD)
+    with pytest.raises(FactoryBuildNotFoundError):
+        contact.download_build_archive(BUILD, io.BytesIO(), max_bytes=100_000)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "sends_length"),
+    [
+        ("POST", f"/conversations/{CONVERSATION}/turns", None, False),
+        ("POST", f"/conversations/{CONVERSATION}/turns", b'{"protocol_version": 1, "messages": "\xff"}', True),
+        ("POST", f"/conversations/{CONVERSATION}/turns", '{"protocol_version": 1}'.encode("utf-16"), True),
+        ("POST", f"/conversations/{CONVERSATION}/turns", b"{not json", True),
+        ("POST", f"/conversations/{CONVERSATION}/turns", b"", True),
+        ("PUT", f"/builds/{BUILD}", b"[1, 2", True),
+        ("POST", "/conversations/not-a-uuid/turns", b"{}", True),
+        ("POST", f"/runner/conversations/{CONVERSATION}/turns", b"{}", True),
+        ("GET", f"/builds/{BUILD}", None, False),
+    ],
+    ids=[
+        "no-content-length",
+        "not-utf-8",
+        "utf-16",
+        "not-json",
+        "empty-body",
+        "build-not-json",
+        "id-not-canonical",
+        "unknown-path",
+        "unknown-build",
+    ],
+)
+def test_the_fake_runner_answers_requests_like_the_real_one(
+    real_runner, fake_runner_url, method, path, body, sends_length
+):
+    assert _raw_request(fake_runner_url, method, path, body, sends_length=sends_length) == _raw_request(
+        real_runner.url, method, path, body, sends_length=sends_length
+    )
+
+
+def wait_for(condition: Callable[[], object]) -> None:
+    """Wait for `condition` with the runner harness's `wait_for`, which fails the test after 10 seconds."""
+    _load_runner_package().wait_for(condition)
+
+
+def _progress_line(text: str) -> str:
+    return json.dumps({"event": "progress", "text": text})
+
+
+def _without_times(report: BuildStatusReport) -> tuple[object, ...]:
+    return report.status, tuple(entry.text for entry in report.progress), report.error, report.run_instructions
+
+
+def _raw_request(url: str, method: str, path: str, body: bytes | None, *, sends_length: bool) -> tuple[int, object]:
+    """Send a request byte for byte, with `Content-Length` only when `sends_length` is set; returns the status and
+    the decoded JSON answer."""
+    address = urlsplit(url)
+    connection = http.client.HTTPConnection(address.hostname or "", address.port, timeout=10)
+    try:
+        connection.putrequest(method, path)
+        if sends_length:
+            connection.putheader("Content-Length", str(len(body or b"")))
+        connection.endheaders(body if sends_length else None)
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        connection.close()

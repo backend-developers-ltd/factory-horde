@@ -1,0 +1,39 @@
+.step-heading {
+  display: grid;
+  gap: 14px;
+  margin-top: 16px;
+  margin-bottom: 8px;
+}
+
+.step-heading__title {
+  font-size: 46px;
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.015em;
+}
+
+.step-heading__title:focus {
+  outline: none;
+}
+
+.step-heading__subtitle {
+  font-size: 20px;
+  color: var(--color-muted);
+}
+
+@media (max-width: 767px) {
+  .step-heading {
+    gap: 10px;
+    margin-top: 4px;
+    margin-bottom: 4px;
+  }
+
+  .step-heading__title {
+    font-size: 32px;
+    line-height: 1.15;
+  }
+
+  .step-heading__subtitle {
+    font-size: 18px;
+  }
+}

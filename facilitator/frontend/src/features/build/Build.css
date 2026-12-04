@@ -1,0 +1,285 @@
+/* The downloadable file */
+
+.archive-card {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 24px;
+}
+
+.archive-card__icon {
+  flex: none;
+  display: grid;
+  place-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+  background: var(--color-sunken);
+}
+
+.archive-card__icon-glyph {
+  width: 24px;
+  height: 24px;
+}
+
+.archive-card__info {
+  flex: 1;
+  min-width: 0;
+}
+
+.archive-card__name {
+  font-size: 19px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.archive-card__download {
+  min-height: 52px;
+  font-size: 19px;
+}
+
+/* Save it now */
+
+.share-card {
+  display: grid;
+  gap: 10px;
+  padding: 24px 24px 28px;
+}
+
+.share-card__title {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+.share-card__icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: var(--color-accent-text);
+}
+
+.share-card__body {
+  display: grid;
+  gap: 16px;
+  padding-left: 42px;
+}
+
+.share-card__link {
+  display: flex;
+  gap: 12px;
+}
+
+.share-card__input {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  font-size: 16px;
+}
+
+.share-card__copy {
+  flex: none;
+}
+
+/* How to run it */
+
+.run-card {
+  display: grid;
+  gap: 18px;
+  padding: 28px 24px;
+  font-size: 18px;
+}
+
+/* Build timeline */
+
+.timeline {
+  padding: 28px 32px 12px;
+}
+
+.timeline__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.timeline__empty {
+  padding: 20px 0 24px;
+}
+
+.timeline__list {
+  list-style: none;
+}
+
+.timeline__item {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 0;
+}
+
+.timeline__item + .timeline__item {
+  border-top: 1px solid var(--color-line);
+}
+
+.timeline__marker {
+  display: grid;
+  place-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--color-ink);
+  color: var(--color-surface);
+}
+
+.timeline__item--current .timeline__marker {
+  border: 2px solid var(--color-accent);
+  background: var(--color-accent);
+  box-shadow: inset 0 0 0 4px var(--color-surface);
+}
+
+.timeline__item--unknown .timeline__marker {
+  border: 2px solid var(--color-line-strong);
+  background: var(--color-surface);
+}
+
+.timeline__item--failed .timeline__marker {
+  background: var(--color-danger);
+}
+
+.timeline__glyph {
+  width: 15px;
+  height: 15px;
+  stroke-width: 3;
+}
+
+.timeline__text {
+  overflow-wrap: anywhere;
+}
+
+.timeline__item--final .timeline__text {
+  font-weight: 600;
+}
+
+.timeline__time {
+  font-size: 15px;
+  color: var(--color-muted);
+}
+
+/* What was built */
+
+.build-facts {
+  padding: 28px 32px 12px;
+}
+
+.build-facts__title {
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.build-facts__item {
+  display: grid;
+  gap: 6px;
+  padding: 18px 0 20px;
+}
+
+.build-facts__item + .build-facts__item {
+  border-top: 1px solid var(--color-line);
+}
+
+.build-facts__item dd {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.build-facts__link {
+  min-height: 32px;
+  font-size: 18px;
+}
+
+.build-facts__summary {
+  font-size: 18px;
+  color: #4a4541;
+}
+
+/* A failed or cancelled build */
+
+.build-problem {
+  display: grid;
+  gap: 12px;
+  padding: 22px 24px;
+}
+
+.build-problem__title {
+  font-size: 19px;
+  line-height: 1.3;
+}
+
+.build-problem__error {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.build-problem__actions {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin-top: 6px;
+  color: var(--color-ink);
+}
+
+@media (max-width: 767px) {
+  .archive-card {
+    flex-wrap: wrap;
+    padding: 20px;
+  }
+
+  .archive-card__name {
+    font-size: 16px;
+  }
+
+  .archive-card__download {
+    width: 100%;
+  }
+
+  .share-card {
+    padding: 22px 20px;
+  }
+
+  .share-card__body {
+    padding-left: 0;
+  }
+
+  .share-card__link {
+    flex-direction: column;
+  }
+
+  .share-card__copy {
+    width: 100%;
+  }
+
+  .timeline,
+  .build-facts {
+    padding: 24px 24px 8px;
+  }
+
+  .build-facts__link {
+    min-height: var(--tap-target);
+  }
+
+  .build-problem__actions .button {
+    width: 100%;
+  }
+}

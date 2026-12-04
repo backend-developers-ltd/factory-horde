@@ -1,0 +1,231 @@
+#
+# SSL config below is inspired by websites:
+#  - https://syslink.pl/cipherlist/
+#  - https://ssl-config.mozilla.org/
+# Generated for Intermediate configuration, nginx 1.20.1 or later
+#
+
+otel_exporter {
+    endpoint alloy:4317;
+}
+otel_service_name "${OTEL_SERVICE_NAME}";
+otel_resource_attr service.namespace "${OTEL_SERVICE_NAMESPACE}";
+otel_resource_attr service.instance.id "${OTEL_SERVICE_INSTANCE_ID}";
+otel_resource_attr service.version "${OTEL_SERVICE_VERSION}";
+otel_resource_attr deployment.environment.name "${OTEL_DEPLOYMENT_ENVIRONMENT}";
+otel_trace on;
+otel_trace_context propagate;
+
+log_format json_combined escape=json '{'
+    '"time":"$time_iso8601",'
+    '"remote_addr":"$remote_addr",'
+    '"request":"$request",'
+    '"status":$status,'
+    '"body_bytes_sent":$body_bytes_sent,'
+    '"http_referer":"$http_referer",'
+    '"http_user_agent":"$http_user_agent",'
+    '"request_time":$request_time,'
+    '"upstream_response_time":"$upstream_response_time",'
+    '"request_id":"$request_id",'
+    '"trace_id":"$otel_trace_id",'
+    '"span_id":"$otel_span_id",'
+    '"host":"$host",'
+    '"server_name":"$server_name",'
+    '"service.namespace":"${OTEL_SERVICE_NAMESPACE}",'
+    '"service.name":"${OTEL_SERVICE_NAME}",'
+    '"service.instance.id":"${OTEL_SERVICE_INSTANCE_ID}",'
+    '"service.version":"${OTEL_SERVICE_VERSION}",'
+    '"deployment.environment.name":"${OTEL_DEPLOYMENT_ENVIRONMENT}"'
+'}';
+
+upstream gunicorn {
+    server unix:/var/run/gunicorn/gunicorn.sock fail_timeout=0;
+}
+
+server {
+    listen 80 default_server;
+    server_name _;
+    server_name_in_redirect off;
+
+    otel_trace off;
+
+    access_log                /dev/stdout json_combined;
+
+    return 444;
+}
+
+server {
+    listen 80;
+    server_name ${NGINX_HOST};
+    otel_trace off;
+    access_log                /dev/stdout json_combined;
+    return 301 https://${NGINX_HOST}$request_uri;
+}
+
+server {
+    listen 443 ssl default_server;
+    server_name _;
+    server_name_in_redirect off;
+
+    # Load the Diffie-Hellman parameter.
+    ssl_dhparam               /etc/letsencrypt/dhparams/dhparam.pem;
+
+    ssl_certificate           /etc/letsencrypt/live/${NGINX_HOST}/fullchain.pem;
+    ssl_certificate_key       /etc/letsencrypt/live/${NGINX_HOST}/privkey.pem;
+    ssl_trusted_certificate   /etc/letsencrypt/live/${NGINX_HOST}/chain.pem;
+
+    otel_trace off;
+
+    access_log                /dev/stdout json_combined;
+
+    return 444;
+}
+
+server {
+    listen                    443 ssl;
+    http2                     on;
+    server_name               ${NGINX_HOST};
+
+    add_header                Strict-Transport-Security "max-age=31536000" always;
+    add_header                X-Content-Type-Options nosniff;
+    add_header                X-XSS-Protection "0";
+
+    # Load the Diffie-Hellman parameter.
+    ssl_dhparam               /etc/letsencrypt/dhparams/dhparam.pem;
+
+    ssl_certificate           /etc/letsencrypt/live/${NGINX_HOST}/fullchain.pem;
+    ssl_certificate_key       /etc/letsencrypt/live/${NGINX_HOST}/privkey.pem;
+    ssl_trusted_certificate   /etc/letsencrypt/live/${NGINX_HOST}/chain.pem;
+
+    include /etc/nginx/config_helpers/brotli.conf;
+    include /etc/nginx/config_helpers/gzip.conf;
+
+    access_log                /dev/stdout json_combined;
+    error_log                 /dev/stderr info;
+
+    client_max_body_size 100M;
+
+    # A location that sets any proxy_set_header inherits none of these headers.
+    proxy_pass_header Server;
+    proxy_redirect off;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Request-ID $request_id;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header Forwarded "";
+
+    location /static/ {
+        add_header_inherit merge;
+        add_header X-Frame-Options DENY;
+        otel_trace off;
+        root /srv/;
+        # Static files hold no secrets, so compressing them cannot leak any through BREACH, which is why
+        # compression stays off for the rest of the server.
+        gzip on;
+        brotli on;
+
+        # the web client's build; every file name there carries a hash of its content
+        location /static/assets/ {
+            add_header_inherit merge;
+            add_header Cache-Control "public, max-age=31536000, immutable";
+        }
+    }
+
+    location /media/ {
+        add_header_inherit merge;
+        add_header X-Frame-Options DENY;
+        otel_trace off;
+        root /srv/;
+    }
+
+    # build archives, sent only when the app answers a download with X-Accel-Redirect
+    location /internal-build-archives/ {
+        internal;
+        otel_trace off;
+        alias /srv/build-archives/;
+    }
+
+    location /metrics {
+        otel_trace off;
+        return 404;
+    }
+
+    # API requests carry small JSON documents; anything larger is refused before it reaches the app
+    location /api/ {
+        client_max_body_size 1m;
+        proxy_pass http://gunicorn;
+    }
+
+    location / {
+        proxy_pass http://gunicorn;
+    }
+}
+
+upstream node_exporter {
+    server host.docker.internal:9100;
+}
+
+server {
+    server_name monitoring;
+    listen      10443 ssl;
+    http2       on;
+
+    # Resolve sidecars per request (Docker DNS), so nginx still starts when one of them is down.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+
+    otel_trace off;
+
+    include /etc/nginx/config_helpers/brotli.conf;
+    include /etc/nginx/config_helpers/gzip.conf;
+
+    ssl_certificate /etc/monitoring_certs/cert.crt;
+    ssl_certificate_key /etc/monitoring_certs/cert.key;
+    ssl_trusted_certificate   /etc/monitoring_certs/ca.crt;
+
+    ssl_client_certificate /etc/monitoring_certs/ca.crt;
+    ssl_verify_client on;
+
+    access_log                /dev/stdout json_combined;
+    error_log                 /dev/stderr info;
+
+    # A location that sets any proxy_set_header inherits none of these headers.
+    proxy_pass_header Server;
+    proxy_redirect off;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Request-ID $request_id;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header Forwarded "";
+
+    location /node-exporter-metrics/ {
+        proxy_pass http://node_exporter/metrics;
+    }
+
+    location /cadvisor-metrics/ {
+        set $cadvisor_upstream cadvisor:8080;
+        proxy_pass http://$cadvisor_upstream/metrics;
+    }
+
+    location /nginx-metrics/ {
+        vhost_traffic_status_display;
+        vhost_traffic_status_display_format prometheus;
+    }
+
+    location /application-metrics/ {
+        proxy_pass http://gunicorn/metrics;
+    }
+
+
+    location /backup-metrics/ {
+        set $backups_upstream backups:8000;
+        proxy_pass http://$backups_upstream/;
+    }
+
+    location /postgres-metrics/ {
+        set $postgres_exporter_upstream postgres-exporter:9187;
+        proxy_pass http://$postgres_exporter_upstream/metrics;
+    }
+}
+
