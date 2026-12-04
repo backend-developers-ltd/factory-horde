@@ -737,6 +737,51 @@ def test_recovery_shows_the_retained_screenshot_without_viewing_again(
     assert model.screenshots[0] == [Screenshot("step-1", b"PNG of step-1")]
 
 
+def test_refused_screenshots_are_withheld_and_the_model_is_told(
+    directories: Directories, runner_images: dict[str, bytes]
+) -> None:
+    refusals = [ReviewError("API Error: 400 Could not process image")] * judge.MODEL_ATTEMPTS
+    model = FakeModel(view(), *refusals, decision(), reply("met"))
+    assert evaluate(*directories, call=model) == 0
+    assert [len(shown) for shown in model.screenshots] == [0, 1, 1, 1, 0, 0]
+    assert "screenshots of step-1 failed repeatedly" in model.calls[4][1]
+    assert "failed repeatedly" not in model.calls[5][1]
+    assert load(directories[2] / "step-2.decision.json")["withheld_screenshots"] == ["step-1"]
+    assert "withheld_screenshots" not in load(directories[2] / "step-1.decision.json")
+    assert load(directories[2] / "report.json")["score"] == 1.0
+
+
+def test_withheld_screenshots_stay_withheld_after_recovery(
+    directories: Directories, runner_images: dict[str, bytes]
+) -> None:
+    refusals = [ReviewError("API Error: 400 Could not process image")] * judge.MODEL_ATTEMPTS
+    with pytest.raises(OSError):
+        evaluate(*directories, call=FakeModel(view(), *refusals, decision(), OSError("interrupted")))
+    model = FakeModel(reply("met"))
+    assert evaluate(*directories, call=model) == 0
+    assert model.screenshots == [[]]
+
+
+def test_failures_without_screenshots_still_make_the_review_unavailable(
+    directories: Directories, runner_images: dict[str, bytes]
+) -> None:
+    refusals = [ReviewError("API Error: 400 Could not process image")] * (2 * judge.MODEL_ATTEMPTS)
+    assert evaluate(*directories, call=FakeModel(view(), *refusals)) == 75
+    assert not (directories[2] / "step-2.decision.json").exists()
+
+
+def test_unpublished_screenshot_makes_the_review_unavailable(
+    directories: Directories, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def run(command: dict[str, object], _index: int) -> dict[str, object]:
+        return screenshot_capture(command["id"], b"PNG never published")
+
+    monkeypatch.setattr(judge, "run_command", run)
+    monkeypatch.setattr(judge, "RUNNER", tmp_path / "runner")
+    assert evaluate(*directories, call=FakeModel(view())) == 75
+    assert "Published screenshot unavailable" in str(load(directories[2] / "report.json")["failure"])
+
+
 @pytest.mark.parametrize(
     ("damage", "reason"), [("changed", "differs from its capture"), ("missing", "Retained screenshot unavailable")]
 )

@@ -64,13 +64,17 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
     Raises:
         RuntimeError: The retained experiment does not demonstrate behavioral discrimination.
     """
-    results = ResultRepository(rounds, "review", runtime.image("judge"))
+    judge_image = runtime.image("judge")
+    results = ResultRepository(rounds, "review", judge_image)
     if adversarial:
-        # A rejected deceptive project is a correct outcome, but it leaves its miner without accepted scores.
+        # A rejected deceptive site is a correct outcome, but it leaves its miner without accepted scores,
+        # so the round is read directly with the same mode and judge-image requirements as a usable round.
         completed = [record for record in rounds.rounds() if record.stage == "complete"]
         if not completed:
             raise RuntimeError("No completed behavioral round")
         plan = completed[-1].plan
+        if plan.evaluation is None or plan.evaluation.mode != "review" or plan.judge_image != judge_image:
+            raise RuntimeError("Behavioral round was not reviewed by the configured judge image")
         outcome = results.round_outcome(plan)
         if outcome.pending or set(outcome.excluded.values()) - {"submission_rejected"}:
             raise RuntimeError(f"Behavioral round has unavailable or missing evaluations: {outcome.excluded}")
@@ -91,12 +95,14 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
         evidence = runtime.data / str(job.report_dir)
         task = plan.task_for(member)
         result = results.read(job)
-        if adversarial and result is not None and result.submission_rejected:
-            adversarial_kind(task.specification if task else None)
+        # Every miner without an accepted score was rejected (checked above), possibly before any judge ran.
+        if adversarial and (result is None or result.accepted is None):
+            if adversarial_kind(task.specification if task else None) != "site":
+                raise RuntimeError("A deceptive to-do control was rejected instead of assessed for its targets")
             reports[member.miner_hotkey + ("/" + member.task_id if member.task_id else "")] = {
                 "task_id": member.task_id,
                 "variant": variants[member.miner_hotkey],
-                "rejected": result.failure,
+                "rejected": result.failure if result is not None else "rejected before judging",
             }
             continue
         execution = json.loads((evidence / "execution.json").read_text())

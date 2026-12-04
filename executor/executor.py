@@ -18,10 +18,11 @@ import stat
 import subprocess
 import threading
 import time
+import zlib
 from collections.abc import Generator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
@@ -784,6 +785,8 @@ CAPTURE_LIMIT = 16384
 IMAGE_LIMIT = 2 * 1024 * 1024
 IMAGE_DIMENSION_LIMIT = 8000
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# Bound on one encoded sandbox request of any kind, including its free-text observation.
+REQUEST_LIMIT = 262144
 # Prints one regular file without following a final symlink; exit 3 means it exceeds IMAGE_LIMIT, 4 not regular.
 READ_IMAGE = (
     "import os, stat, sys\n"
@@ -834,13 +837,35 @@ def sandbox_file(value: str) -> bool:
 
 
 def png_dimensions(data: bytes) -> tuple[int, int] | str:
-    """Read a PNG header's dimensions, or explain why the bytes are not a showable screenshot."""
-    if len(data) < 24 or not data.startswith(PNG_SIGNATURE) or data[12:16] != b"IHDR":
+    """Read a PNG's dimensions, or explain why the bytes are not a showable screenshot.
+
+    The chunk structure is verified without decoding pixels: an IHDR first, every chunk's CRC, at least
+    one IDAT and an IEND ending the file, so truncated or damaged files are refused before a model sees them.
+    """
+    if (
+        len(data) < 33
+        or not data.startswith(PNG_SIGNATURE)
+        or data[12:16] != b"IHDR"
+        or data[8:12] != bytes((0, 0, 0, 13))
+    ):
         return "The file is not a PNG image"
     width, height = int.from_bytes(data[16:20]), int.from_bytes(data[20:24])
     if not (1 <= width <= IMAGE_DIMENSION_LIMIT and 1 <= height <= IMAGE_DIMENSION_LIMIT):
         return f"PNG width and height must each be 1 to {IMAGE_DIMENSION_LIMIT} pixels"
-    return width, height
+    position, kinds = len(PNG_SIGNATURE), set[bytes]()
+    while position + 12 <= len(data):
+        length = int.from_bytes(data[position : position + 4])
+        end = position + 12 + length
+        if end > len(data):
+            break
+        kind = data[position + 4 : position + 8]
+        if zlib.crc32(data[position + 4 : end - 4]) != int.from_bytes(data[end - 4 : end]):
+            return "The PNG image is damaged"
+        kinds.add(kind)
+        position = end
+        if kind == b"IEND":
+            return (width, height) if position == len(data) and b"IDAT" in kinds else "The PNG image is damaged"
+    return "The PNG image is damaged"
 
 
 def refused(identity: str, reason: str) -> dict[str, object]:
@@ -1081,7 +1106,7 @@ class ApplicationRunner:
             or not isinstance(command["id"], str)
             or not command["id"]
             or not isinstance(command["observation"], str)
-            or len(json.dumps(command).encode()) > 262144
+            or len(json.dumps(command).encode()) > REQUEST_LIMIT
         ):
             raise ProtocolError("Invalid application command")
         arguments = cast(list[str], args)
@@ -1107,6 +1132,8 @@ class ApplicationRunner:
             set(command) != {"id", "install", "observation"}
             or not isinstance(command["id"], str)
             or not command["id"]
+            or not isinstance(command["observation"], str)
+            or len(json.dumps(command).encode()) > REQUEST_LIMIT
             or set(fields := object_value(spec)) != {"ecosystem", "manifest"}
         ):
             raise ProtocolError("Invalid dependency installation request")
@@ -1177,7 +1204,7 @@ class ApplicationRunner:
         """Copy one PNG screenshot out of the sandbox through a fixed exec for the judge's model to see.
 
         Docker's archive API cannot read the sandbox's tmpfs mounts, so an image-owned helper prints the
-        file. The executor checks only the PNG header and size; it never decodes image data.
+        file. The executor checks the PNG's size and chunk structure; it never decodes image data.
 
         Raises:
             ProtocolError: The view request violates the contract.
@@ -1188,6 +1215,7 @@ class ApplicationRunner:
             or not isinstance(command["id"], str)
             or not command["id"]
             or not isinstance(command["observation"], str)
+            or len(json.dumps(command).encode()) > REQUEST_LIMIT
             or set(fields := object_value(command["view"])) != {"path"}
             or not sandbox_file(path := string(fields["path"]))
         ):
@@ -1198,7 +1226,8 @@ class ApplicationRunner:
         )
         if captured is None:
             return {**EXHAUSTED, "id": identity, **declared}
-        outcome = {**captured.record(identity), "stdout": "", "stdout_truncated": False, **declared}
+        # The image bytes travel by digest, never as text evidence.
+        outcome = {**replace(captured, stdout=b"", stdout_truncated=False).record(identity), **declared}
         if captured.timed_out:
             return outcome
         if captured.exit_code:

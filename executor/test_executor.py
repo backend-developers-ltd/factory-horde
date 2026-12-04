@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1097,8 +1098,26 @@ def test_invalid_install_requests_are_rejected(executor: Executor, judge_request
         ApplicationRunner(executor, judge_request, {}).execute({"id": "step-1", "install": install, "observation": "x"})
 
 
-def png(width: int = 1280, height: int = 800) -> bytes:
-    return PNG_SIGNATURE + b"\0\0\0\rIHDR" + width.to_bytes(4) + height.to_bytes(4) + b"\x08\x06\0\0\0rest"
+@pytest.mark.parametrize("observation", [None, "x" * 262144])
+def test_install_requests_need_a_bounded_observation(
+    executor: Executor, judge_request: Request, observation: object
+) -> None:
+    install = {"ecosystem": "pypi", "manifest": "requirements.txt"}
+    with pytest.raises(ProtocolError):
+        ApplicationRunner(executor, judge_request, {}).execute(
+            {"id": "step-1", "install": install, "observation": observation}
+        )
+
+
+def chunk(kind: bytes, data: bytes) -> bytes:
+    return len(data).to_bytes(4) + kind + data + zlib.crc32(kind + data).to_bytes(4)
+
+
+def png(width: int = 1280, height: int = 800, *, idat: bytes = b"pixels", tail: bytes | None = None) -> bytes:
+    """A structurally valid PNG (the executor never decodes pixels), optionally with a replaced ending."""
+    header = chunk(b"IHDR", width.to_bytes(4) + height.to_bytes(4) + b"\x08\x06\0\0\0")
+    ending = chunk(b"IEND", b"") if tail is None else tail
+    return PNG_SIGNATURE + header + (chunk(b"IDAT", idat) if idat else b"") + ending
 
 
 def viewed(
@@ -1151,6 +1170,7 @@ def test_viewed_screenshot_is_published_by_digest(
     [
         (exec_capture(stdout=b"<html>"), "The file is not a PNG image"),
         (exec_capture(stdout=png(9000, 10)), "PNG width and height must each be 1 to 8000 pixels"),
+        (exec_capture(stdout=png()[:-5]), "The PNG image is damaged"),
         (exec_capture(3), f"The file exceeds {IMAGE_LIMIT} bytes"),
         (exec_capture(4), "The path is not a regular file"),
         (exec_capture(1, stderr=b"FileNotFoundError: /tmp/shot.png"), "FileNotFoundError: /tmp/shot.png"),
@@ -1181,6 +1201,7 @@ def test_view_after_the_budget_is_spent_executes_nothing(
         {"id": "step-1", "view": {"path": "/tmp/shot.png", "mode": "full"}, "observation": "x"},
         {"id": "step-1", "view": {"path": "/tmp/shot.png"}, "stdin": "", "observation": "x"},
         {"id": "", "view": {"path": "/tmp/shot.png"}, "observation": "x"},
+        {"id": "step-1", "view": {"path": "/tmp/shot.png"}, "observation": "x" * 262144},
     ],
 )
 def test_invalid_view_requests_are_rejected(
@@ -1211,6 +1232,20 @@ def test_png_dimensions_come_from_the_header() -> None:
     assert png_dimensions(png(320, 200)) == (320, 200)
     assert png_dimensions(png(0, 200)) == "PNG width and height must each be 1 to 8000 pixels"
     assert png_dimensions(PNG_SIGNATURE) == "The file is not a PNG image"
+
+
+def test_png_dimensions_need_an_intact_chunk_structure() -> None:
+    valid = png()
+    corrupt = bytearray(valid)
+    corrupt[-20] ^= 0xFF  # inside the IDAT data, so its CRC no longer matches
+    damaged = [
+        bytes(corrupt),
+        valid[:-12],  # truncated before IEND
+        valid + b"trailing",
+        png(idat=b""),  # no image data
+        png(tail=b"\0\0\0\x10IEND"),  # a chunk longer than the file
+    ]
+    assert all(png_dimensions(data) == "The PNG image is damaged" for data in damaged)
 
 
 def test_binary_files_publish_once_beyond_the_record_bound(executor: Executor) -> None:

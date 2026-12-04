@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import errno
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -19,7 +20,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from itertools import count
@@ -52,6 +53,10 @@ MODEL_ATTEMPTS = 3
 IMAGE_LIMIT = 2 * 1024 * 1024
 # Only the newest screenshots accompany a decision request, bounding model input.
 SCREENSHOTS = 3
+WITHHELD = (
+    "\n\nThe model request carrying the screenshots of {steps} failed repeatedly, so they are withheld for the "
+    "rest of this review. Their capture records remain; rely on text observations, or save and view a new screenshot."
+)
 REQUIREMENTS_SCHEMA: dict[str, object] = {
     "type": "array",
     "minItems": 0,
@@ -714,9 +719,12 @@ def runner_image(digest: str) -> bytes:
     """Read a screenshot the executor published to the runner channel.
 
     Raises:
-        ValueError: The image is missing, not regular or oversized.
+        ReviewError: The image is missing, unreadable, not regular or oversized.
     """
-    return read_regular(RUNNER / "images" / f"{digest}.png", IMAGE_LIMIT)
+    try:
+        return read_regular(RUNNER / "images" / f"{digest}.png", IMAGE_LIMIT)
+    except (OSError, ValueError) as error:
+        raise ReviewError("Published screenshot unavailable") from error
 
 
 def checked_image(data: bytes, image: Mapping[str, object]) -> bytes:
@@ -730,8 +738,12 @@ def checked_image(data: bytes, image: Mapping[str, object]) -> bytes:
     return data
 
 
-def screenshots(history: Sequence[Mapping[str, object]], review_path: Path) -> list[Screenshot]:
+def screenshots(
+    history: Sequence[Mapping[str, object]], review_path: Path, withheld: Set[str] = frozenset()
+) -> list[Screenshot]:
     """Load the newest retained screenshots, oldest first, including ones recalled by evidence lookups.
+
+    Screenshots withheld after a failed model request are skipped for the rest of the review.
 
     Raises:
         ReviewError: A retained screenshot is missing or differs from its capture.
@@ -741,7 +753,12 @@ def screenshots(history: Sequence[Mapping[str, object]], review_path: Path) -> l
         outcome = as_object(row["outcome"])
         if as_object(row["decision"])["kind"] == "evidence":
             outcome = as_object(outcome["outcome"])
-        if "image" in outcome and outcome["id"] not in selected and len(selected) < SCREENSHOTS:
+        if (
+            "image" in outcome
+            and outcome["id"] not in selected
+            and outcome["id"] not in withheld
+            and len(selected) < SCREENSHOTS
+        ):
             selected[str(outcome["id"])] = as_object(outcome["image"])
     shown: list[Screenshot] = []
     for step, image in reversed(selected.items()):
@@ -890,6 +907,7 @@ def review(
         observed: set[str] = set()
         command_count = not_sent = 0
         resolved: set[str] = set()
+        withheld: set[str] = set()
         deadline, exhausted = sandbox_deadline(), False
 
         def budget() -> dict[str, object]:
@@ -902,27 +920,38 @@ def review(
             try:
                 retained = read_object(decision_path)
             except FileNotFoundError:
-                reply = ask(
-                    lambda boundary: (
-                        INSTRUCTIONS.format(boundary=boundary) + "\n\n" + skills,
-                        agent_input(specification, inventory, criteria, history, boundary, budget()),
-                    ),
-                    call,
-                    model,
-                    index,
-                    screenshots(history, review_path),
-                )
+                shown = screenshots(history, review_path, withheld)
+
+                def prompt(boundary: str, note: str = "") -> tuple[str, str]:
+                    data = agent_input(specification, inventory, criteria, history, boundary, budget())
+                    return INSTRUCTIONS.format(boundary=boundary) + "\n\n" + skills, data + note
+
+                hidden: list[str] = []
+                try:
+                    reply = ask(prompt, call, model, index, shown)
+                except ReviewError:
+                    if not shown:
+                        raise
+                    # An image the model API refuses would fail every later request that carries it.
+                    hidden = [screenshot.step for screenshot in shown]
+                    print(json.dumps({"event": "judge_screenshots_withheld", "step": index, "screenshots": hidden}))
+                    note = WITHHELD.format(steps=", ".join(hidden))
+                    reply = ask(functools.partial(prompt, note=note), call, model, index)
                 usage = reply.get("modelUsage")
                 models = sorted(cast(dict[str, object], usage)) if isinstance(usage, dict) else []
-                retained = publish_json(
-                    decision_path,
-                    {**attribution, "decision": reply.get("structured_output"), "resolved_models": models},
-                )
+                record = {**attribution, "decision": reply.get("structured_output"), "resolved_models": models}
+                retained = publish_json(decision_path, {**record, "withheld_screenshots": hidden} if hidden else record)
             if any(retained.get(k) != v for k, v in attribution.items()):
                 raise ReviewError("Decision attribution mismatch") from None
             models = retained.get("resolved_models", [])
             if not isinstance(models, list) or any(not isinstance(m, str) for m in cast(list[object], models)):
                 raise ReviewError("Invalid resolved model record") from None
+            hidden_steps = retained.get("withheld_screenshots", [])
+            if not isinstance(hidden_steps, list) or any(
+                not isinstance(step, str) for step in cast(list[object], hidden_steps)
+            ):
+                raise ReviewError("Invalid withheld screenshot record") from None
+            withheld.update(cast(list[str], hidden_steps))
             resolved.update(cast(list[str], models))
             decision = parse_step(retained.get("decision"))
             if decision["kind"] == "reject":

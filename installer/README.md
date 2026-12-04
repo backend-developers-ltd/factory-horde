@@ -205,7 +205,7 @@ FactoryHorde can run as a second mechanism on ComputeHorde's subnet, with the sa
 
 ## Task specification and inference proxy
 
-Tasks are JSON files in `TASK_DIRECTORY` (see [server task files](#server-task-files)). Without `TASK_DIRECTORY`, new rounds use the built-in greeting task, which only localnet relies on. A round that is already admitted keeps the tasks it started with. The validator freezes each task's requirements, `JUDGE_MODE` and the optional `JUDGE_MODEL` (a Claude Code alias or full model ID; empty uses the judge image's default) at admission, so changing the model affects only new rounds. Review is the default. Use `JUDGE_MODE=fixture` explicitly for offline localnet checks.
+Tasks are JSON files in `TASK_DIRECTORY` (see [server task files](#server-task-files)). Without `TASK_DIRECTORY`, new rounds use the built-in greeting task, which only localnet relies on. A round that is already admitted keeps the tasks it started with. The validator freezes each task's requirements, `JUDGE_MODE` and the optional `JUDGE_MODEL` (a Claude Code alias or full model ID; empty uses the judge image's default) at admission, so changing the model affects only new rounds. Review is the default. Use `JUDGE_MODE=fixture` explicitly for offline localnet checks. Let the updater replace the executor before you set `JUDGE_IMAGE` to a judge that uses newer runner actions, such as the website `view` action: an older executor refuses them, and those evaluations become unavailable.
 
 Workloads run without a network by default. Factories that call Claude need the inference proxy, which three settings enable together:
 
