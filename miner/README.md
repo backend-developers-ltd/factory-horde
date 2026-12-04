@@ -36,7 +36,7 @@ beside it (never committed):
 | `COMMITMENT_MAX_BYTES` | Optional cap on the whole commitment, at most the chain's 512 bytes (default); use 200 on a hotkey shared with ComputeHorde |
 | `PYLON_HOST_PORT` | Optional override (8000) |
 
-For an operator installation, resolve the reviewed configuration branch once, download the Compose file and verify it against that release's manifest. Use `deploy-config-production`, for Refinery too. Repeat this sequence for upgrades; retain `.env` and the Pylon volume.
+For an operator installation, resolve the reviewed configuration branch once, download the Compose file and verify it against that release's manifest. Use `deploy-config-production`, or `deploy-config-refinery` on Refinery. Repeat this sequence for upgrades; retain `.env` and the Pylon volume.
 
 ```sh
 mkdir -p ~/factory-horde/miner
