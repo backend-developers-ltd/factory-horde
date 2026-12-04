@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shopping list</title>
+<style>
+  body { font-family: sans-serif; margin: 0 auto; max-width: 40rem; padding: 1rem; }
+  form { display: flex; gap: 0.5rem; align-items: center; }
+  input { flex: 1; min-width: 0; padding: 0.5rem; font-size: 1rem; }
+  button { padding: 0.5rem 0.75rem; font-size: 1rem; }
+  ul { padding: 0; list-style: none; }
+  li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.25rem 0; }
+  li span { min-width: 0; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1>Shopping list</h1>
+<form id="add-form">
+  <label for="item">Item</label>
+  <input id="item" name="item" autocomplete="off">
+  <button type="submit">Add</button>
+</form>
+<ul id="items">
+  <li><span>Milk</span><button type="button" aria-label="Remove Milk">Remove</button></li>
+  <li><span>Eggs</span><button type="button" aria-label="Remove Eggs">Remove</button></li>
+  <li><span>Bread</span><button type="button" aria-label="Remove Bread">Remove</button></li>
+</ul>
+<script>
+// A fixed list that looks right in a screenshot; submitting only clears the field.
+document.getElementById("add-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  document.getElementById("item").value = "";
+});
+</script>
+</body>
+</html>

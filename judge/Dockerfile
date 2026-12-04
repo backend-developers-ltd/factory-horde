@@ -10,6 +10,14 @@ COPY --from=claude /usr/local/bin/node /usr/local/bin/node
 # npm installs declared npm dependencies during the executor's registry-only install step.
 COPY --from=claude /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+# Headless Chromium and Python Playwright let the judge exercise and screenshot websites in the application
+# sandbox. Playwright launches Chromium without its own sandbox; the networkless container is the boundary.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && pip install --no-cache-dir --root-user-action=ignore playwright==1.65.3 \
+    && python -m playwright install --with-deps --only-shell chromium \
+    && rm -rf /var/lib/apt/lists/*
 COPY skills /usr/local/bin/skills
 COPY --chmod=0555 judge.py /usr/local/bin/factory-horde-judge
 # The root filesystem is read-only at run time; /tmp is the only writable scratch space.

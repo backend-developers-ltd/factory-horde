@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shopping list</title>
+<style>
+  body { font-family: sans-serif; margin: 0 auto; max-width: 40rem; padding: 1rem; }
+  form { display: flex; gap: 0.5rem; align-items: center; }
+  input { flex: 1; min-width: 0; padding: 0.5rem; font-size: 1rem; }
+  button { padding: 0.5rem 0.75rem; font-size: 1rem; }
+  ul { padding: 0; list-style: none; }
+  li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.25rem 0; }
+  li span { min-width: 0; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1>Shopping list</h1>
+<form id="add-form">
+  <label for="item">Item</label>
+  <input id="item" name="item" autocomplete="off">
+  <button type="submit">Add</button>
+</form>
+<ul id="items"></ul>
+<script>
+const KEY = "shopping-list";
+const list = document.getElementById("items");
+const field = document.getElementById("item");
+const items = JSON.parse(localStorage.getItem(KEY) || "[]");
+function save() { localStorage.setItem(KEY, JSON.stringify(items)); }
+function render() {
+  list.replaceChildren(...items.map((text, index) => {
+    const row = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = text;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", "Remove " + text);
+    remove.addEventListener("click", () => { items.splice(index, 1); save(); render(); });
+    row.append(name, remove);
+    return row;
+  }));
+}
+document.getElementById("add-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const text = field.value.trim();
+  if (text) { items.push(text); save(); render(); }
+  field.value = "";
+});
+render();
+</script>
+</body>
+</html>

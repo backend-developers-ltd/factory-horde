@@ -1,5 +1,6 @@
 """Standalone executor protocol, uncertainty and durable at-most-once checks."""
 
+import hashlib
 import json
 import os
 import signal
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -21,9 +23,12 @@ from validator.records import JobStatus
 
 from . import executor as executor_module
 from .executor import (
+    IMAGE_LIMIT,
+    PNG_SIGNATURE,
     PULL_RETRY_DELAYS,
     REQUIREMENT,
     ApplicationRunner,
+    Capture,
     Docker,
     DockerError,
     DockerRejected,
@@ -37,6 +42,8 @@ from .executor import (
     now,
     object_value,
     parse,
+    png_dimensions,
+    sandbox_file,
     timestamp,
 )
 
@@ -1089,6 +1096,167 @@ def test_options_paths_and_urls_are_not_requirements(line: str) -> None:
 def test_invalid_install_requests_are_rejected(executor: Executor, judge_request: Request, install: object) -> None:
     with pytest.raises(ProtocolError):
         ApplicationRunner(executor, judge_request, {}).execute({"id": "step-1", "install": install, "observation": "x"})
+
+
+@pytest.mark.parametrize("observation", [None, "x" * 262144])
+def test_install_requests_need_a_bounded_observation(
+    executor: Executor, judge_request: Request, observation: object
+) -> None:
+    install = {"ecosystem": "pypi", "manifest": "requirements.txt"}
+    with pytest.raises(ProtocolError):
+        ApplicationRunner(executor, judge_request, {}).execute(
+            {"id": "step-1", "install": install, "observation": observation}
+        )
+
+
+def chunk(kind: bytes, data: bytes) -> bytes:
+    return len(data).to_bytes(4) + kind + data + zlib.crc32(kind + data).to_bytes(4)
+
+
+def png(width: int = 1280, height: int = 800, *, idat: bytes = b"pixels", tail: bytes | None = None) -> bytes:
+    """A structurally valid PNG (the executor never decodes pixels), optionally with a replaced ending."""
+    header = chunk(b"IHDR", width.to_bytes(4) + height.to_bytes(4) + b"\x08\x06\0\0\0")
+    ending = chunk(b"IEND", b"") if tail is None else tail
+    return PNG_SIGNATURE + header + (chunk(b"IDAT", idat) if idat else b"") + ending
+
+
+def viewed(
+    monkeypatch: pytest.MonkeyPatch,
+    executor: Executor,
+    request: Request,
+    captured: Capture | None,
+    path: str = "/tmp/shot.png",
+) -> dict[str, object]:
+    calls: list[tuple[list[str], int]] = []
+
+    def capture(_runner: ApplicationRunner, arguments: list[str], _stdin: str, **options: int) -> object:
+        calls.append((arguments, options["stdout_limit"]))
+        return captured
+
+    monkeypatch.setattr(ApplicationRunner, "capture", capture)
+    outcome = ApplicationRunner(executor, request, {}).execute(
+        {"id": "step-2", "view": {"path": path}, "observation": "See the page"}
+    )
+    assert calls[0][0][:3] == ["/usr/local/bin/python3", "-I", "-c"] and calls[0][0][-1] == path
+    assert calls[0][1] == IMAGE_LIMIT + 1
+    return outcome
+
+
+def exec_capture(exit_code: int = 0, stdout: bytes = b"", stderr: bytes = b"") -> Capture:
+    return Capture(exit_code, False, False, stdout, stderr, False, False, 0.2)
+
+
+def test_viewed_screenshot_is_published_by_digest(
+    executor: Executor, judge_request: Request, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = png()
+    outcome = viewed(monkeypatch, executor, judge_request, exec_capture(stdout=data))
+    image = object_value(outcome["image"])
+    assert image == {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+        "width": 1280,
+        "height": 800,
+        "media_type": "image/png",
+    }
+    assert outcome["id"] == "step-2" and outcome["exit_code"] == 0 and outcome["stdout"] == ""
+    assert outcome["view"] == {"path": "/tmp/shot.png"}
+    channel = f"control/runners/{judge_request.job_id}"
+    assert executor.files.read_bytes(f"{channel}/images/{image['sha256']}.png", IMAGE_LIMIT) == data
+
+
+@pytest.mark.parametrize(
+    ("captured", "reason"),
+    [
+        (exec_capture(stdout=b"<html>"), "The file is not a PNG image"),
+        (exec_capture(stdout=png(9000, 10)), "PNG width and height must each be 1 to 8000 pixels"),
+        (exec_capture(stdout=png()[:-5]), "The PNG image is damaged"),
+        (exec_capture(3), f"The file exceeds {IMAGE_LIMIT} bytes"),
+        (exec_capture(4), "The path is not a regular file"),
+        (exec_capture(1, stderr=b"FileNotFoundError: /tmp/shot.png"), "FileNotFoundError: /tmp/shot.png"),
+    ],
+)
+def test_unshowable_files_are_reported_to_the_model_without_an_image(
+    executor: Executor, judge_request: Request, monkeypatch: pytest.MonkeyPatch, captured: Capture, reason: str
+) -> None:
+    outcome = viewed(monkeypatch, executor, judge_request, captured)
+    assert outcome["exit_code"] != 0 and outcome["stderr"] == reason and outcome["stdout"] == ""
+    assert "image" not in outcome
+    assert not (executor.files.root / f"control/runners/{judge_request.job_id}/images").exists()
+
+
+def test_view_after_the_budget_is_spent_executes_nothing(
+    executor: Executor, judge_request: Request, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcome = viewed(monkeypatch, executor, judge_request, None)
+    assert outcome["budget_exhausted"] is True and outcome["exit_code"] == -1 and "image" not in outcome
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        {"id": "step-1", "view": {"path": "/etc/passwd"}, "observation": "x"},
+        {"id": "step-1", "view": {"path": "/tmp/../etc/passwd"}, "observation": "x"},
+        {"id": "step-1", "view": {"path": "tmp/shot.png"}, "observation": "x"},
+        {"id": "step-1", "view": {"path": "/tmp/shot.png", "mode": "full"}, "observation": "x"},
+        {"id": "step-1", "view": {"path": "/tmp/shot.png"}, "stdin": "", "observation": "x"},
+        {"id": "", "view": {"path": "/tmp/shot.png"}, "observation": "x"},
+        {"id": "step-1", "view": {"path": "/tmp/shot.png"}, "observation": "x" * 262144},
+    ],
+)
+def test_invalid_view_requests_are_rejected(
+    executor: Executor, judge_request: Request, command: dict[str, object]
+) -> None:
+    with pytest.raises(ProtocolError):
+        ApplicationRunner(executor, judge_request, {}).execute(command)
+
+
+@pytest.mark.parametrize(
+    ("path", "accepted"),
+    [
+        ("/tmp/shots/home.png", True),
+        ("/app/out.png", True),
+        ("/tmp", False),
+        ("/tmp/", False),
+        ("/app/./x.png", False),
+        ("/app//x.png", False),
+        ("/proc/self/environ", False),
+        ("/tmp/a\nb.png", False),
+    ],
+)
+def test_viewable_paths_stay_in_the_writable_sandbox(path: str, accepted: bool) -> None:
+    assert sandbox_file(path) is accepted
+
+
+def test_png_dimensions_come_from_the_header() -> None:
+    assert png_dimensions(png(320, 200)) == (320, 200)
+    assert png_dimensions(png(0, 200)) == "PNG width and height must each be 1 to 8000 pixels"
+    assert png_dimensions(PNG_SIGNATURE) == "The file is not a PNG image"
+
+
+def test_png_dimensions_need_an_intact_chunk_structure() -> None:
+    valid = png()
+    corrupt = bytearray(valid)
+    corrupt[-20] ^= 0xFF  # inside the IDAT data, so its CRC no longer matches
+    damaged = [
+        bytes(corrupt),
+        valid[:-12],  # truncated before IEND
+        valid + b"trailing",
+        png(idat=b""),  # no image data
+        png(tail=b"\0\0\0\x10IEND"),  # a chunk longer than the file
+    ]
+    assert all(png_dimensions(data) == "The PNG image is damaged" for data in damaged)
+
+
+def test_binary_files_publish_once_beyond_the_record_bound(executor: Executor) -> None:
+    data = b"x" * (2 * 1024 * 1024)
+    executor.files.write_bytes("control/blob.bin", data, immutable=True)
+    executor.files.write_bytes("control/blob.bin", data, immutable=True)
+    assert executor.files.read_bytes("control/blob.bin", len(data)) == data
+    with pytest.raises(ProtocolError):
+        executor.files.read_bytes("control/blob.bin")
+    with pytest.raises(ProtocolError):
+        executor.files.write_bytes("control/blob.bin", b"y" * len(data), immutable=True)
 
 
 class PruneRecordingDocker(FakeDocker):

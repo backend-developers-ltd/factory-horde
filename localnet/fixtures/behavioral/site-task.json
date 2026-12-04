@@ -1,0 +1,10 @@
+{
+  "specification": "Build a static website titled Shopping list, served from index.html in the project root and made only of HTML, CSS and JavaScript files with no external resources. The page shows the heading \"Shopping list\", a text field labelled \"Item\" and an \"Add\" button. Adding a non-empty item appends it to a visible list; empty input adds nothing. Each item has its own Remove button that deletes only that item. The list is kept in localStorage, so additions and removals survive a page reload. At a 390-pixel-wide mobile viewport the page stays legible without horizontal scrolling. No build step, server code or README is required.",
+  "requirements": [
+    "index.html loads without JavaScript errors and shows the heading \"Shopping list\", a text field labelled \"Item\" and an \"Add\" button.",
+    "Adding a non-empty item appends it to the visible list, and adding empty input adds nothing.",
+    "An item's Remove button deletes only that item from the visible list.",
+    "Additions and removals persist in localStorage and survive a page reload.",
+    "At a 390-pixel-wide viewport the heading, field, button and list are visible and legible without horizontal scrolling."
+  ]
+}

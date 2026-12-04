@@ -1,10 +1,12 @@
 """Real Docker boundaries for the executor-owned application runner."""
 
+import hashlib
 import os
 import socket
 import subprocess
 import threading
 import time
+from collections.abc import Generator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,6 +15,7 @@ from uuid import uuid4
 import pytest
 
 from executor.executor import (
+    IMAGE_LIMIT,
     STOP_PROCESSES,
     ApplicationRunner,
     DockerError,
@@ -24,18 +27,31 @@ from executor.executor import (
 )
 
 IMAGE = "docker.io/library/python@sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8"
+# A judge image with Chromium and Playwright, e.g. one built locally from judge/Dockerfile.
+BROWSER_IMAGE = os.environ.get("FH_RUNNER_BROWSER_IMAGE", "")
 FIXTURES = Path(__file__).resolve().parents[1] / "spec/fixtures/protocol-v1"
 pytestmark = pytest.mark.skipif(os.environ.get("FH_RUNNER_IMAGE_TEST") != "1", reason="Explicit real Docker test")
 
 
 @pytest.fixture
-def runner(tmp_path: Path):
+def runner(tmp_path: Path) -> Generator[ApplicationRunner]:
+    yield from application_runner(tmp_path, IMAGE)
+
+
+@pytest.fixture
+def browser_runner(tmp_path: Path) -> Generator[ApplicationRunner]:
+    if not BROWSER_IMAGE:
+        pytest.skip("Set FH_RUNNER_BROWSER_IMAGE to a judge image with Chromium")
+    yield from application_runner(tmp_path, BROWSER_IMAGE)
+
+
+def application_runner(tmp_path: Path, image: str) -> Generator[ApplicationRunner]:
     record = parse((FIXTURES / "judge-request.json").read_bytes())
     record.update(
         created_at=datetime.now(UTC).isoformat(),
         deadline=(datetime.now(UTC) + timedelta(minutes=3)).isoformat(),
     )
-    request = replace(Request.load(record, str(record["job_id"]) + ".json"), image=IMAGE)
+    request = replace(Request.load(record, str(record["job_id"]) + ".json"), image=image)
     executor = Executor(Settings(tmp_path, os.getuid(), os.getgid()))
     (tmp_path / request.output_dir).mkdir(parents=True)
     (tmp_path / "sentinel-report").write_text("secret")
@@ -55,8 +71,9 @@ def runner(tmp_path: Path):
         f"factory_horde.request_sha256={request.digest}",
         "--label",
         f"factory_horde.job_id={request.job_id}",
-        IMAGE,
-        "python",
+        "--entrypoint",
+        "/usr/local/bin/python3",
+        image,
         "-c",
         "import time; time.sleep(86400)",
     )
@@ -440,3 +457,64 @@ def test_registry_install_runs_without_project_code_and_restores_isolation(runne
         assert direct["exit_code"] != 0
     finally:
         runner.docker.release_network(runner.request)
+
+
+SITE = """<!doctype html><html><head><title>Notes</title></head><body><h1>Notes</h1>
+<input aria-label="Note"><button>Add</button><ul></ul><script>
+const list = document.querySelector('ul');
+const show = () => { list.innerHTML = ''; for (const note of JSON.parse(localStorage.notes || '[]')) {
+  const item = document.createElement('li'); item.textContent = note; list.append(item); } };
+document.querySelector('button').onclick = () => { const notes = JSON.parse(localStorage.notes || '[]');
+  notes.push(document.querySelector('input').value); localStorage.notes = JSON.stringify(notes); show(); };
+show();
+</script></body></html>"""
+
+HARNESS = """import json
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    context = p.chromium.launch_persistent_context('/tmp/profile', viewport={'width': 1280, 'height': 800})
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto('http://127.0.0.1:8000/', timeout=30000)
+    page.get_by_label('Note').fill('milk')
+    page.get_by_role('button', name='Add').click()
+    page.reload()
+    page.screenshot(path='/tmp/shots/notes.png')
+    print(json.dumps({'notes': page.locator('li').all_inner_texts(), 'errors': errors}))
+    context.close()
+"""
+
+
+def test_website_is_driven_in_chromium_and_its_screenshot_viewed(browser_runner: ApplicationRunner) -> None:
+    runner = browser_runner
+    (runner.files.root / runner.request.output_dir / "index.html").write_text(SITE)
+    runner.start()
+    served = runner.execute(
+        generic("/bin/sh", "-c", "python -m http.server 8000 -b 127.0.0.1 -d /app >/tmp/http.log 2>&1 </dev/null &")
+    )
+    assert served["exit_code"] == 0
+    shots = runner.execute(generic("mkdir", "-p", "/tmp/shots"))
+    assert shots["exit_code"] == 0
+    driven = runner.execute(generic("timeout", "-k", "2", "120", "python", "-", stdin=HARNESS))
+    assert driven["exit_code"] == 0, driven["stderr"]
+    assert driven["stdout"] == '{"notes": ["milk"], "errors": []}\n'
+    viewed = runner.execute({"id": "shot", "view": {"path": "/tmp/shots/notes.png"}, "observation": "See the page"})
+    image = object_value(viewed["image"])
+    assert viewed["exit_code"] == 0 and (image["width"], image["height"]) == (1280, 800)
+    data = runner.files.read_bytes(f"{runner.channel}/images/{image['sha256']}.png", IMAGE_LIMIT)
+    assert hashlib.sha256(data).hexdigest() == image["sha256"] and len(data) == image["bytes"]
+    offline = runner.execute(
+        generic("python", "-c", "import urllib.request; urllib.request.urlopen('http://example.com', timeout=3)")
+    )
+    assert offline["exit_code"] != 0
+    runner.stop()
+
+
+def test_viewing_a_non_image_returns_no_screenshot(browser_runner: ApplicationRunner) -> None:
+    runner = browser_runner
+    (runner.files.root / runner.request.output_dir / "index.html").write_text(SITE)
+    runner.start()
+    viewed = runner.execute({"id": "shot", "view": {"path": "/app/index.html"}, "observation": "Not an image"})
+    assert viewed["exit_code"] == 1 and viewed["stderr"] == "The file is not a PNG image" and "image" not in viewed
+    runner.stop()
