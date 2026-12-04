@@ -1,0 +1,19 @@
+.factory-mark__window {
+  fill: var(--color-accent);
+}
+
+.factory-mark--ink .factory-mark__frame {
+  fill: var(--color-ink);
+}
+
+.factory-mark--ink .factory-mark__hall {
+  fill: var(--color-surface);
+}
+
+.factory-mark--inverse .factory-mark__frame {
+  fill: var(--color-surface);
+}
+
+.factory-mark--inverse .factory-mark__hall {
+  fill: var(--color-ink);
+}

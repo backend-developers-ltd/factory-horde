@@ -1,0 +1,51 @@
+.step-progress {
+  display: grid;
+  gap: 18px;
+}
+
+.step-progress__label {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.step-progress__count {
+  color: var(--color-accent-text);
+}
+
+.step-progress__track {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+  list-style: none;
+}
+
+.step-progress__segment {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-track);
+}
+
+.step-progress__segment--done {
+  background: var(--color-ink);
+}
+
+.step-progress__segment--current {
+  background: var(--color-accent);
+}
+
+@media (max-width: 767px) {
+  .step-progress {
+    gap: 14px;
+  }
+
+  .step-progress__label {
+    font-size: 14px;
+  }
+
+  .step-progress__track {
+    gap: 10px;
+  }
+}

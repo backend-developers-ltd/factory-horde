@@ -1,0 +1,55 @@
+.dialog {
+  width: min(520px, calc(100vw - 2 * var(--gutter)));
+  max-height: calc(100dvh - 2 * var(--gutter));
+  padding: 32px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  box-shadow: 0 24px 64px rgb(26 26 26 / 20%);
+}
+
+.dialog--wide {
+  width: min(760px, calc(100vw - 2 * var(--gutter)));
+}
+
+.dialog::backdrop {
+  background: rgb(26 26 26 / 45%);
+}
+
+.dialog__title {
+  margin-bottom: 12px;
+  font-size: 24px;
+  line-height: 1.25;
+}
+
+.dialog__title:focus {
+  outline: none;
+}
+
+.dialog__body {
+  display: grid;
+  gap: 14px;
+}
+
+.dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 28px;
+}
+
+@media (max-width: 767px) {
+  .dialog {
+    padding: 24px 20px;
+  }
+
+  .dialog__actions {
+    flex-direction: column-reverse;
+  }
+
+  .dialog__actions .button {
+    width: 100%;
+  }
+}

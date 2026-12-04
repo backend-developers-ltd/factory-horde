@@ -1,0 +1,70 @@
+import { useId, type ReactNode } from "react";
+import type { AppType, Build } from "../../api/types";
+import { buildPhase, buildStopped } from "../../domain/build";
+import { labelFor } from "../../domain/catalog";
+import { Columns } from "../../ui/Columns";
+import { ArchiveCard } from "./ArchiveCard";
+import { BuildFacts } from "./BuildFacts";
+import { BuildHeadline } from "./BuildHeadline";
+import { BuildTimeline } from "./BuildTimeline";
+import { RunInstructions } from "./RunInstructions";
+import { ShareLinkCard } from "./ShareLinkCard";
+import "./Build.css";
+
+interface BuildViewProps {
+  build: Build;
+  appTypes: readonly AppType[];
+  /** Content above the headline, such as the wizard's step progress. */
+  lead?: ReactNode;
+  /** What the customer can do after a failed or cancelled build; the public build page offers nothing. */
+  recovery?: ReactNode;
+  /** A way to read the conversation behind the build; only its owner gets one, never the public build page. */
+  conversation?: ReactNode;
+}
+
+/** The state of a build and, once it is completed, its download and run instructions. */
+export function BuildView({ build, appTypes, lead, recovery, conversation }: BuildViewProps) {
+  const phase = buildPhase(build);
+  const appTypeLabel = labelFor(appTypes, build.app_type);
+  const completed = build.status === "completed";
+  return (
+    <Columns
+      aside={
+        <>
+          <BuildTimeline build={build} />
+          <BuildFacts build={build} appTypeLabel={appTypeLabel} conversation={conversation} />
+        </>
+      }
+    >
+      {lead}
+      <BuildHeadline build={build} phase={phase} appTypeLabel={appTypeLabel} />
+      {buildStopped(build) ? (
+        <BuildProblem build={build}>{recovery}</BuildProblem>
+      ) : (
+        <>
+          {completed && build.archive && <ArchiveCard archive={build.archive} />}
+          <ShareLinkCard shareToken={build.share_token} hasDownload={completed} />
+          {completed && <RunInstructions instructions={build.run_instructions} />}
+        </>
+      )}
+    </Columns>
+  );
+}
+
+function BuildProblem({ build, children }: { build: Build; children: ReactNode }) {
+  const titleId = useId();
+  const failed = build.status === "failed";
+  return (
+    <section className="notice notice--error build-problem" aria-labelledby={titleId}>
+      <h2 id={titleId} className="build-problem__title">
+        {failed ? "The factory reported an error" : "Nothing was delivered"}
+      </h2>
+      {failed ? (
+        <p className="build-problem__error">{build.error ?? "The factory did not say what went wrong."}</p>
+      ) : (
+        <p>The build stopped before it finished, so there is nothing to download.</p>
+      )}
+      {children}
+    </section>
+  );
+}

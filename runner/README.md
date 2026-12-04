@@ -83,6 +83,8 @@ Each module of the package does one job: `sandbox` (Docker, the image and the pr
 uv run --frozen --project validator pytest runner/tests -q
 ```
 
+The facilitator's backend tests also start this package on the fake `docker` of `tests/harness.py` to check the facilitator's HTTP client against the API (`facilitator/app/src/facilitator/factory/tests/test_runner_contract.py`), so a change here also runs the facilitator's CI.
+
 ## Running a factory locally
 
 Locally a factory runs through the same runner as on the server; only `RUNNER_IMAGE` differs. It needs Docker, `curl`, `jq` and a Claude subscription token from `claude setup-token`. Build a miner's image in a [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) checkout, then start the runner on it from this repository's root:

@@ -1,0 +1,175 @@
+"""The web client's API; every view delegates to a domain service and returns the resulting state."""
+
+from uuid import UUID
+
+from django.http import HttpResponseBase, JsonResponse
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import ensure_csrf_cookie
+from rest_framework import status
+from rest_framework.exceptions import NotFound
+from rest_framework.permissions import AllowAny
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.throttling import BaseThrottle
+from rest_framework.views import APIView
+
+from facilitator.builds import starting
+from facilitator.builds.downloads import archive_response
+from facilitator.builds.models import Build
+from facilitator.core.identifiers import ShareToken
+from facilitator.projects import editing, interview, lifecycle
+from facilitator.projects.models import Project
+from facilitator.projects.state import ProjectState
+
+from .authentication import CsrfEnforcingSessionAuthentication
+from .catalog import visitor_catalog
+from .serializers import (
+    BuildRequestSerializer,
+    BuildSerializer,
+    CatalogSerializer,
+    MessageInputSerializer,
+    ProjectEditSerializer,
+    ProjectSerializer,
+)
+from .sessions import attach_project, detach_project, require_session_project_id, session_project_id
+from .throttles import BriefEditThrottle, BuildStartThrottle, FactoryTurnThrottle, ProjectCreationThrottle
+
+ARCHIVE_NOT_AVAILABLE = "The application files are not available."
+UNKNOWN_SHARE_LINK = "No build has this link."
+
+
+class PublicView(APIView):
+    """A view open to anonymous visitors; unsafe methods need the CSRF token."""
+
+    authentication_classes = [CsrfEnforcingSessionAuthentication]
+    permission_classes = [AllowAny]
+    throttle_classes: list[type[BaseThrottle]] = []
+
+
+def project_response(request: Request, project_id: UUID, status_code: int = status.HTTP_200_OK) -> Response:
+    state = ProjectState.of(Project.objects.get(pk=project_id))
+    return Response(ProjectSerializer(state, context={"request": request}).data, status=status_code)
+
+
+@method_decorator(ensure_csrf_cookie, name="get")
+class CatalogView(PublicView):
+    def get(self, request: Request, version: str) -> Response:
+        return Response(CatalogSerializer(visitor_catalog(staff=request.user.is_staff)).data)
+
+
+class ProjectView(PublicView):
+    def get_throttles(self) -> list[BaseThrottle]:
+        match self.request.method:
+            case "PATCH":
+                return [ProjectCreationThrottle(), BriefEditThrottle()]
+            case "DELETE":
+                return [BriefEditThrottle()]
+            case _:
+                return []
+
+    def get(self, request: Request, version: str) -> HttpResponseBase:
+        project_id = session_project_id(request)
+        if project_id is None:
+            # DRF renders no data as an empty body, while the web client reads the JSON value `null`
+            return JsonResponse(None, safe=False)
+        return project_response(request, project_id)
+
+    def patch(self, request: Request, version: str) -> Response:
+        serializer = ProjectEditSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        project_id = session_project_id(request)
+        if project_id is None:
+            project_id = editing.create_project(serializer.edit())
+            attach_project(request, project_id)
+        else:
+            editing.edit_project(project_id, serializer.edit())
+        return project_response(request, project_id)
+
+    def delete(self, request: Request, version: str) -> Response:
+        """Start over: forget the session's project, deleting it unless it has builds."""
+        project_id = session_project_id(request)
+        if project_id is not None:
+            lifecycle.discard_project(project_id)
+        detach_project(request)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class InterviewView(PublicView):
+    def get_throttles(self) -> list[BaseThrottle]:
+        """Only a request that asks the factory for a reply counts; reopening the interview step does not."""
+        project_id = session_project_id(self.request)
+        if project_id is not None and interview.requests_turn(project_id):
+            return [FactoryTurnThrottle()]
+        return []
+
+    def post(self, request: Request, version: str) -> Response:
+        project_id = require_session_project_id(request)
+        interview.submit_brief(project_id)
+        return project_response(request, project_id)
+
+
+class InterviewMessagesView(PublicView):
+    throttle_classes = [FactoryTurnThrottle]
+
+    def post(self, request: Request, version: str) -> Response:
+        project_id = require_session_project_id(request)
+        serializer = MessageInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        interview.send_answer(project_id, serializer.validated_data["text"])
+        return project_response(request, project_id)
+
+
+class InterviewFinishView(PublicView):
+    throttle_classes = [FactoryTurnThrottle]
+
+    def post(self, request: Request, version: str) -> Response:
+        project_id = require_session_project_id(request)
+        interview.finish(project_id)
+        return project_response(request, project_id)
+
+
+class InterviewRetryView(PublicView):
+    throttle_classes = [FactoryTurnThrottle]
+
+    def post(self, request: Request, version: str) -> Response:
+        project_id = require_session_project_id(request)
+        interview.retry(project_id)
+        return project_response(request, project_id)
+
+
+class ProjectBuildView(PublicView):
+    throttle_classes = [BuildStartThrottle]
+
+    def post(self, request: Request, version: str) -> Response:
+        project_id = require_session_project_id(request)
+        serializer = BuildRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        starting.start_build(
+            project_id,
+            serializer.validated_data["payment_method"],
+            serializer.api_key_value(),
+            staff=request.user.is_staff,
+        )
+        return project_response(request, project_id, status.HTTP_201_CREATED)
+
+
+def shared_build(share_token: ShareToken) -> Build:
+    build = Build.objects.filter(share_token=share_token).first()
+    if build is None:
+        raise NotFound(UNKNOWN_SHARE_LINK)
+    return build
+
+
+class SharedBuildView(PublicView):
+    """A build's page for anyone holding its share link; it never shows the interview."""
+
+    def get(self, request: Request, version: str, share_token: str) -> Response:
+        return Response(BuildSerializer(shared_build(ShareToken(share_token)), context={"request": request}).data)
+
+
+class SharedBuildArchiveView(PublicView):
+    def get(self, request: Request, version: str, share_token: str) -> HttpResponseBase:
+        build = shared_build(ShareToken(share_token))
+        if not build.has_archive:
+            raise NotFound(ARCHIVE_NOT_AVAILABLE)
+        return archive_response(build)

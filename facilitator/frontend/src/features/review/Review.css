@@ -1,0 +1,209 @@
+/* The plan */
+
+.plan-card {
+  display: grid;
+  gap: 24px;
+  padding: 40px 48px;
+}
+
+.plan-card__header {
+  display: grid;
+  gap: 8px;
+}
+
+.plan-card__title {
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.plan-card__summary {
+  font-size: 19px;
+  color: #4a4541;
+}
+
+.plan-card .markdown {
+  font-size: 18px;
+}
+
+.plan-card__later {
+  display: grid;
+  gap: 10px;
+}
+
+.plan-card__change {
+  white-space: pre-line;
+}
+
+.plan-card__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 28px;
+  padding-top: 32px;
+  border-top: 1px solid var(--color-line);
+}
+
+/* Cost and payment */
+
+.review-payment {
+  display: grid;
+  gap: 24px;
+  padding: 32px 32px 28px;
+}
+
+.review-payment__title {
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.cost {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.cost__figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+.cost__figure dt {
+  font-size: 18px;
+}
+
+.cost__figure dd {
+  margin: 0;
+}
+
+.cost__value {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.cost__missing {
+  font-weight: 500;
+}
+
+.cost__note {
+  font-size: 16px;
+}
+
+.payment-form {
+  display: grid;
+  gap: 20px;
+}
+
+.payment-form__methods {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.payment-form__legend {
+  margin-bottom: 14px;
+  padding: 0;
+}
+
+.payment-form .radio-card__choice {
+  padding: 20px 22px;
+  gap: 16px;
+}
+
+.payment-form .radio-card--checked .radio-card__choice {
+  padding: 19.5px 21.5px;
+}
+
+.payment-form .radio-card__title {
+  font-size: 18px;
+}
+
+.payment-form .radio-card__description {
+  font-size: 17px;
+}
+
+.payment-form__key {
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+}
+
+.payment-form__submit {
+  min-height: 56px;
+  font-size: 19px;
+}
+
+.payment-form__lock {
+  font-size: 16px;
+  text-align: center;
+}
+
+/* Phones: the estimated cost above the plan */
+
+.review-cost {
+  padding: 20px 22px 18px;
+}
+
+.review-cost .cost {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.review-cost .cost__figure {
+  display: grid;
+  gap: 2px;
+}
+
+.review-cost .cost__figure dt {
+  font-size: 16px;
+  color: var(--color-muted);
+}
+
+.review-cost .cost__note {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-line);
+}
+
+@media (max-width: 767px) {
+  .plan-card {
+    gap: 20px;
+    padding: 28px 24px;
+  }
+
+  .plan-card__title {
+    font-size: 24px;
+  }
+
+  .plan-card__summary,
+  .plan-card .markdown {
+    font-size: 17px;
+  }
+
+  .plan-card__footer {
+    flex-direction: column;
+    align-items: stretch;
+    padding-top: 24px;
+    text-align: center;
+  }
+
+  .review-payment {
+    padding: 28px 24px;
+  }
+
+  .review-payment__title {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .cost__value {
+    font-size: 24px;
+  }
+}

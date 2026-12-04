@@ -1,0 +1,61 @@
+{
+  "template": "https://github.com/reef-technologies/cookiecutter-rt-django",
+  "commit": "fd0e2688709d0a16eb0f457b575b825303c6e036",
+  "checkout": null,
+  "context": {
+    "cookiecutter": {
+      "repostory_name": "facilitator",
+      "project_short_description": "Web app that interviews a customer about the application they need, collects payment and hands the agreed specification to the winning FactoryHorde factory, then delivers the built project.",
+      "django_project_name": "facilitator",
+      "django_default_app_name": "core",
+      "monitoring": true,
+      "monitor_view_execution_time_in_django": true,
+      "monitor_tcpstat": true,
+      "observability": true,
+      "log_aggregator_url": "https://loki.reef.pl",
+      "traces_aggregator_url": "https://tempo.reef.pl",
+      "postgres_user": "postgres",
+      "use_valkey": true,
+      "use_rest_framework": true,
+      "use_celery": true,
+      "use_flower": false,
+      "use_fingerprinting": false,
+      "use_channels": false,
+      "use_allauth": false,
+      "allauth_staff_email_domain": "reef.pl",
+      "allauth_trust_external_emails": true,
+      "allauth_providers": "google",
+      "sentry_dsn": "",
+      "csp_enabled": true,
+      "nginx_compression_enabled": false,
+      "nginx_tls_early_data_enabled": false,
+      "deployment_type": "direct",
+      "aws_project_name": "facilitator",
+      "aws_infra_bucket": "facilitator-ahgesh",
+      "aws_region": "us-east-1",
+      "aws_ami_image": "*ubuntu-noble-24.04-amd64-minimal-*",
+      "aws_ami_image_owner": "099720109477",
+      "aws_base_domain_name": "fake-domain.com",
+      "aws_domain_name": "api.fake-domain.com",
+      "aws_staging_domain_name": "staging.api.fake-domain.com",
+      "aws_ec2_ssh_key": "",
+      "ci_use_linter": true,
+      "ci_use_typechecker": true,
+      "ci_use_spellchecker": true,
+      "_copy_without_render": [
+        ".github/workflows/cruft-updates.yml",
+        "bin/check-template-update.sh"
+      ],
+      "_jinja2_env_vars": {
+        "trim_blocks": true,
+        "lstrip_blocks": true
+      },
+      "_template": "https://github.com/reef-technologies/cookiecutter-rt-django",
+      "_commit": "fd0e2688709d0a16eb0f457b575b825303c6e036"
+    }
+  },
+  "directory": null,
+  "skip": [
+    ".github"
+  ]
+}

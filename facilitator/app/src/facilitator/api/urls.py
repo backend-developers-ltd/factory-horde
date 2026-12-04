@@ -1,0 +1,25 @@
+from django.urls import path
+
+from .views import (
+    CatalogView,
+    InterviewFinishView,
+    InterviewMessagesView,
+    InterviewRetryView,
+    InterviewView,
+    ProjectBuildView,
+    ProjectView,
+    SharedBuildArchiveView,
+    SharedBuildView,
+)
+
+urlpatterns = [
+    path("catalog/", CatalogView.as_view(), name="api-catalog"),
+    path("project/", ProjectView.as_view(), name="api-project"),
+    path("project/interview/", InterviewView.as_view(), name="api-interview"),
+    path("project/interview/messages/", InterviewMessagesView.as_view(), name="api-interview-messages"),
+    path("project/interview/finish/", InterviewFinishView.as_view(), name="api-interview-finish"),
+    path("project/interview/retry/", InterviewRetryView.as_view(), name="api-interview-retry"),
+    path("project/build/", ProjectBuildView.as_view(), name="api-project-build"),
+    path("builds/<str:share_token>/", SharedBuildView.as_view(), name="api-build"),
+    path("builds/<str:share_token>/archive/", SharedBuildArchiveView.as_view(), name="api-build-archive"),
+]

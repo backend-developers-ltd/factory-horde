@@ -1,0 +1,16 @@
+.idea-form {
+  display: grid;
+  gap: 28px;
+  margin-top: 12px;
+}
+
+.idea-form .field__label {
+  font-size: 18px;
+}
+
+@media (max-width: 767px) {
+  .idea-form {
+    gap: 22px;
+    margin-top: 4px;
+  }
+}

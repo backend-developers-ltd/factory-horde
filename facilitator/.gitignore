@@ -1,0 +1,26 @@
+*.pyc
+*.sqlite3
+*~
+*.egg-info/
+/docker-compose.yml
+/.idea/
+/redis/
+/db/data/
+/letsencrypt/
+/prometheus-metrics/
+/logs/
+.env
+.venv
+venv
+media/
+.backups/
+.envrc
+.terraform.lock.hcl
+.terraform/
+.nox/
+__pycache__
+# the repository root ignores .env.* files; the templates here are part of the project
+!.env.template
+build-archives/
+# the beat schedule `celery worker -B` writes into the directory it runs in
+celerybeat-schedule*

@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+# below we define three workers types (each may have any concurrency);
+# each worker may have its own settings
+WORKERS="master worker interview"
+# no -l/--loglevel: the setup_logging receiver in celery.py replaces Celery's logging setup,
+# so the level comes from LOG_LEVEL in settings.py
+# Detached workers close their own stderr, so send their logs to the entrypoint's stderr.
+OPTIONS="-A facilitator -E --pidfile=/var/run/celery-%n.pid --logfile=/proc/$$/fd/2"
+
+PROMETHEUS_EXPORT_MIGRATIONS=0 ./manage.py wait_for_database --timeout 10
+
+# set up settings for workers and run the latter;
+# here events from "celery" queue (default one, will be used if queue not specified)
+# will go to "master" workers, and events from "worker" queue go to "worker" workers;
+# by default there are no workers, but each type of worker may scale up to 4 processes.
+# Factory interview turns wait up to minutes on the network, so the "interview" worker runs
+# them in a pool of threads rather than processes.
+# Since celery runs in root of the docker, we also need to allow it to.
+# shellcheck disable=2086
+C_FORCE_ROOT=1 nice celery multi start $WORKERS $OPTIONS \
+    -Q:master celery --autoscale:master=$CELERY_MASTER_CONCURRENCY,0 \
+    -Q:worker worker --autoscale:worker=$CELERY_WORKER_CONCURRENCY,0 \
+    -Q:interview interview -P:interview threads -c:interview "$CELERY_INTERVIEW_CONCURRENCY"
+
+monitor_pid=
+stop_workers() {
+    trap ':' INT TERM
+    if [ -n "$monitor_pid" ]; then
+        kill "$monitor_pid" 2>/dev/null || true
+    fi
+
+    # Give running tasks time to finish, then leave time for Celery to requeue
+    # unacknowledged tasks before Compose's 30-second deadline.
+    # shellcheck disable=2086
+    if timeout --kill-after=1s 20s celery multi stopwait $WORKERS $OPTIONS; then
+        exit 0
+    fi
+    echo "Celery warm shutdown did not finish, requesting cold shutdown" >&2
+    # shellcheck disable=2086
+    timeout --kill-after=1s 8s celery multi stopwait $WORKERS $OPTIONS -QUIT
+    exit 0
+}
+trap stop_workers INT TERM
+
+# check celery status periodically to exit if it crashed
+while true; do
+    sleep 120 &
+    monitor_pid=$!
+    wait "$monitor_pid"
+    monitor_pid=
+
+    echo "Checking celery status"
+    celery -A facilitator status -t 30 > /dev/null 2>&1 &
+    monitor_pid=$!
+    wait "$monitor_pid" || exit 1
+    monitor_pid=
+
+    echo "Celery status OK"
+done

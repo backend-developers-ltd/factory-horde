@@ -1,0 +1,125 @@
+[project]
+name = "facilitator"
+requires-python = "==3.14.*"
+version = "0"
+dependencies = [
+    "Django~=5.2.0",
+    "django-csp~=4.0",
+    "django-constance[database]~=4.3.4",
+    "django-cors-headers~=4.9.0",
+    "django-environ~=0.12.0",
+    "django-extensions~=4.1",
+    "django-probes~=1.8.0",
+    "django-debug-toolbar~=6.2.0",
+    "django-structlog[celery]~=10.0.0",
+    "djangorestframework~=3.18.3",
+    "drf-spectacular[sidecar]~=0.29.0",
+    "celery~=5.6.2",
+    "gunicorn~=25.0.3",
+    "psycopg[binary]~=3.3.2",
+    "redis~=7.1.1",
+    "sentry-sdk~=2.52.0",
+    "structlog-sentry~=2.2.1",
+    "ipython~=9.10.0",
+    "parso>=0.8.5",  # for python3.14 support
+    "more-itertools~=10.8.0",
+    "psutil~=7.2.2",
+    "prometheus-client @ git+https://github.com/reef-technologies/prometheus_client.git@17d1a283430153458c01a66a09ae6effe66f7aa8",
+    "django-prometheus~=2.4.1",
+    "opentelemetry-sdk~=1.45.2",
+    "opentelemetry-exporter-otlp-proto-http~=1.45.2",
+    "opentelemetry-instrumentation-django~=0.66b2",
+    "opentelemetry-instrumentation-celery~=0.66b2",
+    "opentelemetry-instrumentation-psycopg~=0.66b2",
+    "opentelemetry-instrumentation-redis~=0.66b2",
+    "opentelemetry-instrumentation-requests~=0.66b2",
+    "opentelemetry-instrumentation-urllib3~=0.66b2",
+    "opentelemetry-instrumentation-logging~=0.66b2",
+    "requests~=2.34.2",
+]
+
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
+
+[tool.pdm]
+distribution = false
+
+[dependency-groups]
+test = [
+    'pytest',
+    'pytest-cov',
+    'pytest-django',
+    'pytest-xdist',
+    'ipdb',
+    'freezegun',
+]
+lint = [
+    "ruff",
+    "codespell[toml]",
+]
+type_check = [
+    "django-stubs[compatible-mypy]",
+    "djangorestframework-stubs[compatible-mypy]",
+    "mypy",
+    "types-freezegun",
+    "types-python-dateutil",
+    "types-requests",
+]
+
+[tool.ruff]
+src = ["app/src"]
+line-length = 120
+
+[tool.ruff.lint]
+# TODO add D
+select = [
+    "E", "F", "I", "UP", "S",
+    "TC005",
+]
+# TODO: remove E501 once docstrings are formatted
+ignore = [
+    "D100", "D105", "D107", "D200", "D202", "D203", "D205", "D212", "D400", "D401", "D415",
+    "D101", "D102","D103", "D104", # TODO remove once we have docstring for all public methods
+    "E501", # TODO: remove E501 once docstrings are formatted
+    "S101", "S108", "S603", "S607",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+"**/test*/**.py" = ["D", "F403", "F405", "S105", "S106", "S311"]
+"**/conftest.py" = ["D", "S105", "S106"]
+
+[tool.codespell]
+skip = '*.min.js,*.lock,*/monitoring_certs/*,./redis,./db/data,./letsencrypt,./prometheus-metrics,./logs,./frontend/node_modules,./frontend/dist,./frontend/package-lock.json'
+ignore-words-list = 'datas'
+
+[tool.uv]
+required-version = ">=0.13.4"
+exclude-newer = "14 days"
+# certifi carries a CA bundle: take its fixes without the cooldown
+exclude-newer-package = { django = false, cryptography = false, certifi = false }
+constraint-dependencies = [
+    "urllib3>=2.7.0",
+    "idna>=3.15",
+    "certifi>=2026.10.19",  # emSign CA removal
+]
+
+[tool.coverage.run]
+source = ["facilitator"]
+branch = true
+omit = [
+    "*/migrations/*",
+    "*/tests/*",
+    "*/management/commands/*",
+    "facilitator/settings.py",
+    "facilitator/asgi.py",
+    "facilitator/wsgi.py",
+    "facilitator/otel.py",
+    "facilitator/celery.py",
+    "manage.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

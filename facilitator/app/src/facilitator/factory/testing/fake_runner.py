@@ -1,0 +1,575 @@
+"""A fake factory runner answering like the real one, for local development and contact tests.
+
+It uses only the standard library, so it also runs as a standalone script:
+`python fake_runner.py --port 8700`.
+
+Like the real runner, it runs each interview turn in the background and reports it through
+`turns/latest`, checks every conversation and reply against the interview contract, runs one turn per
+conversation at a time, answers 404 to turns when its factory cannot interview, and ignores the build
+request's `api_key` and the `Authorization` header. Its factory is scripted:
+
+- Interview: each turn takes `reply_duration`; the factory asks three generic questions with suggested
+  answers, then proposes a plan, at once after `finish`. Tests can queue other outcomes of the factory's
+  run in `factory_outcomes`.
+- Build: running from the start, completed after `build_duration` with an archive holding `README.md`
+  and `index.html`, or failed with `build_error` when that is set. Over the build's run the factory prints
+  the progress lines of `progress_steps`, which the fake reports with the real runner's limits.
+
+Every answer's `Date` header is the runner's own time, as `BaseHTTPRequestHandler` sends it.
+"""
+
+import argparse
+import email.utils
+import io
+import json
+import threading
+import time
+import uuid
+import zipfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, cast
+
+QUESTIONS = (
+    (
+        "What should visitors be able to do in your application?",
+        ["Read about us", "Get in touch", "Buy something"],
+    ),
+    ("How should it look and feel?", ["Simple and clean", "Warm and friendly", "Bold and colourful"]),
+    ("Is there anything it must not do?", ["No, that's all", "Nothing comes to mind"]),
+)
+APP_TYPE_NAMES = {"static_website": "a static website", "full_stack_web_app": "a full-stack web app"}
+# the real runner's defaults for RUNNER_TURN_SECONDS and RUNNER_BUILD_SECONDS
+TURN_SECONDS = 180
+BUILD_SECONDS = 3_600
+FACTORY = {"miner_hotkey": None, "image": "fake-factory:dev"}
+# what the scripted factory prints while it builds: each line with the share of the build's duration after which
+# it prints it
+PROGRESS_STEPS = (
+    (0.0, "Writing the specification"),
+    (0.2, "Planning the project"),
+    (0.4, "Writing the code"),
+    (0.8, "Checking the code"),
+    (0.95, "Finishing the project"),
+)
+# the real runner's limits on a build's progress
+MAX_PROGRESS_ENTRIES = 500
+MAX_PROGRESS_TEXT_LENGTH = 500
+README = (
+    "1. Unzip the file.\n"
+    "2. Open `index.html` in your browser to see the site.\n"
+    "3. To put it online, upload the folder to any static hosting.\n"
+)
+
+type Document = dict[str, Any]
+
+
+class Endpoint(StrEnum):
+    START_TURN = "start_turn"
+    LATEST_TURN = "latest_turn"
+    FORGET_CONVERSATION = "forget_conversation"
+    START_BUILD = "start_build"
+    BUILD_STATUS = "build_status"
+    BUILD_ARTIFACT = "build_artifact"
+    CANCEL_BUILD = "cancel_build"
+
+
+@dataclass(frozen=True)
+class CannedResponse:
+    status: int
+    body: bytes
+    content_type: str = "application/json"
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Disconnect:
+    """Closes the connection without answering."""
+
+
+type Interruption = CannedResponse | Disconnect
+
+
+@dataclass(frozen=True)
+class RecordedRequest:
+    method: str
+    path: str
+    authorization: str | None
+    body: object
+
+
+@dataclass(frozen=True)
+class FactoryRunFailure:
+    """A run of the interview command that leaves no usable reply; `error` is the reason the runner reports."""
+
+    error: str
+
+
+# what one run of the interview command leaves: the reply.json it wrote, or a failure
+type FactoryOutcome = Document | FactoryRunFailure
+
+
+@dataclass(frozen=True)
+class FakeTurn:
+    conversation: Document
+    started_at: datetime
+    deadline: datetime
+    outcome: FactoryOutcome
+
+
+@dataclass
+class FakeBuild:
+    specification: str
+    started_at: datetime
+    cancelled_at: datetime | None = None
+
+
+class _BrokenReply(Exception):
+    pass
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass
+class FakeRunner:
+    """State and scripted behaviour of the fake runner.
+
+    While the server runs, tests may change `canned_response` (answered to every request while set),
+    `response_delay`, `build_error`, `progress_steps` and `sends_date`, queue `factory_outcomes` (used by
+    the next turns, in order, before the script) and `interruptions` (answered to the next requests to an
+    endpoint, in order), and inspect `requests`, `turns`, `builds` and `forgotten_conversations`. `clock` is
+    the runner's time, so a test can share a `ManualClock` with the contact.
+
+    `progress_steps` are the lines the factory prints during each build, each with the share of
+    `build_duration` after which it prints it; the runner sees a line at that moment, so its entry carries
+    that time.
+    """
+
+    interviews: bool = True
+    reply_duration: timedelta = timedelta(0)
+    turn_seconds: float = TURN_SECONDS
+    build_duration: timedelta = timedelta(seconds=30)
+    build_seconds: float = BUILD_SECONDS
+    build_error: str | None = None
+    progress_steps: tuple[tuple[float, str], ...] = PROGRESS_STEPS
+    sends_date: bool = True
+    clock: Callable[[], datetime] = _utc_now
+    canned_response: CannedResponse | None = None
+    response_delay: timedelta = timedelta(0)
+    factory_outcomes: list[FactoryOutcome] = field(default_factory=list)
+    interruptions: dict[Endpoint, list[Interruption]] = field(default_factory=dict)
+    requests: list[RecordedRequest] = field(default_factory=list)
+    turns: dict[str, FakeTurn] = field(default_factory=dict)
+    builds: dict[str, FakeBuild] = field(default_factory=dict)
+    forgotten_conversations: list[str] = field(default_factory=list)
+    lock: threading.RLock = field(default_factory=threading.RLock)
+
+    def interrupt(self, endpoint: Endpoint, *responses: Interruption) -> None:
+        with self.lock:
+            self.interruptions.setdefault(endpoint, []).extend(responses)
+
+    def next_interruption(self, endpoint: Endpoint) -> Interruption | None:
+        with self.lock:
+            queued = self.interruptions.get(endpoint)
+            return queued.pop(0) if queued else None
+
+    def start_turn(self, conversation_id: str, conversation: object) -> tuple[HTTPStatus, Document]:
+        if not self.interviews:
+            return HTTPStatus.NOT_FOUND, {"error": "this factory does not interview, so build straight from the brief"}
+        error = _conversation_error(conversation)
+        if error is not None:
+            return HTTPStatus.BAD_REQUEST, {"error": error}
+        checked = cast(Document, conversation)
+        with self.lock:
+            if self._is_running(conversation_id):
+                return HTTPStatus.CONFLICT, {"error": "another turn of this conversation is still running"}
+            now = self.clock()
+            outcome = self.factory_outcomes.pop(0) if self.factory_outcomes else _scripted_reply(checked)
+            turn = FakeTurn(checked, now, now + timedelta(seconds=self.turn_seconds), outcome)
+            self.turns[conversation_id] = turn
+            return HTTPStatus.ACCEPTED, self._turn_view(turn)
+
+    def latest_turn(self, conversation_id: str) -> tuple[HTTPStatus, Document]:
+        with self.lock:
+            turn = self.turns.get(conversation_id)
+            if turn is None:
+                return HTTPStatus.NOT_FOUND, {"error": "this conversation has no turn"}
+            return HTTPStatus.OK, self._turn_view(turn)
+
+    def forget_conversation(self, conversation_id: str) -> tuple[HTTPStatus, Document]:
+        with self.lock:
+            if self._is_running(conversation_id):
+                return HTTPStatus.CONFLICT, {"error": "a turn of this conversation is still running"}
+            self.turns.pop(conversation_id, None)
+            self.forgotten_conversations.append(conversation_id)
+        return HTTPStatus.NO_CONTENT, {}
+
+    def start_build(self, build_id: str, request: object) -> tuple[HTTPStatus, Document]:
+        specification = request.get("specification") if isinstance(request, dict) else None
+        if not isinstance(specification, str) or not specification.strip():
+            return HTTPStatus.BAD_REQUEST, {"error": "expected an object with a non-empty specification"}
+        with self.lock:
+            build = self.builds.get(build_id)
+            if build is not None:
+                if build.specification != specification:
+                    return HTTPStatus.CONFLICT, {"error": "another specification was already built under this id"}
+                return HTTPStatus.OK, self._build_view(build)
+            build = self.builds[build_id] = FakeBuild(specification, self.clock())
+            return HTTPStatus.ACCEPTED, self._build_view(build)
+
+    def build_status(self, build_id: str) -> tuple[HTTPStatus, Document]:
+        with self.lock:
+            build = self.builds.get(build_id)
+            if build is None:
+                return HTTPStatus.NOT_FOUND, {"error": "no such build"}
+            return HTTPStatus.OK, self._build_view(build)
+
+    def build_artifact(self, build_id: str) -> CannedResponse:
+        status, document = self.build_status(build_id)
+        if status == HTTPStatus.OK and document["status"] != "completed":
+            status, document = HTTPStatus.CONFLICT, {"error": f"the build is {document['status']}"}
+        if status != HTTPStatus.OK:
+            return CannedResponse(status, json.dumps(document).encode())
+        return CannedResponse(HTTPStatus.OK, ARCHIVE, "application/zip")
+
+    def cancel_build(self, build_id: str) -> tuple[HTTPStatus, Document]:
+        with self.lock:
+            build = self.builds.get(build_id)
+            if build is None:
+                return HTTPStatus.NOT_FOUND, {"error": "no such build"}
+            if self._build_view(build)["status"] == "running":
+                build.cancelled_at = self.clock()
+            return HTTPStatus.OK, self._build_view(build)
+
+    def _is_running(self, conversation_id: str) -> bool:
+        turn = self.turns.get(conversation_id)
+        return turn is not None and self._turn_view(turn)["status"] == "running"
+
+    def _turn_view(self, turn: FakeTurn) -> Document:
+        """The turn's status at the runner's current time, as `GET turns/latest` answers it."""
+        ends_at = min(turn.started_at + self.reply_duration, turn.deadline)
+        if self.clock() < ends_at:
+            return {"status": "running", "deadline": _iso(turn.deadline)}
+        if turn.started_at + self.reply_duration > turn.deadline:
+            return {"status": "failed", "error": f"no reply within {self.turn_seconds:g} s"}
+        if isinstance(turn.outcome, FactoryRunFailure):
+            return {"status": "failed", "error": turn.outcome.error}
+        try:
+            reply = _checked_reply(turn.outcome, turn.conversation.get("finish") is True)
+        except _BrokenReply as error:
+            return {"status": "failed", "error": str(error)}
+        return {"status": "completed", "reply": reply}
+
+    def _build_view(self, build: FakeBuild) -> Document:
+        """The build's status at the runner's current time, as `GET /builds/{id}` answers it."""
+        now = self.clock()
+        ends_at = build.started_at + self.build_duration
+        deadline = build.started_at + timedelta(seconds=self.build_seconds)
+        view: Document = {"status": "running", "factory": FACTORY, "deadline": _iso(deadline)}
+        if build.cancelled_at is not None:
+            view["status"] = "cancelled"
+        elif now >= ends_at:
+            view["status"] = "failed" if self.build_error else "completed"
+        view["progress"] = self._progress(build, until=min(now, ends_at, build.cancelled_at or now))
+        if view["status"] == "failed":
+            view["error"] = self.build_error
+        return view
+
+    def _progress(self, build: FakeBuild, until: datetime) -> list[Document]:
+        """The progress lines the runner has seen by `until`, kept within its limits as the runner keeps them."""
+        entries: list[Document] = []
+        for share, line in sorted(self.progress_steps, key=lambda step: step[0]):
+            seen_at = build.started_at + self.build_duration * share
+            text = line.strip()[:MAX_PROGRESS_TEXT_LENGTH]
+            if seen_at <= until and text and len(entries) < MAX_PROGRESS_ENTRIES:
+                entries.append({"time": _iso(seen_at), "text": text})
+        return entries
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server: FakeRunnerServer
+
+    def do_POST(self) -> None:
+        self._dispatch()
+
+    def do_PUT(self) -> None:
+        self._dispatch()
+
+    def do_GET(self) -> None:
+        self._dispatch()
+
+    def do_DELETE(self) -> None:
+        self._dispatch()
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        """`BaseHTTPRequestHandler.send_response` with the `Date` header taken from the runner's clock, or left
+        out when the runner sends none."""
+        self.log_request(code)
+        self.send_response_only(code, message)
+        self.send_header("Server", self.version_string())
+        if self.server.runner.sends_date:
+            self.send_header(
+                "Date", email.utils.format_datetime(self.server.runner.clock().astimezone(UTC), usegmt=True)
+            )
+
+    def log_message(self, format: str, *args: Any) -> None:
+        if self.server.verbose:
+            super().log_message(format, *args)
+
+    def _dispatch(self) -> None:
+        runner = self.server.runner
+        # like the real runner, only the requests whose endpoint takes a body read one
+        body = self._read_json() if self.command in ("POST", "PUT") else None
+        with runner.lock:
+            runner.requests.append(RecordedRequest(self.command, self.path, self.headers.get("Authorization"), body))
+        time.sleep(runner.response_delay.total_seconds())
+        if runner.canned_response is not None:
+            return self._respond(runner.canned_response)
+        route = self._route()
+        if route is None:
+            return self._respond_json(HTTPStatus.NOT_FOUND, {"error": "no such endpoint"})
+        endpoint, identifier = route
+        if not _is_canonical_id(identifier):
+            return self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "ids must be canonical UUIDs"})
+        match runner.next_interruption(endpoint):
+            case CannedResponse() as canned:
+                return self._respond(canned)
+            case Disconnect():
+                self.close_connection = True
+                return None
+        if body is _NO_LENGTH:
+            return self._respond_json(HTTPStatus.LENGTH_REQUIRED, {"error": "Content-Length is required"})
+        if body is _UNREADABLE:
+            return self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "the body is not JSON"})
+        return self._answer(runner, endpoint, identifier, body)
+
+    def _route(self) -> tuple[Endpoint, str] | None:
+        match self.command, self.path.split("?", 1)[0].strip("/").split("/"):
+            case "POST", ["conversations", identifier, "turns"]:
+                return Endpoint.START_TURN, identifier
+            case "GET", ["conversations", identifier, "turns", "latest"]:
+                return Endpoint.LATEST_TURN, identifier
+            case "DELETE", ["conversations", identifier]:
+                return Endpoint.FORGET_CONVERSATION, identifier
+            case "PUT", ["builds", identifier]:
+                return Endpoint.START_BUILD, identifier
+            case "GET", ["builds", identifier]:
+                return Endpoint.BUILD_STATUS, identifier
+            case "GET", ["builds", identifier, "artifact"]:
+                return Endpoint.BUILD_ARTIFACT, identifier
+            case "DELETE", ["builds", identifier]:
+                return Endpoint.CANCEL_BUILD, identifier
+        return None
+
+    def _answer(self, runner: FakeRunner, endpoint: Endpoint, identifier: str, body: object) -> None:
+        match endpoint:
+            case Endpoint.START_TURN:
+                self._respond_json(*runner.start_turn(identifier, body))
+            case Endpoint.LATEST_TURN:
+                self._respond_json(*runner.latest_turn(identifier))
+            case Endpoint.FORGET_CONVERSATION:
+                self._respond_json(*runner.forget_conversation(identifier))
+            case Endpoint.START_BUILD:
+                self._respond_json(*runner.start_build(identifier, body))
+            case Endpoint.BUILD_STATUS:
+                self._respond_json(*runner.build_status(identifier))
+            case Endpoint.BUILD_ARTIFACT:
+                self._respond(runner.build_artifact(identifier))
+            case Endpoint.CANCEL_BUILD:
+                self._respond_json(*runner.cancel_build(identifier))
+
+    def _read_json(self) -> object:
+        """The body as JSON; `_NO_LENGTH` without a numeric `Content-Length`, `_UNREADABLE` when the body is not
+        JSON in UTF-8, as the real runner reads it."""
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return _NO_LENGTH
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        # besides malformed JSON and UTF-8, Python refuses integers over 4_300 digits and runs out of stack on deep
+        # nesting
+        except ValueError, RecursionError:
+            return _UNREADABLE
+
+    def _respond_json(self, status: HTTPStatus, document: Document) -> None:
+        body = b"" if status == HTTPStatus.NO_CONTENT else json.dumps(document).encode()
+        self._respond(CannedResponse(status, body))
+
+    def _respond(self, response: CannedResponse) -> None:
+        self.send_response(response.status)
+        self.send_header("Content-Type", response.content_type)
+        self.send_header("Content-Length", str(len(response.body)))
+        for name, value in response.headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(response.body)
+
+
+# the body of a request without a numeric Content-Length
+_NO_LENGTH = object()
+# the body of a request that is not JSON in UTF-8
+_UNREADABLE = object()
+
+
+class FakeRunnerServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, runner: FakeRunner, address: tuple[str, int], *, verbose: bool = False) -> None:
+        super().__init__(address, _Handler)
+        self.runner = runner
+        self.verbose = verbose
+
+
+@contextmanager
+def serving(runner: FakeRunner) -> Iterator[str]:
+    """Serve the runner on a free local port in a background thread; yields its base URL."""
+    server = FakeRunnerServer(runner, ("127.0.0.1", 0))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def _is_canonical_id(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _conversation_error(conversation: object) -> str | None:
+    """Why the conversation breaks the interview contract, or None; the real runner's checks."""
+    if not isinstance(conversation, dict):
+        return "expected an object with protocol_version 1"
+    version = conversation.get("protocol_version")
+    if version != 1 or type(version) is not int:
+        return "expected an object with protocol_version 1"
+    if not isinstance(conversation.get("finish", False), bool):
+        return "finish must be true or false"
+    messages = conversation.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return "messages must be a non-empty list"
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") not in ("customer", "factory"):
+            return "every message needs the role customer or factory"
+        text = message.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return "every message needs a non-empty text"
+    if messages[0]["role"] != "customer":
+        return "the first message must be the customer's brief"
+    return None
+
+
+def _checked_reply(reply: Document, finish: bool) -> Document:
+    """The reply with only the contract's fields, as the real runner keeps it.
+
+    Raises:
+        _BrokenReply: The reply breaks the interview contract.
+    """
+    version, kind, text = reply.get("version"), reply.get("kind"), reply.get("text")
+    if version != 1 or type(version) is not int or not isinstance(text, str) or not text.strip():
+        raise _BrokenReply("reply.json breaks the contract")
+    kept: Document = {"version": 1, "kind": kind, "text": text}
+    if kind == "question":
+        if finish:
+            raise _BrokenReply("a question after the customer asked to build")
+        suggestions = reply.get("suggestions")
+        if suggestions is not None:
+            if not isinstance(suggestions, list) or not all(isinstance(item, str) for item in suggestions):
+                raise _BrokenReply("reply.json breaks the contract")
+            kept["suggestions"] = suggestions
+    elif kind == "proposal":
+        specification = reply.get("specification")
+        if not isinstance(specification, str) or not specification.strip():
+            raise _BrokenReply("reply.json breaks the contract")
+        kept["specification"] = specification
+    else:
+        raise _BrokenReply("reply.json breaks the contract")
+    return kept
+
+
+def _scripted_reply(conversation: Document) -> Document:
+    customer_texts = [message["text"] for message in conversation["messages"] if message["role"] == "customer"]
+    answers = len(customer_texts) - 1
+    if conversation.get("finish") is True or answers >= len(QUESTIONS):
+        return _proposal(conversation.get("app_type"), customer_texts)
+    text, suggestions = QUESTIONS[answers]
+    return {"version": 1, "kind": "question", "text": text, "suggestions": suggestions}
+
+
+def _proposal(app_type: object, customer_texts: list[str]) -> Document:
+    brief = customer_texts[0]
+    name = brief.splitlines()[0].removeprefix("Application name:").strip() or "Your application"
+    product = APP_TYPE_NAMES.get(app_type, "an application") if isinstance(app_type, str) else "an application"
+    product = product[0].upper() + product[1:]
+    requests = "\n".join(f"- {text.splitlines()[0]}" for text in customer_texts[1:]) or "- Nothing more"
+    specification = (
+        f"# {name}\n\n"
+        f"{product} built from the customer's brief.\n\n"
+        f"## Brief\n\n{brief}\n\n"
+        f"## Answers\n\n{requests}\n\n"
+        "## Not included\n\n- Anything the brief and the answers do not mention\n"
+    )
+    return {"version": 1, "kind": "proposal", "text": f"{product} for {name}.", "specification": specification}
+
+
+def _archive() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("README.md", README)
+        archive.writestr("index.html", "<!doctype html><title>Built by the fake factory</title><h1>Hello</h1>\n")
+    return buffer.getvalue()
+
+
+# the archive of every completed build
+ARCHIVE = _archive()
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8700)
+    parser.add_argument("--reply-seconds", type=float, default=2, help="how long the factory takes to answer a turn")
+    parser.add_argument("--build-seconds", type=float, default=30, help="how long each build takes")
+    parser.add_argument(
+        "--no-interview", action="store_true", help="answer turns as a runner whose factory cannot interview"
+    )
+
+
+def serve(host: str, port: int, *, reply_seconds: float, build_seconds: float, no_interview: bool) -> None:
+    runner = FakeRunner(
+        interviews=not no_interview,
+        reply_duration=timedelta(seconds=reply_seconds),
+        build_duration=timedelta(seconds=build_seconds),
+    )
+    server = FakeRunnerServer(runner, (host, port), verbose=True)
+    print(f"Fake factory runner listening on http://{host}:{port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run a fake FactoryHorde factory runner.")
+    add_arguments(parser)
+    arguments = parser.parse_args()
+    serve(
+        arguments.host,
+        arguments.port,
+        reply_seconds=arguments.reply_seconds,
+        build_seconds=arguments.build_seconds,
+        no_interview=arguments.no_interview,
+    )

@@ -1,0 +1,160 @@
+/** Shapes of the facilitator HTTP API (`/api/v0/`), mirrored from the backend contract. */
+
+export type WizardStep = "experience" | "app_type" | "idea" | "interview" | "review" | "build";
+
+/** Steps reachable with `PATCH project/`; the interview is entered only through `POST project/interview/`. */
+export type PatchableStep = Exclude<WizardStep, "interview">;
+
+export type InterviewStatus =
+  | "not_started"
+  | "awaiting_reply"
+  | "question"
+  | "proposal"
+  | "closed"
+  | "failed";
+
+export type MessageAuthor = "factory" | "customer";
+
+export type MessageKind = "question" | "proposal" | "refusal" | "answer" | "finish" | "brief_change";
+
+export type BuildStatus =
+  | "starting"
+  | "waiting"
+  | "running"
+  | "finishing"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+/** Unguessable token in a build's share link (`/b/<token>`). */
+export type ShareToken = string;
+
+/** ISO 8601 timestamp. */
+export type Timestamp = string;
+
+export interface ExperienceLevel {
+  code: string;
+  label: string;
+  tagline: string;
+  audience: string;
+  example_questions: string[];
+}
+
+export interface AppType {
+  code: string;
+  label: string;
+  description: string;
+}
+
+export interface PaymentMethod {
+  code: string;
+  label: string;
+  description: string;
+  requires_api_key: boolean;
+}
+
+export interface CatalogLimits {
+  name_max_length: number;
+  description_max_length: number;
+  message_max_length: number;
+}
+
+export interface Catalog {
+  experience_levels: ExperienceLevel[];
+  app_types: AppType[];
+  /** Only the methods that are currently available. */
+  payment_methods: PaymentMethod[];
+  limits: CatalogLimits;
+}
+
+/** A decimal amount kept as text, so that no precision is lost, e.g. `{"amount": "5.00", "currency": "USD"}`. */
+export interface Money {
+  amount: string;
+  currency: string;
+}
+
+export interface InterviewMessage {
+  id: number;
+  author: MessageAuthor;
+  kind: MessageKind;
+  text: string;
+  suggestions: string[];
+  is_current_proposal: boolean;
+  created_at: Timestamp;
+}
+
+export interface Interview {
+  status: InterviewStatus;
+  error: string | null;
+  can_send: boolean;
+  can_finish: boolean;
+  can_retry: boolean;
+  messages: InterviewMessage[];
+}
+
+export interface Plan {
+  message_id: number;
+  summary: string;
+  specification: string;
+  estimated_cost: Money | null;
+  /** Brief changes recorded after the factory closed the interview; they are appended to the build specification. */
+  later_changes: string[];
+}
+
+export interface ProgressEntry {
+  time: Timestamp;
+  text: string;
+}
+
+export interface BuildArchive {
+  filename: string;
+  size_bytes: number;
+  download_url: string;
+}
+
+export interface Build {
+  share_token: ShareToken;
+  status: BuildStatus;
+  /** False when the factory has not reported on an active build for a while. */
+  status_known: boolean;
+  error: string | null;
+  project_name: string;
+  app_type: string;
+  summary: string;
+  specification: string;
+  estimated_cost: Money | null;
+  payment_method: string;
+  progress: ProgressEntry[];
+  created_at: Timestamp;
+  finished_at: Timestamp | null;
+  /** When the factory must finish the build, as last reported; null when the factory reported no time limit. */
+  deadline: Timestamp | null;
+  archive: BuildArchive | null;
+  run_instructions: string | null;
+}
+
+export interface Project {
+  id: string;
+  step: WizardStep;
+  experience_level: string | null;
+  app_type: string | null;
+  name: string;
+  description: string;
+  locked: boolean;
+  interview: Interview;
+  plan: Plan | null;
+  can_review: boolean;
+  /** The latest build of the project. */
+  build: Build | null;
+}
+
+export interface ProjectChanges {
+  experience_level?: string;
+  app_type?: string;
+  name?: string;
+  description?: string;
+  step?: PatchableStep;
+}
+
+/** Field errors of a 400 response, keyed by request field. */
+export type FieldErrors = Record<string, string[]>;

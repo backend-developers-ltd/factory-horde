@@ -49,8 +49,9 @@ coverage; the immutable candidate above predates them.
 - [Localnet](localnet/README.md): isolated chain, source-build development and real-container acceptance tools.
 - [Refinery](refinery/README.md): settings and development funding for the shared Refinery development chain.
 - [File protocol](spec/file-protocol.md) and [design](subnet_design.md): ownership, durable records and execution policy.
+- [Facilitator](facilitator/README.md): the customer web app that interviews a customer, takes payment and delivers the application the winning factory builds, through the [factory runner](runner/README.md) ([how the facilitator uses it](facilitator/docs/factory-protocol.md)).
 
-There are two independent uv projects, `validator/` and `miner/`, with Python 3.14
+There are three independent uv projects, `validator/`, `miner/` and `facilitator/`, with Python 3.14
 or newer. There is no root Python project or uv workspace. Run `uv sync` in the
 relevant project and preserve its dependency-age restriction. The host executor is
 one standard-library Python file, the facilitator's runner one standard-library package;

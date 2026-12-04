@@ -1,0 +1,39 @@
+:root {
+  --color-paper: #f4f1ec;
+  --color-surface: #ffffff;
+  --color-sunken: #efebe4;
+  --color-ink: #1a1a1a;
+  --color-muted: #6b6560;
+  --color-line: #e3ddd4;
+  --color-line-strong: #8f8881;
+  --color-accent: #e8622c;
+  --color-accent-deep: #b8461a;
+  --color-accent-text: #b8461a;
+  --color-accent-soft: #fbe8df;
+  --color-accent-line: #f2c2ad;
+  --color-bubble: #e9e2d8;
+  --color-track: #ddd8d0;
+  --color-danger: #a8231a;
+  --color-danger-soft: #fbe9e7;
+  --color-danger-line: #efb9b3;
+
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-pixel: "VT323", var(--font-mono);
+
+  --radius-card: 16px;
+  --radius-control: 10px;
+  --radius-pill: 999px;
+  --shadow-card: 0 1px 2px rgb(26 26 26 / 4%), 0 10px 28px rgb(26 26 26 / 6%);
+
+  --page-width: 1192px;
+  --aside-width: 380px;
+  --gutter: 32px;
+  --tap-target: 44px;
+}
+
+@media (max-width: 767px) {
+  :root {
+    --gutter: 16px;
+  }
+}
