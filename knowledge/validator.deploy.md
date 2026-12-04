@@ -60,7 +60,7 @@ system unit. The operator's cron has only that restart sudo grant. A changed sys
 unit requires installation privileges; unhealthy replacement requires ordinary
 repair and is not rolled back automatically. See [installer instructions](../installer/README.md).
 
-Refinery is a production deployment on another chain: it follows `deploy-config-production`, runs the `production` images and sets only its chain, subnet and mechanism differently in `.env`. Its servers consume published assets without a source checkout, using the same installer, configuration and promotion flow as production; see [the Refinery guide](../refinery/README.md).
+Refinery is a production deployment on another chain: it runs the `production` images and sets only its chain, subnet and mechanism differently in `.env`, but follows its own configuration branch, `deploy-config-refinery`, so a release can reach it before mainnet. Its servers consume published assets without a source checkout, using the same installer, configuration and promotion flow as production; see [the Refinery guide](../refinery/README.md).
 
 [Task 16's candidate](../envs/candidate/README.md) uses this build/promotion structure. Production
 configuration promotion, subnet-12 deployment and emissions changes remain outside
@@ -161,12 +161,15 @@ stack.
    env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py manifest "$PWD" --check
    ```
 
-   Commit (e.g. `chore(deploy): pin production validator to <digest-prefix>`), open a PR against `master`, and promote the reviewed release commit to `deploy-config-production`. Confirm the current branch before every push; never push directly to `master`:
+   Commit (e.g. `chore(deploy): pin production validator to <digest-prefix>`), open a PR against `master`, and promote the reviewed release commit. Usually it goes to Refinery first and, once it works there, the same commit goes to mainnet; pushing both branches at once skips the Refinery trial. Confirm the current branch before every push; never push directly to `master`:
 
    ```sh
    git branch --show-current
-   git push origin HEAD:deploy-config-production
+   git push origin HEAD:deploy-config-refinery    # Refinery
+   git push origin HEAD:deploy-config-production  # mainnet, once Refinery runs it
    ```
+
+   A branch that is not pushed keeps its servers on the release they run.
 
    From this point, the cron-driven `update_compose.sh` on operator hosts will
    pick up the new `docker-compose.yml` and — because the `image:` digest
@@ -225,11 +228,12 @@ validator needs a newer pylon than the one the template ships with.
    ```
 
 5. Regenerate/check the release manifest as in Procedure 2, step 4.
-   Commit (e.g. `chore(deploy): pin production pylon to <digest-prefix>`), open a PR against `master`, then promote the reviewed release commit:
+   Commit (e.g. `chore(deploy): pin production pylon to <digest-prefix>`), open a PR against `master`, then promote the reviewed release commit as in Procedure 2, step 4:
 
    ```sh
    git branch --show-current
-   git push origin HEAD:deploy-config-production
+   git push origin HEAD:deploy-config-refinery    # Refinery
+   git push origin HEAD:deploy-config-production  # mainnet, once Refinery runs it
    ```
 
 If procedure 2 needs an accompanying service bump, run procedure 3 first
@@ -240,7 +244,7 @@ procedure 2 step 2 happens against the stack the operator will end up running.
 
 ## Other environments
 
-`production` is the only environment: mainnet and Refinery both follow `deploy-config-production` and run the `-production` images, differing only in the chain, subnet and mechanism settings of their `.env`.
+`production` is the only environment: mainnet and Refinery both run the `-production` images, differing only in the chain, subnet and mechanism settings of their `.env`. They follow separate configuration branches, `deploy-config-production` and `deploy-config-refinery`, so that a release can be tried on Refinery first; both branches only ever receive release commits from `master`.
 
 The branch and image names keep the template's `<env>` suffix so that another environment can be added later with its own `deploy-build-<env>`, `deploy-config-<env>` and `ENVIRONMENT=<env>`. The Compose files hold a single pin, and each environment's images are separate packages with their own digests, so adding one also requires a way to pin each environment separately.
 
