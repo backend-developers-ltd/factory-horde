@@ -2,7 +2,8 @@
 set -eu
 
 # below we define three workers types (each may have any concurrency);
-# each worker may have its own settings
+# each worker may have its own settings;
+# the celery-worker health check in envs/prod/docker-compose.yml lists the same names
 WORKERS="master worker interview"
 # no -l/--loglevel: the setup_logging receiver in celery.py replaces Celery's logging setup,
 # so the level comes from LOG_LEVEL in settings.py
@@ -44,18 +45,19 @@ stop_workers() {
 }
 trap stop_workers INT TERM
 
-# check celery status periodically to exit if it crashed
+# ping every worker periodically and exit if one of them is gone, so Docker restarts the container
 while true; do
     sleep 120 &
     monitor_pid=$!
     wait "$monitor_pid"
     monitor_pid=
 
-    echo "Checking celery status"
-    celery -A facilitator status -t 30 > /dev/null 2>&1 &
+    echo "Checking celery workers"
+    # shellcheck disable=2086
+    ./celery-healthcheck.sh $WORKERS &
     monitor_pid=$!
     wait "$monitor_pid" || exit 1
     monitor_pid=
 
-    echo "Celery status OK"
+    echo "Celery workers OK"
 done
