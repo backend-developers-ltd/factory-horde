@@ -18,11 +18,12 @@ fi
 unset GIT_INDEX_FILE
 export GIT_DIR=/root/repos/facilitator.git
 export GIT_WORK_TREE=/root/domains/facilitator
+APP_DIR="$GIT_WORK_TREE/facilitator"
 
 # Run one deployment at a time: pushes and manual ./deploy.sh runs share the checkout, the app
 # image and the Compose project. Lock before the checkout; deploy.sh reuses this lock through
 # file descriptor 9 and takes the same lock itself when run by hand.
-exec 9<"$GIT_WORK_TREE"
+exec 9<"$APP_DIR"
 if ! flock -n 9; then
     echo "Another deployment is running on the server. Push again after it finishes." >&2
     exit 1
@@ -43,7 +44,7 @@ fi
 # master still points to the previous version until this hook succeeds.
 # Check out the incoming commit directly so the build and GIT_SHA use it.
 git checkout -f --detach "$newrev"
-cd "$GIT_WORK_TREE"
+cd "$APP_DIR"
 
 # deploy.sh writes to a log file on the server, not to the push connection: when the pushing
 # client goes away (Ctrl-C, dropped connection), the next write to that connection would kill

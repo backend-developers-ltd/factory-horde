@@ -7,6 +7,7 @@
 /redis/
 /db/data/
 /letsencrypt/
+/nginx/basic_auth/
 /prometheus-metrics/
 /logs/
 .env

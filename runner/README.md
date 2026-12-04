@@ -18,6 +18,51 @@ RUNNER_IMAGE=ghcr.io/backend-developers-ltd/fh-miner-pipeline@sha256:... python3
 
 Every host that can reach the runner's address can run builds on its Claude subscription, and read or delete conversations and projects. A private address alone does not stop the other hosts on that network. When the facilitator's backend runs on another machine, also allow the port only from the backend's address with a firewall rule or security group, or reach the runner through an authenticated tunnel such as SSH or WireGuard.
 
+## Running on a server
+
+On a server, run the runner as a systemd service of an unprivileged user in the `docker` group; the factories' containers run as that user. Give Docker a dedicated address pool for the per-call networks, as the [validator's installer](../installer/README.md) describes, and install Python 3.14 where that user can read it, for example with `uv`:
+
+```sh
+useradd --system --create-home --home-dir /var/lib/factory-horde-runner --shell /usr/sbin/nologin --user-group fh-runner
+usermod -aG docker fh-runner
+export UV_PYTHON_INSTALL_DIR=/opt/factory-horde-runner/python
+uv python install 3.14
+uv venv --python 3.14 /opt/factory-horde-runner/venv
+git clone https://github.com/backend-developers-ltd/factory-horde /opt/factory-horde-runner/src
+```
+
+Keep the settings and the token in `/etc/factory-horde-runner/runner.env`, readable by root only, with `RUNNER_DATA=/var/lib/factory-horde-runner/data`, and start the service from `/etc/systemd/system/factory-horde-runner.service`:
+
+```ini
+[Unit]
+Description=FactoryHorde runner
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=fh-runner
+Group=fh-runner
+SupplementaryGroups=docker
+EnvironmentFile=/etc/factory-horde-runner/runner.env
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/factory-horde-runner/src
+ExecStart=/opt/factory-horde-runner/venv/bin/python -m runner
+Restart=always
+RestartSec=10
+TimeoutStopSec=120
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/factory-horde-runner
+
+[Install]
+WantedBy=multi-user.target
+```
+
+To update the runner or switch the factory, check out another commit in `/opt/factory-horde-runner/src` or change `RUNNER_IMAGE`, then `systemctl restart factory-horde-runner`. The runner logs to the journal (`journalctl -u factory-horde-runner`). When the facilitator runs on another machine, it reaches the runner through a tunnel, as the facilitator's README describes in [Reaching the factory runner](../facilitator/README.md#reaching-the-factory-runner).
+
 ## API
 
 The facilitator chooses every conversation and build ID, a canonical UUID. Errors come back as `{"error": "..."}`.

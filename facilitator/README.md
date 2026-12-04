@@ -193,15 +193,45 @@ interview turns, build syncs and archive downloads and asks the runner to forget
    ufw allow proto tcp from <that subnet> to 172.17.0.1 port 8080
    ```
 
-   The network is named after the application directory: `facilitator_default` for `/root/domains/facilitator`.
+   The network is named after the application directory: `facilitator_default` for
+   `/root/domains/facilitator/facilitator`.
    `deploy.sh` keeps it; when it is recreated, for example by `docker compose down`, check its subnet again.
 
 **On another machine**, reach the runner only through an authenticated tunnel:
 
-- SSH: the runner keeps its default `127.0.0.1:8080`, and a tunnel kept running on the facilitator's host, for
-  example as a systemd service, forwards the bridge address to it:
-  `ssh -N -L 172.17.0.1:8080:127.0.0.1:8080 <user>@<runner host>`. `FACTORY_RUNNER_URL` and the firewall rule are
-  the same as for a runner on the facilitator's host.
+- SSH: the runner keeps its default `127.0.0.1:8080`, and a tunnel kept running on the facilitator's host forwards
+  the bridge address to it. `FACTORY_RUNNER_URL` and the firewall rule are the same as for a runner on the
+  facilitator's host. On the runner's machine, give the tunnel a user of its own with a login shell of
+  `/usr/sbin/nologin` and only the facilitator host's key in its `~/.ssh/authorized_keys`, limited to the runner's
+  port:
+
+  ```
+  restrict,port-forwarding,permitopen="127.0.0.1:8080",command="/usr/sbin/nologin" ssh-ed25519 AAAA… facilitator
+  ```
+
+  On the facilitator's host, keep the tunnel running with a systemd service, for example
+  `/etc/systemd/system/factory-runner-tunnel.service`, with the runner host's key pinned in its own `known_hosts`:
+
+  ```ini
+  [Unit]
+  Description=SSH tunnel to the FactoryHorde runner
+  Requires=docker.service
+  After=docker.service network-online.target
+  Wants=network-online.target
+
+  [Service]
+  ExecStart=/usr/bin/ssh -NT -i /root/.ssh/runner_tunnel -o IdentitiesOnly=yes -o BatchMode=yes \
+      -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+      -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/runner_tunnel_known_hosts \
+      -L 172.17.0.1:8080:127.0.0.1:8080 <tunnel user>@<runner host>
+  Restart=always
+  RestartSec=5
+
+  [Install]
+  WantedBy=multi-user.target
+  ```
+
+  It needs Docker running, since it listens on Docker's bridge address.
 - WireGuard: set `RUNNER_HOST` to the runner's WireGuard address, allow the port on the runner's machine only from
   the facilitator host's WireGuard address, and set `FACTORY_RUNNER_URL=http://<runner WireGuard address>:8080`.
 
@@ -237,6 +267,8 @@ The server advances `master` only when deployment succeeds; a deployment failure
 - A monitoring certificate, key and CA certificate for this project, generated as described in [nginx/monitoring_certs/README.md](nginx/monitoring_certs/README.md). nginx does not start without them.
 
 The paths and hook below assume the SSH user is `root` and its home directory is `/root`.
+The server's repository holds the whole FactoryHorde repository, pushed from the root of a clone; the facilitator is its
+`facilitator/` directory, `/root/domains/facilitator/facilitator` on the server, called the application directory below.
 Code is pushed from your computer to the server, so the server does not need a GitHub deploy key or SSH agent forwarding for this workflow.
 
 ## 1. Create the server repository
@@ -273,13 +305,14 @@ On the server, logged in as `root`:
 export GIT_DIR=/root/repos/facilitator.git
 export GIT_WORK_TREE=/root/domains/facilitator
 git checkout -f master
-cd "$GIT_WORK_TREE"
+cd "$GIT_WORK_TREE/facilitator"
 bin/prepare-os.sh
 ./setup-prod.sh
 ```
 
 Keep this server shell open for the next step. The exported variables let Git find the bare repository from the application directory.
 Edit `envs/prod/.env` (`.env` is a symlink to it), filling in secrets, database and backup settings and `NGINX_HOST`.
+To protect the whole site with a password, also set `NGINX_BASIC_AUTH`; see [Basic authentication](#basic-authentication).
 Configure any credentials required by enabled monitoring and observability services as well.
 These environment files stay on the server and are not committed to Git.
 
@@ -307,7 +340,7 @@ After the first deployment succeeds, install the hook on the server:
 
 ```sh
 cd ~/repos/facilitator.git
-install -m 0755 /root/domains/facilitator/bin/deploy-update-hook.sh hooks/update
+install -m 0755 /root/domains/facilitator/facilitator/bin/deploy-update-hook.sh hooks/update
 if [ -f hooks/post-receive ]; then
     chmod -x hooks/post-receive
 fi
@@ -377,10 +410,29 @@ To rerun deployment of the currently checked-out code independently of a push, l
 ```sh
 export GIT_DIR=/root/repos/facilitator.git
 export GIT_WORK_TREE=/root/domains/facilitator
-cd "$GIT_WORK_TREE"
+cd "$GIT_WORK_TREE/facilitator"
 ./deploy.sh
 docker compose ps
 ```
+
+# Basic authentication
+
+nginx can protect the whole site with HTTP basic authentication, for example while the facilitator is not open to
+the public yet. Set `NGINX_BASIC_AUTH` in `.env` to the realm browsers show with the login prompt, for example
+`NGINX_BASIC_AUTH="FactoryHorde Facilitator"`; `off`, the default, turns it off. The accounts go into
+`nginx/basic_auth/htpasswd`, which Git ignores, one `user:hash` line each. From the application directory, add one
+with the commands below; `openssl` asks for the password, so it stays out of the shell history:
+
+```sh
+mkdir -p nginx/basic_auth
+printf '%s:%s\n' <user> "$(openssl passwd -6)" >> nginx/basic_auth/htpasswd
+```
+
+`deploy.sh` stops before changing anything when `NGINX_BASIC_AUTH` is on and the file is missing. nginx reads the file
+on every request, so adding or removing an account needs no restart; after changing `NGINX_BASIC_AUTH`, run
+`docker compose up -d nginx` or deploy. Everything nginx serves on port 443 asks for the password, share links and
+`/admin/` included, except `/alive/`, which the health checks use. nginx never passes the browser's `Authorization`
+header to the app.
 
 # TLS certificates
 
