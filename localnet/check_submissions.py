@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 from pylon_client.artanis import CommitmentDataBytes, Config, IdentityName, PylonAuthToken, PylonClient
+
 from validator.discovery import freeze_discovery
 from validator.record_files import RecordFiles
 

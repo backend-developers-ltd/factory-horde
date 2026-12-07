@@ -21,13 +21,12 @@ from pylon_client.artanis import (
 )
 from tenacity import Retrying, stop_after_attempt
 
+from miner.miner import encode_envelope
 from validator.discovery import decode_reference
 from validator.records import RoundPlan, RoundRecord, request_for
 from validator.result_repository import ResultRepository
 from validator.result_store import FileTaskResultStore
 from validator.weighing import Weigher, read_membership, winner_weights
-
-from miner.miner import encode_envelope
 
 from .check_executor import inspect
 from .check_executor_recovery import Check, docker, until

@@ -138,12 +138,13 @@ env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py m
 env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py manifest "$PWD" --check
 ```
 
-The updater's tests need a Linux amd64 host with Python 3.14 at `/usr/bin/python3.14`:
+The updater's tests need a Linux amd64 host; they run the updater and executor with the Python 3.14 that runs them:
 `env -u UV_EXCLUDE_NEWER uv run --frozen --project validator pytest installer -q`. With
 `FH_REGISTRY_TEST=1` and Docker, the judge tests also run: they start a local registry
 on the host network, push small images as release judges, and let the updater look
 them up and pull them. They pass the updater a simulated host (`Host` in `release.py`) instead
 of systemd, sudo and Compose; its executor publishes health, so the updater's health check runs unchanged.
+CI runs them all on GitHub's latest Ubuntu runner.
 
 A `file://` source with `--ref snapshot` is available for source-checkout development.
 It has the same checksum validation but is not an immutable published candidate.

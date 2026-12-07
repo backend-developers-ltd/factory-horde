@@ -1,0 +1,9 @@
+// The repository's shared rules; only this project's files and environment differ.
+{
+  "extends": "../pyrightconfig.json",
+  "include": ["miner.py", "tests"],
+  "exclude": ["**/__pycache__", "**/.*"],
+  "venvPath": ".",
+  "venv": ".venv",
+  "extraPaths": [".venv/lib/python3.14/site-packages", ".."]
+}

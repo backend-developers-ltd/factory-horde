@@ -19,6 +19,7 @@ from nexus.v1 import (
     ProducerActor,
     TimestamperActor,
 )
+
 from validator.file_communicator import FileCommunicatorActor
 from validator.logging_config import LoggingSettings, configure_logging
 from validator.main import Settings, Validator
