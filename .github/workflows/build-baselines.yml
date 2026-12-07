@@ -6,7 +6,6 @@ on:
     paths:
       - '.github/workflows/build-baselines.yml'
       - 'miner/factory/**'
-      - 'judge/**'
       - 'localnet/fixtures/behavioral/**'
   workflow_dispatch:
 
@@ -22,8 +21,6 @@ jobs:
         include:
           - kind: factory
             context: miner/factory
-          - kind: judge
-            context: judge
           - kind: control
             context: localnet/fixtures/behavioral
           - kind: deceptive

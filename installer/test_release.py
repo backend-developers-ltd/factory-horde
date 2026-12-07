@@ -1,9 +1,17 @@
 """Release preflight, publication and lock invariants; real systemd coverage lives in localnet."""
 
+import functools
+import http.server
 import json
 import os
+import re
 import shutil
+import socket
 import subprocess
+import threading
+import time
+import urllib.request
+from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
 
@@ -258,7 +266,9 @@ def test_retry_finishes_pending_activation(
             raise RuntimeError("interrupted after replacement")
         return changed
 
-    def health(root: Path, service: str, since: object, *, restarted: bool = False) -> dict[str, object]:
+    def health(
+        root: Path, service: str, since: object, *, restarted: bool = False, **kwargs: object
+    ) -> dict[str, object]:
         assert restarted
         if failing and failure == "health":
             raise release.ReleaseError("old heartbeat")
@@ -524,3 +534,215 @@ def test_update_command_hands_off_to_the_selected_updater(source: Path, tmp_path
     )
     assert result.returncode == 7 and result.stdout == "handed off snapshot\n"
     assert sorted(path.name for path in directory.iterdir()) == ["installation.json"]
+
+
+# registry:3.1.3. Judges are pushed to it the way publish-judge.yml pushes them to GHCR.
+REGISTRY_IMAGE = "docker.io/library/registry@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469"
+
+
+def docker(*args: str) -> str:
+    return subprocess.run(["docker", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture(scope="module")
+def registry() -> Generator[str]:
+    """A real image registry on loopback; yields the judge repository in it.
+
+    Raises:
+        OSError: The registry did not start answering in time.
+    """
+    if os.environ.get("FH_REGISTRY_TEST") != "1":
+        pytest.skip("Set FH_REGISTRY_TEST=1 to test the judge lookup against a local registry in Docker")
+    name = f"fh-test-registry-{os.getpid()}"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        address = f"127.0.0.1:{probe.getsockname()[1]}"
+    # The host network, so that the Docker daemon pushes and pulls through the same loopback address.
+    docker(
+        "run", "--detach", "--name", name, "--network", "host", "--env", f"REGISTRY_HTTP_ADDR={address}", REGISTRY_IMAGE
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                with urllib.request.urlopen(f"http://{address}/v2/", timeout=2):
+                    break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
+        yield f"{address}/backend-developers-ltd/factory-horde-judge"
+    finally:
+        subprocess.run(["docker", "rm", "--force", name], capture_output=True, check=False)
+
+
+def publish_judge(repository: str, revision: str, content: str, workspace: Path) -> str:
+    """Push a small image as the judge of one release commit and return its digest reference."""
+    context = workspace / f"judge-{revision[:4]}-{content}"
+    context.mkdir()
+    (context / "judge.txt").write_text(content)
+    (context / "Dockerfile").write_text("FROM scratch\nCOPY judge.txt /\n")
+    tag = f"{repository}:sha-{revision}"
+    docker("build", "--quiet", "--platform", "linux/amd64", "--tag", tag, str(context))
+    pushed = docker("push", tag)
+    digest = re.search(r"digest: (sha256:[a-f0-9]{64})", pushed)
+    assert digest, pushed
+    reference = f"{repository}@{digest.group(1)}"
+    # Servers start without the image, so the updater has to pull it.
+    subprocess.run(["docker", "image", "rm", tag, reference], capture_output=True, check=False)
+    return reference
+
+
+def pulled(reference: str) -> bool:
+    return subprocess.run(["docker", "image", "inspect", reference], capture_output=True, check=False).returncode == 0
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - the base class names it
+        pass
+
+
+@pytest.fixture
+def releases(tmp_path: Path) -> Generator[tuple[str, Path]]:
+    """A loopback HTTP server holding one release tree per commit, as raw.githubusercontent.com does."""
+    root = tmp_path / "releases"
+    root.mkdir()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietHandler, directory=str(root)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", root
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_published_judge_is_the_digest_the_release_tag_names(registry: str, tmp_path: Path) -> None:
+    revision = "1" * 40
+    with pytest.raises(release.ReleaseError, match="No judge is published"):
+        release.published_judge(revision, registry)
+    judge = publish_judge(registry, revision, "first", tmp_path)
+    assert release.published_judge(revision, registry) == judge
+    # A republished tag names other bytes; servers read the tag once, when they apply the release.
+    republished = publish_judge(registry, revision, "second", tmp_path)
+    assert republished != judge and release.published_judge(revision, registry) == republished
+
+
+class SimulatedHost(release.Host):
+    """A host without systemd, sudo or a running application stack.
+
+    Its executor service publishes health the way a started executor does, so the updater's own health
+    check runs unchanged; Compose and system-file checks are recorded.
+    """
+
+    def __init__(self, units: Path, data_root: Path) -> None:
+        self.units = units
+        self.data_root = data_root
+        self.pid = 0
+        self.commands: list[list[str]] = []
+
+    def unit(self, service: str) -> Path:
+        return self.units / f"{service}.service"
+
+    def verify(self, command: release.Sequence[str]) -> None:
+        self.commands.append(list(command))
+
+    def active(self, service: str) -> bool:
+        if self.pid:
+            self.heartbeat(started=False)
+        return self.pid != 0
+
+    def restart(self, service: str) -> None:
+        self.pid += 1
+        self.heartbeat(started=True)
+
+    def main_pid(self, service: str) -> str:
+        return str(self.pid)
+
+    def compose(self, command: release.Sequence[str]) -> None:
+        self.commands.append(list(command))
+
+    def heartbeat(self, *, started: bool) -> None:
+        path = self.data_root / "control/executor-health.json"
+        now = release.datetime.now(release.UTC).isoformat()
+        health: dict[str, object] = {"started_at": now}
+        if path.exists() and not started:
+            health = json.loads(path.read_bytes())
+        health |= {"protocol_version": release.PROTOCOL, "pid": self.pid, "docker_ok": True, "observed_at": now}
+        path.write_text(json.dumps(health))
+
+
+def test_application_runs_the_judge_published_for_its_release(
+    source: Path, releases: tuple[str, Path], registry: str, tmp_path: Path
+) -> None:
+    base, root = releases
+    revision = "e" * 40
+    shutil.copytree(source, root / revision)
+    destination = tmp_path / "installed"
+    destination.mkdir()
+    wallets = tmp_path / "wallets"
+    wallets.mkdir()
+    env = destination / ".env"
+    env.write_text(f"ENVIRONMENT=production\nNETUID=11\nBITTENSOR_NETWORK=ws://chain:9944\nHOST_WALLET_DIR={wallets}\n")
+    config = release.configuration(env, destination, application=True)
+    env.write_bytes(release.environment(config))
+    installation = release.Installation(
+        "factory-horde-test",
+        "test",
+        False,
+        release.Selection(revision, base, judge=registry),
+        {key: config[key] for key in release.IDENTITY_KEYS},
+    )
+    host = SimulatedHost(tmp_path / "units", Path(config["FACTORY_HORDE_DATA_ROOT"]))
+    host.unit("factory-horde-test").parent.mkdir()
+    host.unit("factory-horde-test").write_bytes(release.unit_content(source, destination, config))
+
+    def apply(selected: release.Installation) -> None:
+        release.apply_release(
+            destination, selected, config, install=False, application=True, prepare_only=False, host=host
+        )
+
+    def starts() -> int:
+        return sum("up" in command for command in host.commands)
+
+    def installed_judge() -> str:
+        return release.read_env(destination / release.JUDGE_FILE)["VALIDATOR_JUDGE_IMAGE"]
+
+    # Before its judge is published, a release changes nothing.
+    with pytest.raises(release.ReleaseError, match="No judge is published"):
+        apply(installation)
+    assert not (destination / "envs").exists() and not (destination / "applied-release.json").exists()
+    judge = publish_judge(registry, revision, "first", tmp_path)
+    assert not pulled(judge)
+    apply(installation)
+    assert installed_judge() == judge and pulled(judge)
+    assert json.loads((destination / "applied-release.json").read_bytes())["judge_image"] == judge
+    assert starts() == 1
+    # The same release with the same judge leaves the application running.
+    apply(installation)
+    assert starts() == 1
+    # A judge republished for the same commit restarts the application with it.
+    republished = publish_judge(registry, revision, "second", tmp_path)
+    apply(installation)
+    assert starts() == 2 and installed_judge() == republished
+    # A newer release waits for its judge, then applies as a whole.
+    pending = "f" * 40
+    shutil.copytree(source, root / pending)
+    candidate = root / pending / "envs/deployed/docker-compose.yml"
+    candidate.write_text(candidate.read_text() + "\n# Updated release configuration\n")
+    release.manifest(root / pending, check=False)
+    installed = {name: (destination / name).read_bytes() for name in (*release.ASSETS, release.JUDGE_FILE)}
+    record = (destination / "applied-release.json").read_bytes()
+    waiting = replace(installation, selection=replace(installation.selection, ref=pending))
+    with pytest.raises(release.ReleaseError, match="No judge is published"):
+        apply(waiting)
+    assert {name: (destination / name).read_bytes() for name in installed} == installed
+    assert (destination / "applied-release.json").read_bytes() == record
+    newer = publish_judge(registry, pending, "third", tmp_path)
+    apply(waiting)
+    assert starts() == 3 and installed_judge() == newer
+    assert (destination / "envs/deployed/docker-compose.yml").read_bytes() == candidate.read_bytes()
+    # Only localnet, which selects its judge in .env, may install a local snapshot.
+    snapshot = replace(installation, selection=release.Selection("snapshot", source.as_uri(), judge=registry))
+    with pytest.raises(release.ReleaseError, match="Only localnet"):
+        apply(snapshot)
