@@ -24,8 +24,9 @@ under `localnet/state`; these are not published registry manifest references.
 
 The GHCR owner is `backend-developers-ltd`. The
 [baseline workflow](../../.github/workflows/build-baselines.yml) publishes
-`factory-horde-factory` and `factory-horde-judge` using its GitHub job token, on
-relevant pushes to `deploy-build-*` branches. Each matrix job uploads a JSON artifact
+`factory-horde-factory` using its GitHub job token, on relevant pushes to
+`deploy-build-*` branches. The judge is published for every release commit by the
+[judge workflow](../../.github/workflows/publish-judge.yml). Each matrix job uploads a JSON artifact
 with its exact registry manifest reference, source commit and build URL. Execution
 and chain submission use these full digest references; tags only identify builds.
 Docker Hub publication is not required for this prototype.

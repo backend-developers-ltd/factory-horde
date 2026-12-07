@@ -40,6 +40,11 @@ third-party image in the stack (pylon, anything else). There is no "but this
 tag is semver, so it's safe" exception — the registry doesn't care about
 semver.
 
+The one image not pinned in the repository is the review judge (see
+[the judge](#the-judge-follows-the-release)): each server reads its
+`sha-<release commit>` tag once, when it applies that release, and from then on
+uses only the digest it got.
+
 ## V2 topology and release assets
 
 The prototype currently uses pinned official Prometheus and node-exporter images,
@@ -81,7 +86,34 @@ different consumers, different roles:
 - `deploy-config-<env>` — the source of truth for what the **operator** pulls.
   Their cron-driven `update_compose.sh` resolves this branch to one SHA, verifies
   the release manifest and applies compatible application/executor assets. The first-time
-  `installer/install.sh` is also fetched from here. Used by procedures 2 and 3.
+  `installer/install.sh` is also fetched from here. Used by procedures 2 and 3. A push
+  to any `deploy-config-*` branch also runs `publish-judge.yml`, which publishes the
+  judge for that commit.
+
+## The judge follows the release
+
+The review judge is built from the release commit itself; nothing pins it and no
+procedure promotes it. When a commit reaches a `deploy-config-*` branch,
+`.github/workflows/publish-judge.yml` builds `judge/` (once per `judge/` tree, tagged
+`factory-horde-judge:tree-<tree hash>`) and tags that image
+`factory-horde-judge:sha-<commit>`. A release that leaves `judge/` unchanged therefore
+keeps the same judge digest.
+
+When a server's updater applies a release, it looks up `sha-<release commit>` in the
+registry, pulls that digest and writes it to `judge.env` in the installation; Compose
+passes it to the validator as `VALIDATOR_JUDGE_IMAGE`, and each round freezes it at
+admission. If the tag is not published yet, the updater changes nothing and applies
+the whole release at its next run. It replaces the executor and waits for its health
+before it restarts Compose, so a judge that needs a newer executor, such as for a new
+runner action, never runs under an older one; rounds admitted earlier finish with
+their own judge. `applied-release.json` records the applied `judge_image`.
+
+A changed judge pauses weights briefly: they use only the newest completed round
+judged by the configured judge, so none are set until the first round admitted after
+the update completes (up to two round lengths), and the chain keeps the previous
+weights meanwhile. A release pinned to a commit that never reached a `deploy-config-*`
+branch has no judge until `publish-judge.yml` is run for it (`workflow_dispatch` on a
+branch at that commit). Localnet selects its judge with `JUDGE_IMAGE` in `.env`.
 
 ## Procedure 1 — Build a new validator image
 

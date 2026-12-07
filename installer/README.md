@@ -22,13 +22,13 @@ curl -fsSL "$RELEASE_URL/installer/release.py" -o "$BOOTSTRAP/release.py"
 bash "$BOOTSTRAP/install.sh" "$HOME/factory-horde" --env-file "$HOME/operator.env" --ref "$RELEASE_REF"
 ```
 
-The image digest is pinned only in the release's Compose file, so no image setting exists on the server and a promoted release needs no change there.
+The validator digest is pinned only in the release's Compose file, and the updater selects the judge published for the release commit, so no image setting exists on the server and a promoted release needs no change there. Installations from before this may still have a `JUDGE_IMAGE` line in `.env`; it is no longer read, so delete it.
 
 The first installation validates and applies a complete release; subsequent cron runs follow the chosen configuration branch. If a release changes the manifest's asset set, bootstrap the new installer as above and rerun installation against the existing directory; its `.env`, wallet paths and data are preserved.
 
 ## Requirements and ownership
 
-Use Linux amd64, Python 3.14 at `/usr/bin/python3.14`, Docker with Compose, systemd,
+Use Linux amd64, Python 3.14 at `/usr/bin/python3.14`, Docker with Compose 2.24 or newer, systemd,
 cron, sudo, Git and Bash. Run installation as the non-root operator with Docker
 access. `install.sh` takes an explicit environment file and release selection;
 there is no default public network or subnet. The operator owns the installation,
@@ -73,6 +73,17 @@ then use that same SHA. When that release ships a different `installer/release.p
 asset set and its SHA-256 hashes, protocol 1, Linux amd64 and Python 3.14 minimum.
 `executor/executor.sha256` publishes the standalone checksum too.
 
+Outside localnet, the release's review judge comes from the registry rather than the
+manifest. Before changing anything, the updater asks `ghcr.io` (anonymously) for the
+digest of `factory-horde-judge:sha-<release commit>`, which `publish-judge.yml`
+publishes for every `deploy-config-*` commit, and pulls it. If it is not published
+yet, the update stops without changes and the next run retries. The digest is written
+to `<installation>/judge.env`, which Compose passes to the validator as
+`VALIDATOR_JUDGE_IMAGE`, and recorded as `judge_image` in `applied-release.json`; a
+changed judge restarts the application like a changed asset. Only localnet may install
+a `file://` snapshot, since a snapshot has no published judge; localnet selects its judge
+with `JUDGE_IMAGE`.
+
 The updater locks the installation before downloading release assets; only the updater comparison happens earlier. A concurrent invocation exits
 75 without changing installed assets. All downloads, checksums, executor protocol,
 existing request/stop/status headers and Compose syntax are checked first. The
@@ -114,7 +125,8 @@ force progress.
 installations generate distinct Pylon identity, open-access and metrics tokens;
 localnet also generates five miner tokens. Configuration is literal `KEY=value`,
 optionally shell-quoted, without duplicate keys or variable/command expansions.
-`installation.json` records the selected source/ref, service, Compose project and
+`installation.json` records the selected source/ref, the judge repository (GHCR's
+`factory-horde-judge` unless set otherwise), service, Compose project and
 fixed service identity; `applied-release.json` records the applied manifest/revision
 and health outcome. Do not edit downloaded Compose files: change repository sources
 and regenerate their manifest before selecting a release.
@@ -125,6 +137,13 @@ For a developer source change, run from the repository root before committing:
 env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py manifest "$PWD"
 env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py manifest "$PWD" --check
 ```
+
+The updater's tests need a Linux amd64 host with Python 3.14 at `/usr/bin/python3.14`:
+`env -u UV_EXCLUDE_NEWER uv run --frozen --project validator pytest installer -q`. With
+`FH_REGISTRY_TEST=1` and Docker, the judge tests also run: they start a local registry
+on the host network, push small images as release judges, and let the updater look
+them up and pull them. They pass the updater a simulated host (`Host` in `release.py`) instead
+of systemd, sudo and Compose; its executor publishes health, so the updater's health check runs unchanged.
 
 A `file://` source with `--ref snapshot` is available for source-checkout development.
 It has the same checksum validation but is not an immutable published candidate.
@@ -205,7 +224,7 @@ FactoryHorde can run as a second mechanism on ComputeHorde's subnet, with the sa
 
 ## Task specification and inference proxy
 
-Tasks are JSON files in `TASK_DIRECTORY` (see [server task files](#server-task-files)). Without `TASK_DIRECTORY`, new rounds use the built-in greeting task, which only localnet relies on. A round that is already admitted keeps the tasks it started with. The validator freezes each task's requirements, `JUDGE_MODE` and the optional `JUDGE_MODEL` (a Claude Code alias or full model ID; empty uses the judge image's default) at admission, so changing the model affects only new rounds. Review is the default. Use `JUDGE_MODE=fixture` explicitly for offline localnet checks. Let the updater replace the executor before you set `JUDGE_IMAGE` to a judge that uses newer runner actions, such as the website `view` action: an older executor refuses them, and those evaluations become unavailable.
+Tasks are JSON files in `TASK_DIRECTORY` (see [server task files](#server-task-files)). Without `TASK_DIRECTORY`, new rounds use the built-in greeting task, which only localnet relies on. A round that is already admitted keeps the tasks it started with. The validator freezes each task's requirements, `JUDGE_MODE` and the optional `JUDGE_MODEL` (a Claude Code alias or full model ID; empty uses the judge image's default) at admission, so changing the model affects only new rounds. Review is the default. Use `JUDGE_MODE=fixture` explicitly for offline localnet checks. The judge image is the one published for the applied release commit (see [release assets](#release-assets-and-update-behavior)) and is frozen into each round at admission, so a new judge affects only new rounds. The updater starts the release's executor and waits for its health before it restarts Compose, so a judge that uses newer runner actions, such as the website `view` action, never reaches an executor that would refuse them.
 
 Workloads run without a network by default. Factories that call Claude need the inference proxy, which three settings enable together:
 
