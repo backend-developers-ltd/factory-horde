@@ -22,7 +22,20 @@ uv run basedpyright
 uv run pytest -q --tb=line -r f
 ```
 
+Run them inside `validator/` or `miner/`. For `executor/`, `installer/`, `judge/`, `localnet/` and `runner/`, which have
+no uv project of their own, run them from the repository root in the validator's environment (`uv run --project
+validator ruff check <folder>`, and likewise for the others). The rules are shared: the root `ruff.toml` and
+`pyrightconfig.json`, which the projects extend. CI runs these gates for every part a pull request changes.
+
 Never loosen any basedpyright rules – globally or locally.
+
+Tests do not patch behaviour: no `unittest.mock` and no replacing functions, methods or constants at runtime. Use
+real files, processes, servers and faults (a directory where a file must go, a read-only directory, a fake
+executable on `PATH`), or pass collaborators in as parameters whose defaults are the production ones. Environment
+variables are set with pytest's `monkeypatch.setenv`/`delenv`, logs are captured from standard output
+(`contextlib.redirect_stdout`, `capsys`), and clocks are frozen or advanced with `freezegun`; freezegun does not
+shorten real waits (`time.sleep`, `Event.wait`), so their durations are settings. `facilitator/` keeps its
+template's conventions.
 
 ## Code style
 

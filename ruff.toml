@@ -1,0 +1,17 @@
+# Shared by every Python folder outside facilitator/, which keeps its template's own configuration.
+# validator/ and miner/ extend this file, so ruff applies the same rules and import order wherever it runs.
+line-length = 120
+target-version = "py314"
+# Packages of this repository, so that imports of them sort as first-party from any directory.
+src = [".", "validator/src"]
+# Code that factories write into the runner's data directory is never part of the repository.
+extend-exclude = ["runner/data"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "TC005"]
+preview = true
+explicit-preview-rules = true
+extend-select = ["DOC501"]
+
+[lint.per-file-ignores]
+"__init__.py" = ["I", "F401"]

@@ -32,8 +32,6 @@ LIMIT = 1024 * 1024
 PROJECT_BYTES = 64 * 1024 * 1024
 PROJECT_FILES = 4096
 SKILLS = Path(__file__).with_name("skills")
-# Executor-owned command channel, mounted only into the judge controller.
-RUNNER = Path("/runner")
 MANIFEST_FIELDS = {
     "protocol_version",
     "round_id",
@@ -662,28 +660,6 @@ def parse_step(value: object) -> dict[str, object]:
     return step
 
 
-def run_command(command: dict[str, object], index: int) -> dict[str, object]:
-    """Exchange a command with the executor-owned sandbox, never a local subprocess.
-
-    Raises:
-        ReviewError: The runner or attributed capture is unavailable.
-    """
-    channel = RUNNER
-    if not channel.is_dir():
-        raise ReviewError("Executor application runner is unavailable")
-    publish_json(channel / f"{index}.request.json", command)
-    while True:
-        try:
-            response = read_object(channel / f"{index}.response.json")
-            break
-        except FileNotFoundError:
-            time.sleep(0.2)
-    outcome = as_object(response.get("result"))
-    if response.get("command") != command or "failure" in outcome or outcome.get("id") != command["id"]:
-        raise ReviewError(f"Application runner unavailable: {outcome.get('failure', 'capture mismatch')}")
-    return validate_capture(outcome, str(command["id"]))
-
-
 def validate_capture(value: object, identity: str) -> dict[str, object]:
     """Validate fresh and retained executor evidence identically.
 
@@ -713,18 +689,6 @@ def validate_capture(value: object, identity: str) -> dict[str, object]:
         ):
             raise ReviewError("Invalid screenshot capture")
     return outcome
-
-
-def runner_image(digest: str) -> bytes:
-    """Read a screenshot the executor published to the runner channel.
-
-    Raises:
-        ReviewError: The image is missing, unreadable, not regular or oversized.
-    """
-    try:
-        return read_regular(RUNNER / "images" / f"{digest}.png", IMAGE_LIMIT)
-    except (OSError, ValueError) as error:
-        raise ReviewError("Published screenshot unavailable") from error
 
 
 def checked_image(data: bytes, image: Mapping[str, object]) -> bytes:
@@ -858,22 +822,63 @@ def agent_input(
     return "".join(f"{boundary} BEGIN {name}\n{content}\n{boundary} END {name}\n" for name, content in parts.items())
 
 
-def sandbox_deadline() -> datetime | None:
-    """Read the executor's frozen sandbox deadline; older executors publish none.
+@dataclass(frozen=True)
+class RunnerChannel:
+    """The executor-owned command channel: commands run in the executor's sandbox, never in the controller."""
 
-    Raises:
-        ReviewError: The budget record is malformed.
-    """
-    try:
-        budget = read_object(RUNNER / "budget.json")
-        deadline = datetime.fromisoformat(str(budget["sandbox_deadline"]))
-    except FileNotFoundError, NotADirectoryError:
-        return None
-    except (KeyError, ValueError) as error:
-        raise ReviewError("Invalid sandbox budget") from error
-    if deadline.tzinfo is None:
-        raise ReviewError("Invalid sandbox budget")
-    return deadline
+    path: Path
+
+    def run(self, command: dict[str, object], index: int) -> dict[str, object]:
+        """Exchange a command with the executor-owned sandbox, never a local subprocess.
+
+        Raises:
+            ReviewError: The runner or attributed capture is unavailable.
+        """
+        if not self.path.is_dir():
+            raise ReviewError("Executor application runner is unavailable")
+        publish_json(self.path / f"{index}.request.json", command)
+        while True:
+            try:
+                response = read_object(self.path / f"{index}.response.json")
+                break
+            except FileNotFoundError:
+                time.sleep(0.2)
+        outcome = as_object(response.get("result"))
+        if response.get("command") != command or "failure" in outcome or outcome.get("id") != command["id"]:
+            raise ReviewError(f"Application runner unavailable: {outcome.get('failure', 'capture mismatch')}")
+        return validate_capture(outcome, str(command["id"]))
+
+    def image(self, digest: str) -> bytes:
+        """Read a screenshot the executor published to the runner channel.
+
+        Raises:
+            ReviewError: The image is missing, unreadable, not regular or oversized.
+        """
+        try:
+            return read_regular(self.path / "images" / f"{digest}.png", IMAGE_LIMIT)
+        except (OSError, ValueError) as error:
+            raise ReviewError("Published screenshot unavailable") from error
+
+    def deadline(self) -> datetime | None:
+        """Read the executor's frozen sandbox deadline; older executors publish none.
+
+        Raises:
+            ReviewError: The budget record is malformed.
+        """
+        try:
+            budget = read_object(self.path / "budget.json")
+            deadline = datetime.fromisoformat(str(budget["sandbox_deadline"]))
+        except FileNotFoundError, NotADirectoryError:
+            return None
+        except (KeyError, ValueError) as error:
+            raise ReviewError("Invalid sandbox budget") from error
+        if deadline.tzinfo is None:
+            raise ReviewError("Invalid sandbox budget")
+        return deadline
+
+
+# Mounted only into the judge controller.
+RUNNER = RunnerChannel(Path("/runner"))
 
 
 def review(
@@ -884,6 +889,7 @@ def review(
     identity: Mapping[str, object],
     call: ModelCall,
     model: str = MODEL,
+    sandbox: RunnerChannel = RUNNER,
 ) -> float:
     """Run a durable observe/act loop; only the sandbox executes generated commands.
 
@@ -908,7 +914,7 @@ def review(
         command_count = not_sent = 0
         resolved: set[str] = set()
         withheld: set[str] = set()
-        deadline, exhausted = sandbox_deadline(), False
+        deadline, exhausted = sandbox.deadline(), False
 
         def budget() -> dict[str, object]:
             remaining = None if deadline is None else max(0, int((deadline - datetime.now(UTC)).total_seconds()))
@@ -1009,7 +1015,7 @@ def review(
                 if skip:
                     outcome = {**NOT_SENT, "id": f"step-{index}"}
                 elif decision["kind"] == "command":
-                    outcome = run_command(
+                    outcome = sandbox.run(
                         {
                             "id": f"step-{index}",
                             "argv": decision["argv"],
@@ -1020,7 +1026,7 @@ def review(
                     )
                 elif decision["kind"] == "install":
                     ecosystem, manifest = cast(list[str], decision["argv"])
-                    outcome = run_command(
+                    outcome = sandbox.run(
                         {
                             "id": f"step-{index}",
                             "install": {"ecosystem": ecosystem, "manifest": manifest},
@@ -1029,7 +1035,7 @@ def review(
                         command_count,
                     )
                 elif decision["kind"] == "view":
-                    outcome = run_command(
+                    outcome = sandbox.run(
                         {
                             "id": f"step-{index}",
                             "view": {"path": cast(list[str], decision["argv"])[0]},
@@ -1039,7 +1045,7 @@ def review(
                     )
                     if "image" in outcome:
                         image = as_object(outcome["image"])
-                        data = checked_image(runner_image(str(image["sha256"])), image)
+                        data = checked_image(sandbox.image(str(image["sha256"])), image)
                         # Retained before the observation, so recovery always finds the screenshot it cites.
                         publish_bytes(review_path.with_name(f"step-{index}.image.png"), data)
                 else:
@@ -1096,7 +1102,13 @@ def review(
     return score
 
 
-def evaluate_locked(input_dir: Path, submission_dir: Path, report_dir: Path, call: ModelCall) -> int:
+def evaluate_locked(
+    input_dir: Path,
+    submission_dir: Path,
+    report_dir: Path,
+    call: ModelCall,
+    sandbox: RunnerChannel = RUNNER,
+) -> int:
     """Reuse the first report or produce one decision from this job's immutable inputs.
 
     Raises:
@@ -1131,6 +1143,7 @@ def evaluate_locked(input_dir: Path, submission_dir: Path, report_dir: Path, cal
                 identity,
                 call,
                 model,
+                sandbox,
             )
     except InvalidSubmission as error:
         failure = f"Invalid submission: {error}"[:512]
@@ -1145,12 +1158,13 @@ def evaluate(
     submission_dir: Path,
     report_dir: Path,
     call: ModelCall = call_model,
+    sandbox: RunnerChannel = RUNNER,
 ) -> int:
     """Serialize review, evidence and report publication on the per-job directory inode."""
     directory = os.open(report_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)
-        return evaluate_locked(input_dir, submission_dir, report_dir, call)
+        return evaluate_locked(input_dir, submission_dir, report_dir, call, sandbox)
     finally:
         os.close(directory)
 

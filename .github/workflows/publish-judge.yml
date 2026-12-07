@@ -1,0 +1,76 @@
+name: Publish release judge
+
+# Every release commit gets a judge tagged sha-<commit>; the server updater (installer/release.py) looks
+# that tag up when it applies the release and runs the judge by digest. The image is built once per judge/
+# tree, so a release that leaves judge/ unchanged keeps the same judge digest.
+on:
+  push:
+    branches: ['deploy-config-*']
+  workflow_dispatch:
+
+# Serialized, so that two branches receiving the same commit share one build.
+concurrency:
+  group: publish-judge
+  cancel-in-progress: false
+
+jobs:
+  judge:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/backend-developers-ltd/factory-horde-judge
+    steps:
+      - name: Upgrade runner CA certificates
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --only-upgrade ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=docker.io/moby/buildkit@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c # v0.34.1
+
+      - name: Find an image of this judge source
+        id: source
+        run: |
+          set -euo pipefail
+          TREE=$(git rev-parse HEAD:judge)
+          echo "tree=$TREE" >> "$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "$IMAGE:tree-$TREE" > /dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push
+        if: steps.source.outputs.published != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: judge
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:tree-${{ steps.source.outputs.tree }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=judge
+          cache-to: type=gha,mode=max,scope=judge
+
+      - name: Tag it for this release commit
+        env:
+          TREE: ${{ steps.source.outputs.tree }}
+        run: |
+          set -euo pipefail
+          digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest.Digest}}' | jq -r .; }
+          docker buildx imagetools create --tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:tree-$TREE"
+          DIGEST=$(digest "$IMAGE:sha-$GITHUB_SHA")
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          # A retag must name the same bytes, or every release would change the judge.
+          [[ "$DIGEST" == "$(digest "$IMAGE:tree-$TREE")" ]]
+          printf '%s\n' "Judge for \`$GITHUB_SHA\`: \`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"

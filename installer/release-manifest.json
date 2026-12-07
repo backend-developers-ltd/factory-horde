@@ -1,16 +1,16 @@
 {
   "files": {
     "envs/deployed/alloy/config.alloy": "dcf441961c9b6bf3a1c5b3ffc56c156cb64cf143b93b32556bb417959e8b98d2",
-    "envs/deployed/docker-compose.yml": "54de386951847bff5f136d799c93b41947b4438dc14054991363b3e53e229943",
-    "executor/executor.py": "4ee11f2a50bc59782f966ebad4993d0ff16350811df51dba87a6a622437d0897",
-    "executor/executor.sha256": "41e1c59c693e7e7df0bc34702b906eeafdf85d4ee4f010cab43f53876a0cdeb3",
+    "envs/deployed/docker-compose.yml": "ca0944cdb747e0bb3fe29f929e62844d0de849742d2d9331186e1125eb56c727",
+    "executor/executor.py": "80693a98ebed2372afd50028bd3552d252c528eb60e249c7be2aca266f46ddc4",
+    "executor/executor.sha256": "22e65c66acb0155d1d5d9b5eea180f26d29506cc1c1b8dd88085dc65e2aaf4a3",
     "installer/factory-horde-executor.service": "34c2f1705b9eb3694a8a048643f695b561366a66af058dd7724e6d9a5496c93d",
     "installer/install-executor.sh": "87f7de9bf302841ed276352610eb98e2aabecff83ef01fc00cf17c749fb8d37b",
     "installer/install.sh": "f3a543ceb1dd8d415d8cd871692b7c20a9c6b258511fb1b7bae5167374c12301",
     "installer/prepare-data-root.sh": "e974c61be9c36e09c3336e14049808ad098caa1eec0ae8f59e67e34b4aa6aa8f",
-    "installer/release.py": "1282d60e552e2d393f52430386aaa1073c215bc76a0ece3a4b2415775b71b7de",
+    "installer/release.py": "4371316930f64f787f4f4ccb9c04380cfcb49ddfcd5115ae7d266a20c94aa1b3",
     "installer/update_compose.sh": "f6760b52de8ec80c1e417ca61761a9900d6146fbd4ddea877740fcea372df78a",
-    "localnet/compose.yml": "63fc315a3e06290609a610bdc7067e5c268ba71f2a673e9dbea7eac4322859f5",
+    "localnet/compose.yml": "93a3f163691c9f4f55a6cf0832417693029a5f53ec0e51ef86f5ad022c200750",
     "miner/docker-compose.yml": "0fd46c2a550247cd4c2c462dd4905e611d439523637c47056b2df54bf549e75c"
   },
   "platform": "linux/amd64",

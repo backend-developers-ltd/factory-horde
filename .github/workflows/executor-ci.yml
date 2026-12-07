@@ -1,0 +1,55 @@
+name: Executor CI
+
+# Pull requests run this when they change these paths; every push to master runs it.
+on:
+  pull_request:
+    paths:
+      - 'executor/**'
+      - 'validator/**'
+      - 'spec/**'
+      - 'ruff.toml'
+      - 'pyrightconfig.json'
+      - '.github/workflows/executor-ci.yml'
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_LOCKED: '1'
+
+# executor/ has no uv project of its own: it uses the validator's environment and the root ruff.toml and
+# pyrightconfig.json.
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          working-directory: validator
+          cache-suffix: validator
+      - name: Install dependencies
+        id: sync
+        run: uv sync --project validator
+      # Every check runs once dependencies are installed, so that one failure does not hide another.
+      - name: Lint
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run --project validator ruff check --output-format=github executor
+      - name: Check formatting
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run --project validator ruff format --check --diff executor
+      - name: Type check
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run --project validator basedpyright executor
+      - name: Test
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run --project validator pytest -q --tb=short -r fE executor

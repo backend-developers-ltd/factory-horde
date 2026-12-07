@@ -23,6 +23,9 @@ services:
     # Localnet has no published release: it runs a source build or an explicitly selected candidate.
     # The placeholder keeps the configuration valid before localnet/build-validator.sh has run.
     image: "${VALIDATOR_IMAGE:-factory-horde-validator-localnet:unbuilt}"
+    environment:
+      # Localnet selects its judge explicitly; published releases get theirs from the updater.
+      VALIDATOR_JUDGE_IMAGE: "${JUDGE_IMAGE:-}"
 
   pylon:
     environment:

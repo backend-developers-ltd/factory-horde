@@ -1,15 +1,12 @@
 """How the runner uses Docker: one network per workload, its proxies, and only its own containers."""
 
 import hashlib
-import io
 import json
 import os
-import sys
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from typing import cast
 from unittest.mock import patch
 
 from .. import sandbox as sandbox_module
@@ -124,7 +121,7 @@ class SandboxTests(RunnerCase):
                 self.assertFalse((self.fake / "token-variable-seen").exists())
                 self.assertNotIn(key, (self.root / "data" / "builds" / build_id / "status.json").read_text())
                 self.assertNotIn(key, json.dumps(self.call("GET", f"/builds/{build_id}")[1]))
-                self.assertNotIn(key, cast(io.StringIO, sys.stdout).getvalue())
+                self.assertNotIn(key, self.log.getvalue())
                 self.assertEqual(self.log_count(event="build_started", build=build_id, paid_by="customer"), 1)
 
     def test_build_without_a_key_uses_the_shared_proxy(self):
@@ -135,7 +132,7 @@ class SandboxTests(RunnerCase):
         network = sandbox.name("build", build_id, "net")
         self.assertIn(["network", "connect", "--alias", "inference-proxy", network, sandbox.proxy], self.calls())
         self.assertEqual([call for call in self.calls() if call[0] == "start" and sandbox.proxy not in call], [])
-        self.assertIn('"paid_by": "runner"', cast(io.StringIO, sys.stdout).getvalue())
+        self.assertEqual(self.log_count("build_started", build=build_id, paid_by="runner"), 1)
 
     def test_proxy_that_is_not_removed_at_once_is_removed_on_a_later_attempt(self):
         self.start()
@@ -258,16 +255,14 @@ class SandboxTests(RunnerCase):
 
     def cancel_during_network_setup(self, api_key: str | None) -> None:
         """Cancel a build while its network is set up, then check that its factory never started."""
-        hold = f"connect-{uuid.uuid4()}"
-        self.plan("network", hold=hold)
+        hold = self.hold_docker("network", "connect")
         build_id = self.build(api_key=api_key)
         container = self.runner.sandbox.name("build", build_id)
         proxy = self.runner.sandbox.proxy if api_key is None else f"{container}-proxy"
         connect = ["network", "connect", "--alias", "inference-proxy", f"{container}-net", proxy]
         wait_for(lambda: connect in self.calls())
         self.assertEqual(self.call("DELETE", f"/builds/{build_id}")[1]["status"], "cancelled")
-        (self.fake / hold).touch()
-        self.plan("network")
+        hold.release()
         self.assertEqual(self.wait_until_finished(self.build())["status"], "completed")
         self.assertEqual([run for run in self.workload_runs(FACTORY) if container in run], [])
         self.assertIn(["network", "rm", f"{container}-net"], self.calls())

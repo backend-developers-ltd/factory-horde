@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 import zlib
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -397,6 +397,7 @@ class Settings:
     registry_network: str = ""
     max_running_jobs: int = 4
     container_retention_hours: int = 168
+    pull_retry_delays: tuple[float, ...] = PULL_RETRY_DELAYS
 
 
 class Metrics:
@@ -1510,9 +1511,14 @@ class ApplicationRunner:
 class Executor:
     """Persist intent before Docker effects; reconstruct outcomes from Docker after restart."""
 
-    def __init__(self, settings: Settings):
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        files: Files | None = None,
+    ):
         self.settings = settings
-        self.files = Files(settings.root)
+        self.files = Files(settings.root) if files is None else files
         self.metrics = Metrics()
         self.shutdown = threading.Event()
         self.docker = Docker(settings, self.files, self.metrics, self.shutdown)
@@ -1858,7 +1864,7 @@ class Executor:
             if hashlib.sha256(content).hexdigest() != manifest.get("specification_sha256"):
                 raise ProtocolError("Input specification hash mismatch")
             pull = self.docker.call("pull", "--platform", "linux/amd64", request.image, timeout=600)
-            for delay in PULL_RETRY_DELAYS:
+            for delay in self.settings.pull_retry_delays:
                 if not pull.returncode or self.shutdown.wait(delay) or self.cancelled(request):
                     break
                 pull = self.docker.call("pull", "--platform", "linux/amd64", request.image, timeout=600)
@@ -2051,12 +2057,16 @@ class Executor:
                 pool.shutdown(wait=True, cancel_futures=True)
 
 
-def main() -> None:
-    """Run one systemd-owned executor instance for an explicitly configured host root."""
+def configure(argv: Sequence[str] | None = None) -> Settings:
+    """Read and validate the command line (default: `sys.argv`) and the `EXECUTOR_*` environment.
+
+    Raises:
+        SystemExit: The arguments or settings are invalid (exit status 2).
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--protocol-version", action="version", version=str(PROTOCOL_VERSION))
     parser.add_argument("--root", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     settings = Settings(
         root=cast(Path, args.root),
         uid=int(os.environ.get("CONTAINER_UID", str(os.getuid()))),
@@ -2099,7 +2109,12 @@ def main() -> None:
         or re.fullmatch(r"https?://[A-Za-z0-9._:/-]+", settings.inference_url) is None
     ):
         parser.error("Require a simple /tmp size, a user-defined Docker network name and an HTTP(S) inference URL")
-    executor = Executor(settings)
+    return settings
+
+
+def main() -> None:
+    """Run one systemd-owned executor instance for an explicitly configured host root."""
+    executor = Executor(configure())
 
     def stop_signal(_number: int, _frame: FrameType | None) -> None:
         executor.shutdown.set()

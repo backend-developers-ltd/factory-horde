@@ -13,9 +13,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel
-from validator.result_records import JobResult
 
 from installer.release import read_env
+from validator.result_records import JobResult
 
 from .runtime import SOURCE, Runtime
 

@@ -41,7 +41,6 @@ Follow [published operator installation](../installer/README.md#published-operat
 ```bash
 umask 077
 curl -fsSL "$RELEASE_URL/refinery/validator.env.example" -o "$HOME/operator.env"
-# Set JUDGE_IMAGE to the published GHCR digest for the review judge in your release.
 # Fill in HOST_WALLET_DIR, VALIDATOR_HOTKEY, CLAUDE_CODE_OAUTH_TOKEN, METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD.
 bash "$BOOTSTRAP/install.sh" "$HOME/factory-horde" --env-file "$HOME/operator.env" --ref "$RELEASE_REF"
 ```
@@ -84,8 +83,8 @@ The deployment changes no subnet setting. It expects subnet 11 to allow registra
 
 - **Development chain and keys.** Refinery is a private development chain. Wallets are funded from the public `//Alice` key, and coldkeys are stored unencrypted in the wallet directory that Pylon mounts read-only. A real deployment uses funded, encrypted coldkeys kept off the servers, with only hotkeys on the hosts.
 - **Release selection.** Refinery is a production deployment on another chain, so `ENVIRONMENT=production` and it runs the production images. It follows its own configuration branch, `deploy-config-refinery`: the validator's updater tracks it and the miner downloads its checksummed Compose file from it. A release usually goes there first and, once it works on Refinery, the same commit goes to `deploy-config-production`; it can also go to both at once (see [promotion](../knowledge/validator.deploy.md#procedure-2--promote-a-validator-build)). Neither server deploys source checkouts.
-- **Images.** Refinery runs the production validator and submitter images pinned by digest in the configuration release. The behavioral judge is pinned by digest, and the miners commit demo factories from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) rather than the baseline factory; the earlier localnet candidate is historical acceptance evidence, not the active application release.
-- **Mining.** Three demo miners on one server commit factories that write the requested program with Claude. The historical fixture judge draws random scores. Review scoring requires the updated validator, executor and matching judge digest. The example selects `JUDGE_MODE=review` and provides one list of criteria for all miners. Review weights start with the first eligible review round.
+- **Images.** Refinery runs the production validator and submitter images pinned by digest in the configuration release, with the judge published for the release commit. The miners commit demo factories from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) rather than the baseline factory; the earlier localnet candidate is historical acceptance evidence, not the active application release.
+- **Mining.** Three demo miners on one server commit factories that write the requested program with Claude. The historical fixture judge draws random scores. Review scoring uses the judge of the applied release. The example selects `JUDGE_MODE=review` and provides one list of criteria for all miners. Review weights start with the first eligible review round.
 - **Inference.** All factories and judges use one Claude subscription through the validator's proxy, without a per-workload quota; peer workloads use separate isolated networks.
 - **Round length.** Rounds last 60 minutes (30/5/25 minutes) instead of the default two hours (60/5/55 minutes).
 - **Network access.** Both servers share the chain's private VLAN. Outside miners cannot reach the chain, which a real subnet would expose publicly.

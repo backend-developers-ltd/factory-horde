@@ -45,14 +45,40 @@ def browser_runner(tmp_path: Path) -> Generator[ApplicationRunner]:
     yield from application_runner(tmp_path, BROWSER_IMAGE)
 
 
-def application_runner(tmp_path: Path, image: str) -> Generator[ApplicationRunner]:
+@pytest.fixture
+def proxy_runner(tmp_path: Path) -> Generator[ApplicationRunner]:
+    network = os.environ.get("FH_TEST_PROXY_NETWORK")
+    if not network:
+        pytest.skip("Requires a test proxy on its configured template network")
+    yield from application_runner(tmp_path, IMAGE, factory_network=network)
+
+
+@pytest.fixture
+def registry_runner(tmp_path: Path) -> Generator[ApplicationRunner]:
+    network = os.environ.get("FH_TEST_REGISTRY_NETWORK")
+    if not network:
+        pytest.skip("Requires a registry proxy on its configured template network")
+    yield from application_runner(tmp_path, IMAGE, registry_network=network)
+
+
+@pytest.fixture
+def unreachable_registry_runner(tmp_path: Path) -> Generator[ApplicationRunner]:
+    yield from application_runner(tmp_path, IMAGE, registry_network="unused-registry-network")
+
+
+def application_runner(
+    tmp_path: Path, image: str, *, factory_network: str = "", registry_network: str = ""
+) -> Generator[ApplicationRunner]:
     record = parse((FIXTURES / "judge-request.json").read_bytes())
     record.update(
         created_at=datetime.now(UTC).isoformat(),
         deadline=(datetime.now(UTC) + timedelta(minutes=3)).isoformat(),
     )
     request = replace(Request.load(record, str(record["job_id"]) + ".json"), image=image)
-    executor = Executor(Settings(tmp_path, os.getuid(), os.getgid()))
+    settings = Settings(
+        tmp_path, os.getuid(), os.getgid(), factory_network=factory_network, registry_network=registry_network
+    )
+    executor = Executor(settings)
     (tmp_path / request.output_dir).mkdir(parents=True)
     (tmp_path / "sentinel-report").write_text("secret")
     result = ApplicationRunner(executor, request, {})
@@ -132,9 +158,9 @@ print('x' * 100000, flush=True)
 while True: time.sleep(1)
 """)
     runner.start()
-    # Exercise the real absolute deadline without a minute-long test.
-    runner.request = replace(runner.request, deadline=datetime.now(UTC) + timedelta(seconds=7))
-    outcome = runner.execute(command())
+    # Exercise the real absolute deadline without a minute-long test, in the same workspace.
+    request = replace(runner.request, deadline=datetime.now(UTC) + timedelta(seconds=7))
+    outcome = ApplicationRunner(runner.executor, request, runner.ledger).execute(command())
     assert outcome["timed_out"] is True and outcome["budget_exhausted"] is True
     assert outcome["stdout_truncated"] is True
     assert len(str(outcome["stdout"])) == 16384
@@ -144,14 +170,9 @@ while True: time.sleep(1)
 
 
 def test_workloads_reach_proxy_but_not_peers_or_internet(
-    runner: ApplicationRunner,
+    proxy_runner: ApplicationRunner,
 ) -> None:
-    network = os.environ.get("FH_TEST_PROXY_NETWORK")
-    if not network:
-        pytest.skip("Requires a test proxy on its configured template network")
-    settings = replace(runner.executor.settings, factory_network=network)
-    runner.executor.settings = settings
-    runner.docker.settings = settings
+    runner = proxy_runner
     first = runner.request
     second = replace(first, job_id=str(uuid4()))
     names = [first.name + "-probe", second.name + "-probe"]
@@ -400,10 +421,10 @@ def test_workspace_runs_project_executables_and_native_extensions(runner: Applic
     assert native["exit_code"] == 0 and native["stdout"] == "loaded\n", native["stderr"]
 
 
-def test_install_refuses_a_requirements_file_that_could_run_project_code(runner: ApplicationRunner) -> None:
-    settings = replace(runner.executor.settings, registry_network="unused-registry-network")
-    runner.executor.settings = settings
-    runner.docker.settings = settings
+def test_install_refuses_a_requirements_file_that_could_run_project_code(
+    unreachable_registry_runner: ApplicationRunner,
+) -> None:
+    runner = unreachable_registry_runner
     root = runner.files.root / runner.request.output_dir
     (root / "requirements.txt").write_text("requests  # comment\n./pkg\n")
     runner.start()
@@ -427,13 +448,10 @@ def test_installation_first_stops_every_other_sandbox_process(runner: Applicatio
     assert runner.execute(generic("true"))["exit_code"] == 0
 
 
-def test_registry_install_runs_without_project_code_and_restores_isolation(runner: ApplicationRunner) -> None:
-    network = os.environ.get("FH_TEST_REGISTRY_NETWORK")
-    if not network:
-        pytest.skip("Requires a registry proxy on its configured template network")
-    settings = replace(runner.executor.settings, registry_network=network)
-    runner.executor.settings = settings
-    runner.docker.settings = settings
+def test_registry_install_runs_without_project_code_and_restores_isolation(
+    registry_runner: ApplicationRunner,
+) -> None:
+    runner = registry_runner
     root = runner.files.root / runner.request.output_dir
     (root / "requirements.txt").write_text("requests==2.32.3\n")
     (root / "direct.txt").write_text("requests @ https://github.com/psf/requests/archive/refs/tags/v2.32.3.zip\n")

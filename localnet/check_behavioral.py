@@ -10,12 +10,12 @@ from uuid import uuid4
 
 from pylon_client.artanis import Config, IdentityName, PylonAuthToken, PylonClient, PylonTimeout
 from tenacity import Retrying, stop_after_attempt
+
+from miner.miner import submit
 from validator.records import request_for
 from validator.result_repository import ResultRepository
 from validator.round_repository import RoundRepository
 from validator.weighing import mean_task_scores
-
-from miner.miner import submit
 
 from .check import Registrations
 from .check_rounds import wait_for

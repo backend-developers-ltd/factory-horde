@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -62,6 +64,16 @@ EXECUTOR_KEYS = (
 )
 IDENTITY_KEYS = ("FACTORY_HORDE_DATA_ROOT", "EXECUTOR_USER", "EXECUTOR_GROUP", "EXECUTOR_PYTHON")
 LIMIT = 4 * 1024 * 1024
+# Every release commit has a judge built from it: .github/workflows/publish-judge.yml tags it sha-<commit>.
+JUDGE_REPOSITORY = "ghcr.io/backend-developers-ltd/factory-horde-judge"
+# The judge's digest reference for the applied release; Compose passes it to the validator.
+JUDGE_FILE = "judge.env"
+MANIFEST_TYPES = (
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
 # Set for an updater started by an older one; holds the revision that one resolved.
 HANDOFF = "FACTORY_HORDE_UPDATER_REVISION"
 
@@ -242,6 +254,7 @@ class Selection:
     ref: str
     source: str = RAW_URL
     git_url: str = GIT_URL
+    judge: str = JUDGE_REPOSITORY
 
     def resolve(self) -> tuple[str, str]:
         """Freeze the URL before any asset is fetched.
@@ -315,6 +328,70 @@ def stage_release(selection: Selection, stage: Path) -> tuple[str, bytes]:
     ):
         raise ReleaseError("Executor protocol/checksum disagrees with release manifest")
     return revision, content
+
+
+def published_judge(revision: str, repository: str = JUDGE_REPOSITORY) -> str:
+    """Return the digest reference of the judge published for one release commit.
+
+    The tag is read once, here; rounds and records then use only the digest. A registry that requires a
+    token says where to get one, as GHCR does even for anonymous pulls.
+
+    Raises:
+        ReleaseError: The judge is not published yet or the registry's answer is unusable.
+    """
+    host, _, name = repository.partition("/")
+    if not re.fullmatch(r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+", name) or not (
+        re.fullmatch(r"[a-z0-9.-]+\.[a-z]+", host) or re.fullmatch(r"127\.0\.0\.1:[0-9]+", host)
+    ):
+        raise ReleaseError(f"Unsupported judge repository: {repository}")
+    scheme = "http" if host.startswith("127.0.0.1:") else "https"
+    try:
+        digest = manifest_digest(f"{scheme}://{host}/v2/{name}/manifests/sha-{revision}")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise ReleaseError(f"No judge is published for release {revision} yet; a later update retries") from error
+        raise ReleaseError(f"Judge lookup for release {revision} failed: HTTP {error.code}") from error
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise ReleaseError(f"Judge lookup for release {revision} returned no manifest digest")
+    return f"{repository}@{digest}"
+
+
+def manifest_digest(url: str) -> str:
+    """Ask the registry which manifest a tag names, without downloading it.
+
+    Raises:
+        urllib.error.HTTPError: The registry refused, for example because the tag does not exist.
+    """
+    headers = {"Accept": ", ".join(MANIFEST_TYPES)}
+    try:
+        return registry_head(url, headers)
+    except urllib.error.HTTPError as error:
+        if error.code != 401:
+            raise
+        headers["Authorization"] = f"Bearer {registry_token(error.headers.get('WWW-Authenticate', ''))}"
+    return registry_head(url, headers)
+
+
+def registry_head(url: str, headers: dict[str, str]) -> str:
+    """Return the manifest digest of one HEAD request."""
+    request = urllib.request.Request(url, method="HEAD", headers=headers)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return str(response.headers.get("Docker-Content-Digest", ""))
+
+
+def registry_token(challenge: str) -> str:
+    """Fetch the anonymous pull token that a registry's Bearer challenge names.
+
+    Raises:
+        ReleaseError: The challenge is not a Bearer challenge with a safe token address.
+    """
+    scheme, _, parameters = challenge.partition(" ")
+    values = dict(re.findall(r'([a-z]+)="([^"]*)"', parameters))
+    realm = values.pop("realm", "")
+    if scheme.lower() != "bearer" or not (realm.startswith("https://") or realm.startswith("http://127.0.0.1:")):
+        raise ReleaseError("The judge registry asks for unsupported authentication")
+    reply = object_value(json.loads(fetch(f"{realm}?{urllib.parse.urlencode(values)}")))
+    return string_value(reply.get("token", reply.get("access_token")))
 
 
 def hand_off(selection: Selection, directory: Path) -> tuple[str, int | None]:
@@ -473,7 +550,12 @@ class Installation:
             string_value(value["service"]),
             string_value(value["project"]),
             value["localnet"] is True,
-            Selection(*(string_value(selection[key]) for key in ("ref", "source", "git_url"))),
+            Selection(
+                ref=string_value(selection["ref"]),
+                source=string_value(selection["source"]),
+                git_url=string_value(selection["git_url"]),
+                judge=string_value(selection.get("judge", JUDGE_REPOSITORY)),
+            ),
             {key: string_value(item) for key, item in object_value(value["identity"]).items()},
         )
         result.validate()
@@ -486,6 +568,7 @@ def updated_selection(previous: Installation, arguments: argparse.Namespace) -> 
         cast(str | None, arguments.ref) or previous.selection.ref,
         cast(str | None, arguments.source) or previous.selection.source,
         previous.selection.git_url,
+        previous.selection.judge,
     )
 
 
@@ -522,17 +605,57 @@ def unit_content(source: Path, directory: Path, config: dict[str, str]) -> bytes
     return unit.encode()
 
 
-def prepare_system_files(stage: Path, directory: Path, config: dict[str, str], installation: Installation) -> None:
+class Host:
+    """What an update does to the host beyond its installation directory: systemd, sudo and Compose.
+
+    Servers use this one; tests pass a simulated host without systemd or a running application.
+    """
+
+    # How long a restarted executor service may take to publish fresh health.
+    health_seconds: float = 40
+
+    def unit(self, service: str) -> Path:
+        """The installed system unit of an executor service."""
+        return Path(f"/etc/systemd/system/{service}.service")
+
+    def verify(self, command: Sequence[str]) -> None:
+        """Validate a prepared system file with its own checker (systemd-analyze or visudo)."""
+        run(command)
+
+    def active(self, service: str) -> bool:
+        """Whether the executor service is running."""
+        unit = service + ".service"
+        return subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", unit], check=False).returncode == 0
+
+    def restart(self, service: str) -> None:
+        """Restart the executor service through the operator's single sudo grant."""
+        run(["sudo", "-n", "/usr/bin/systemctl", "restart", service + ".service"])
+
+    def main_pid(self, service: str) -> str:
+        """The executor service's current main process ID, "0" when it has none."""
+        return run(["/usr/bin/systemctl", "show", service + ".service", "--property=MainPID", "--value"])
+
+    def compose(self, command: Sequence[str]) -> None:
+        """Run a Compose command for the application stack."""
+        run(command, quiet=True)
+
+
+SYSTEM = Host()
+
+
+def prepare_system_files(
+    stage: Path, directory: Path, config: dict[str, str], installation: Installation, host: Host = SYSTEM
+) -> None:
     """Prepare reviewable unit, exact restart grant and an operator-owned cron command."""
     unit = stage / f"{installation.service}.service"
     atomic_write(unit, unit_content(stage, directory, config), 0o644)
     # ExecStart names the installed Python interpreter; the script need not exist yet.
-    run(["systemd-analyze", "verify", str(unit)])
+    host.verify(["systemd-analyze", "verify", str(unit)])
     sudoers = (
         f"{config['EXECUTOR_USER']} ALL=(root) NOPASSWD: /usr/bin/systemctl restart {installation.service}.service\n"
     )
     atomic_write(stage / "sudoers", sudoers.encode(), 0o440)
-    run(["/usr/sbin/visudo", "-cf", str(stage / "sudoers")])
+    host.verify(["/usr/sbin/visudo", "-cf", str(stage / "sudoers")])
     cron = (
         "SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
         f"*/15 * * * * {config['EXECUTOR_USER']} {directory}/installer/update_compose.sh {directory}"
@@ -578,18 +701,20 @@ def check_protocol_records(root: Path) -> None:
                 raise ReleaseError(f"Incompatible existing record: {path}")
 
 
-def check_health(root: Path, service: str, since: datetime, *, restarted: bool = False) -> dict[str, object]:
+def check_health(
+    root: Path, service: str, since: datetime, *, restarted: bool = False, host: Host = SYSTEM
+) -> dict[str, object]:
     """Verify the current service process published fresh health; never roll back a failed update.
 
     Raises:
         ReleaseError: Replacement is running without current compatible Docker health evidence.
     """
-    deadline = time.monotonic() + 40
+    deadline = time.monotonic() + host.health_seconds
     while time.monotonic() < deadline:
         try:
             health = object_value(json.loads((root / "control/executor-health.json").read_bytes()))
             observed = datetime.fromisoformat(string_value(health["observed_at"]))
-            pid = run(["/usr/bin/systemctl", "show", service + ".service", "--property=MainPID", "--value"])
+            pid = host.main_pid(service)
             if (
                 health.get("protocol_version") == PROTOCOL
                 and str(health.get("pid")) == pid
@@ -615,6 +740,7 @@ def apply_release(
     application: bool,
     prepare_only: bool,
     pinned: str | None = None,
+    host: Host = SYSTEM,
 ) -> None:
     """Validate everything first, replace atomically, restart once and check actual service health.
 
@@ -634,16 +760,24 @@ def apply_release(
             PROTOCOL
         ):
             raise ReleaseError("Candidate executor does not execute with the advertised protocol")
+        judge: str | None = None
         if application:
             owned_directory(Path(config.get("TASK_DIRECTORY") or directory / "tasks"))
-            run(compose(directory, installation, "config", "--quiet", source=stage), quiet=True)
+            host.compose(compose(directory, installation, "config", "--quiet", source=stage))
+            # Localnet selects its judge in .env; every other installation runs its release's judge.
+            if not installation.localnet:
+                if revision == "snapshot":
+                    raise ReleaseError("Only localnet installs a local snapshot; select a published release")
+                judge = published_judge(revision, installation.selection.judge)
+                # Fetch it now, so that rounds do not wait for it and a missing image changes nothing.
+                run(["docker", "pull", "--platform", "linux/amd64", judge], quiet=True)
         expected_unit = unit_content(stage, directory, config)
-        installed_unit = Path(f"/etc/systemd/system/{installation.service}.service")
+        installed_unit = host.unit(installation.service)
         if installed_unit.exists() and f"{directory}/executor/executor.py" not in installed_unit.read_text():
             raise ReleaseError("System service belongs to another installation; select a distinct service name")
         if not install and (not installed_unit.exists() or installed_unit.read_bytes() != expected_unit):
             raise ReleaseError("System unit changed; rerun install.sh with administrator privileges before updating")
-        prepare_system_files(stage, directory, config, installation)
+        prepare_system_files(stage, directory, config, installation, host)
         run(["bash", str(stage / "installer/prepare-data-root.sh"), str(root)])
         activation_path = directory / "executor-activation.json"
         pending = (
@@ -681,6 +815,7 @@ def apply_release(
             or application_pending
             or previous.get("application_started") is not True
             or previous.get("config_sha256") != config_sha256
+            or previous.get("judge_image") != judge
             or any(
                 not (directory / name).exists() or (directory / name).read_bytes() != (stage / name).read_bytes()
                 for name in ASSETS
@@ -699,6 +834,8 @@ def apply_release(
             atomic_write(
                 directory / name, (stage / name).read_bytes(), 0o555 if name.endswith((".sh", ".py")) else 0o644
             )
+        if judge is not None:
+            atomic_write(directory / JUDGE_FILE, environment({"VALIDATOR_JUDGE_IMAGE": judge}), 0o644)
         atomic_write(directory / MANIFEST, metadata, 0o644)
         atomic_write(directory / "installation.json", json_bytes(asdict(installation)), 0o600)
         if install:
@@ -713,29 +850,26 @@ def apply_release(
             "health": "checking",
             "config_sha256": config_sha256,
         }
+        if judge is not None:
+            state["judge_image"] = judge
         atomic_write(directory / "applied-release.json", json_bytes(state))
         try:
-            active = (
-                subprocess.run(
-                    ["/usr/bin/systemctl", "is-active", "--quiet", installation.service + ".service"], check=False
-                ).returncode
-                == 0
-            )
+            active = host.active(installation.service)
             restarted = activate or executor_changed or env_changed or not active
             if restarted:
                 atomic_write(activation_path, json_bytes({"pending": True, "revision": revision}))
-                run(["sudo", "-n", "/usr/bin/systemctl", "restart", installation.service + ".service"])
-            health = check_health(root, installation.service, started, restarted=restarted)
+                host.restart(installation.service)
+            health = check_health(root, installation.service, started, restarted=restarted, host=host)
             if restarted:
                 atomic_write(
                     activation_path, json_bytes({"pending": False, "revision": revision, "pid": health["pid"]})
                 )
             if application and not prepare_only and activate_application:
-                run(compose(directory, installation, "up", "-d", "--wait", "--wait-timeout", "180"), quiet=True)
+                host.compose(compose(directory, installation, "up", "-d", "--wait", "--wait-timeout", "180"))
                 if "alloy" in config.get("COMPOSE_PROFILES", "").split(","):
                     # Bind-mounted configuration changes do not change Compose's service hash.
                     # Keep activation pending until Alloy has loaded the selected file.
-                    run(
+                    host.compose(
                         compose(
                             directory,
                             installation,
@@ -747,8 +881,7 @@ def apply_release(
                             "--wait-timeout",
                             "180",
                             "alloy",
-                        ),
-                        quiet=True,
+                        )
                     )
                 atomic_write(application_activation_path, json_bytes({"pending": False, "revision": revision}))
             state.update(

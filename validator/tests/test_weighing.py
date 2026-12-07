@@ -188,8 +188,7 @@ def test_gate_reports_membership_errors_instead_of_emitting_empty_weights(pair: 
     def unavailable() -> Membership:
         raise OSError("membership unavailable")
 
-    weigher.membership = unavailable
-    node = WeightGate(weigher)
+    node = WeightGate(Weigher(weigher.store, unavailable))
     builder = SubnetBuilder(nodes=[node])
     actor = node.build_actor(pipe_to_bus=builder.pipe_to_bus, context_store=builder.context_store)
     with builder.context_store.create_context() as ctx:

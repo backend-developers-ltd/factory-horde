@@ -15,10 +15,10 @@ from pathlib import Path
 from typing import override
 from uuid import uuid4
 
-from installer import release
 from nexus.v1 import BlockBeat, BlockHash, BlockNumber, Timestamp
 from pylon_client.artanis import Config, PylonAuthToken, PylonClient
 
+from installer import release
 from validator.records import (
     CohortMember,
     Deadlines,

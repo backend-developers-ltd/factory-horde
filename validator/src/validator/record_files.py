@@ -5,7 +5,7 @@ import json
 import os
 import stat
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
@@ -76,12 +76,16 @@ class RecordFiles:
     name. File fsync precedes publication; directory fsync precedes success. Mutable
     observations use atomic replace. OS errors propagate; failed durability never
     authorizes dispatch. No cross-host/NFS durability guarantee is assumed.
+
+    `fsync` is the durability primitive applied to files and directories; it is replaceable so that
+    tests can supply a failing one.
     """
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, fsync: Callable[[int], None] = os.fsync) -> None:
         if not root.is_absolute() or ".." in root.parts:
             raise ValueError("data root must be an absolute path without traversal")
         self.root = root
+        self._fsync = fsync
         self.lock = threading.RLock()
         with self._directory((), create=False):
             pass
@@ -116,7 +120,7 @@ class RecordFiles:
                     except FileExistsError:
                         pass
                     # Also sync on replay: a previous mkdir may have survived a failed fsync.
-                    os.fsync(directory)
+                    self._fsync(directory)
                 child = os.open(component, _directory_flags, dir_fd=directory)
                 os.close(directory)
                 directory = child
@@ -166,7 +170,7 @@ class RecordFiles:
     def mkdir(self, relative: str) -> None:
         """Create and durably publish owned directories; reject existing symlinks."""
         with self._operation("mkdir"), self._directory(self._parts(relative), create=True) as directory:
-            os.fsync(directory)
+            self._fsync(directory)
 
     def list_names(self, relative: str) -> tuple[str, ...]:
         """List one directory; callers select their exact final-record names."""
@@ -200,7 +204,7 @@ class RecordFiles:
                 with os.fdopen(fd, "wb") as output:
                     output.write(payload)
                     output.flush()
-                    os.fsync(output.fileno())
+                    self._fsync(output.fileno())
                 if immutable:
                     try:
                         os.link(temporary, target, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
@@ -221,4 +225,4 @@ class RecordFiles:
                     os.unlink(temporary, dir_fd=directory)
                 except FileNotFoundError:
                     pass
-                os.fsync(directory)
+                self._fsync(directory)

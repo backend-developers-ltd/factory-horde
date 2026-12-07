@@ -133,6 +133,7 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `BUILD_ARCHIVE_ACCEL_REDIRECT_PREFIX` | production: `/internal-build-archives/` | nginx internal location that serves `BUILD_ARCHIVE_ROOT`; empty streams archives through Django. |
 | `BUILD_SYNC_INTERVAL` | `10` | Seconds between syncs of unfinished builds with the runner. A sync asks about the builds it checked longest ago first and, after twice this time, leaves the rest to the next sync. |
 | `BUILD_STATUS_STALE_AFTER` | `60` | Seconds after the last successful status read when an active build's state is shown as unknown. A completed build whose files are still being fetched is never shown as unknown. |
+| `CHAIN` | empty | The chain this facilitator's factories run on, shown as a badge next to the logo in the web client's header: `mainnet` (green) or `refinery` (yellow); empty shows none. Django names it in the `index.html` it serves, so the Vite dev server shows no badge. |
 | `FRONTEND_DIST_DIR` | development: `../../frontend/dist`, production: `/root/src/frontend-dist` | The web client's build; relative paths are resolved from `app/src`. |
 | `API_THROTTLE_BRIEF` | `120/minute` | Per-client limit on brief edits and starting over. |
 | `API_THROTTLE_PROJECT_CREATE` | `20/hour` | Per-client limit on creating projects. |
@@ -141,9 +142,9 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `CELERY_INTERVIEW_CONCURRENCY` | development: `8`, production: `32` | Threads of the production Celery worker that runs interview turns. |
 
 The application refuses to start when `PAYMENT_METHODS` names an unknown method, or includes `free`
-without `FREE_BUILD_API_KEY`, and when `FACTORY_TURN_POLL_INTERVAL` is not greater than 0. `free` is offered and
-accepted only in sessions of staff users, who log in through `/admin/`; it is meant for internal testing, since the
-user pays nothing for such a build.
+without `FREE_BUILD_API_KEY`, when `CHAIN` names an unknown chain, and when `FACTORY_TURN_POLL_INTERVAL` is not
+greater than 0. `free` is offered and accepted only in sessions of staff users, who log in through `/admin/`; it is
+meant for internal testing, since the user pays nothing for such a build.
 
 Rate limits count requests per client IP address. Reading a project, the catalog or a build, and downloading
 build files, are not limited, so the web client can poll.
@@ -636,8 +637,8 @@ The restore runs in a single transaction: if any step fails, the database is lef
 
 Before running tests locally, follow [Setup development environment](#setup-development-environment) through the Docker Compose startup step.
 
-CI runs from the repository root's `.github/workflows/facilitator.yml` on changes under `facilitator/` and
-`runner/`: the nox sessions below, the web client's `npm run lint`, `npm run typecheck`, `npm test` and
+CI runs from the repository root's `.github/workflows/facilitator-ci.yml` on pull requests that change
+`facilitator/` or `runner/`, and on every push to `master`: the nox sessions below, the web client's `npm run lint`, `npm run typecheck`, `npm test` and
 `npm run build`, and the `check_production` image build.
 
 `factory/tests/test_runner_contract.py`, part of the backend tests, drives `HttpFactoryContact` against the real
@@ -673,4 +674,4 @@ npm run build
 
 Skeleton of this project was generated using [cookiecutter-rt-django](https://github.com/reef-technologies/cookiecutter-rt-django).
 Template updates are applied by hand: run `cruft update` in `facilitator/` to update the project to the latest version of the template with all current bugfixes and [features](https://github.com/reef-technologies/cookiecutter-rt-django/blob/master/features.md).
-The template's `.github` directory is skipped (`skip` in `.cruft.json`): workflows only run from the repository root, where `.github/workflows/facilitator.yml` and `.github/dependabot.yml` replace it.
+The template's `.github` directory is skipped (`skip` in `.cruft.json`): workflows only run from the repository root, where `.github/workflows/facilitator-ci.yml` and `.github/dependabot.yml` replace it.

@@ -1,6 +1,12 @@
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 
-INDEX = "<!doctype html><title>FactoryHorde</title><script type=module src=/static/assets/index.js></script>"
+from facilitator.core.spa import validate_chain_setting
+
+INDEX = (
+    "<!doctype html><head><title>FactoryHorde</title></head>"
+    "<body><script type=module src=/static/assets/index.js></script></body>"
+)
 
 
 @pytest.fixture
@@ -9,6 +15,7 @@ def built_frontend(settings, tmp_path):
     dist.mkdir()
     (dist / "index.html").write_text(INDEX)
     settings.FRONTEND_DIST_DIR = dist
+    settings.CHAIN = ""
 
 
 @pytest.mark.usefixtures("built_frontend")
@@ -22,6 +29,35 @@ def test_the_web_client_is_served_with_a_csrf_cookie(client, path):
         INDEX,
     )
     assert len(response.cookies["csrftoken"].value) == 32
+
+
+@pytest.mark.usefixtures("built_frontend")
+def test_the_web_client_is_told_its_chain(client, settings):
+    settings.CHAIN = "refinery"
+
+    response = client.get("/")
+
+    assert response.content.decode() == (
+        "<!doctype html><head><title>FactoryHorde</title>"
+        '<meta name="facilitator-chain" content="refinery" /></head>'
+        "<body><script type=module src=/static/assets/index.js></script></body>"
+    )
+
+
+@pytest.mark.parametrize("chain", ["", "mainnet", "refinery"])
+def test_known_chains_are_accepted(settings, chain):
+    settings.CHAIN = chain
+
+    validate_chain_setting()
+
+
+def test_an_unknown_chain_stops_the_application(settings):
+    settings.CHAIN = "testnet"
+
+    with pytest.raises(ImproperlyConfigured) as raised:
+        validate_chain_setting()
+
+    assert str(raised.value) == "CHAIN must be empty or one of mainnet, refinery; got 'testnet'"
 
 
 def test_a_missing_build_of_the_web_client_is_explained(client, settings, tmp_path):

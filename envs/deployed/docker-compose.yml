@@ -42,6 +42,11 @@ services:
     platform: linux/amd64
     restart: unless-stopped
     user: "${CONTAINER_UID:?}:${CONTAINER_GID:?}"
+    # VALIDATOR_JUDGE_IMAGE: the judge built from the applied release commit, which the updater looks up
+    # (installer/release.py). The executor is replaced before Compose restarts, so it always serves that judge.
+    env_file:
+      - path: ../../judge.env
+        required: false
     environment:
       NETUID: "${NETUID:?}"
       MECHANISM_ID: "${MECHANISM_ID:-0}"
@@ -52,7 +57,6 @@ services:
       VALIDATOR_DATA_ROOT: "${VALIDATOR_DATA_ROOT:-/var/lib/factory-horde}"
       VALIDATOR_DISPATCH_ENABLED: "${VALIDATOR_DISPATCH_ENABLED:-false}"
       VALIDATOR_HOTKEY: "${VALIDATOR_HOTKEY:-}"
-      VALIDATOR_JUDGE_IMAGE: "${JUDGE_IMAGE:-}"
       VALIDATOR_GENERATION_WINDOW: "${GENERATION_SECONDS:-3600}"
       VALIDATOR_CONFIRMATION_WINDOW: "${CONFIRMATION_SECONDS:-300}"
       VALIDATOR_EVALUATION_WINDOW: "${EVALUATION_SECONDS:-3300}"

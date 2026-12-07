@@ -300,6 +300,9 @@ MEDIA_ROOT = env("MEDIA_ROOT")
 # published as static files and its index.html is served for the client's routes.
 FRONTEND_DIST_DIR = Path(root(env.str("FRONTEND_DIST_DIR", default="../../frontend/dist")))
 STATICFILES_DIRS = [FRONTEND_DIST_DIR]
+# the chain this facilitator's factories run on, shown as a badge in the web client's header: mainnet, refinery or
+# empty for no badge
+CHAIN = env.str("CHAIN", default="")
 
 # Projects live in the visitor's session, so the cookie age is how long an unpaid draft is kept after the
 # visitor last used it.

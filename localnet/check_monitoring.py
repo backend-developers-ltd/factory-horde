@@ -10,6 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from pydantic import BaseModel
+
 from validator.health import ExecutorHealth, Readiness
 from validator.record_files import RecordFiles
 from validator.round_repository import RoundRepository
