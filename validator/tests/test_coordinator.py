@@ -1,9 +1,12 @@
 """Crash recovery and round gates independent of executor timing and Nexus callback delivery."""
 
+import errno
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from typing import override
 from uuid import UUID
 
 import pytest
@@ -250,33 +253,53 @@ def test_live_judge_is_stopped_and_holds_admission_without_a_chain_beat(fixture:
     assert fixture.repository.latest_usable_round() is None
 
 
-@pytest.mark.parametrize("boundary", ["seed", "plan", "input", "request"])
-def test_crash_at_publication_recovers_original_ids_and_deadlines(
-    fixture: Fixture, monkeypatch: pytest.MonkeyPatch, boundary: str
-) -> None:
-    original = RecordFiles.write_bytes
-    tripped = False
+class CrashAfterWrite(RecordFiles):
+    """The process dies right after the first selected write became durable."""
 
-    def crash(files: RecordFiles, relative: str, content: bytes, *, immutable: bool) -> None:
-        nonlocal tripped
-        original(files, relative, content, immutable=immutable)
-        matches = {
+    def __init__(self, root: Path, selected: Callable[[str, bytes], bool]) -> None:
+        super().__init__(root)
+        self.selected = selected
+        self.tripped = False
+
+    @override
+    def write_bytes(self, relative: str, payload: bytes, *, immutable: bool) -> None:
+        super().write_bytes(relative, payload, immutable=immutable)
+        if not self.tripped and self.selected(relative, payload):
+            self.tripped = True
+            raise OSError("injected crash after durable publication")
+
+
+class UnlistableDirectory(RecordFiles):
+    """Listing one directory fails with a transient host I/O error."""
+
+    def __init__(self, root: Path, unavailable: str) -> None:
+        super().__init__(root)
+        self.unavailable = unavailable
+
+    @override
+    def list_names(self, relative: str) -> tuple[str, ...]:
+        if relative == self.unavailable:
+            raise OSError(errno.EIO, "injected disk failure")
+        return super().list_names(relative)
+
+
+@pytest.mark.parametrize("boundary", ["seed", "plan", "input", "request"])
+def test_crash_at_publication_recovers_original_ids_and_deadlines(fixture: Fixture, boundary: str) -> None:
+    def selected(relative: str, content: bytes) -> bool:
+        return {
             "seed": relative == "control/schedule.json" and b'"round_id"' in content,
             "plan": relative.endswith("/round.json"),
             "input": relative.endswith("/input/task.json"),
             "request": relative.startswith("control/requests/"),
-        }
-        if matches[boundary] and not tripped:
-            tripped = True
-            raise OSError("injected crash after durable publication")
+        }[boundary]
 
-    with monkeypatch.context() as patch:
-        patch.setattr(RecordFiles, "write_bytes", crash)
-        try:
-            fixture.coordinator().tick(START, BEAT)
-        except OSError:
-            pass
-    assert tripped
+    crashing = CrashAfterWrite(fixture.repository.files.root, selected)
+    repository = ResultRepository(RoundRepository(crashing.root, lambda _: crashing), "fixture")
+    try:
+        RoundCoordinator(repository, TIMING, JUDGE, fixture.discovery).tick(START, BEAT)
+    except OSError:
+        pass
+    assert crashing.tripped
     schedule = fixture.repository.files.read("control/schedule.json", Schedule)
     previous = fixture.repository.rounds.rounds()
     identity = schedule.pending.round_id if schedule.pending else previous[0].plan.round_id
@@ -489,28 +512,37 @@ def test_factory_finishing_at_minute_70_cannot_enter_minute_65_cohort(fixture: F
         assert skipped.reason == "factory_late"
 
 
+class ArrivingStatus(RoundRepository):
+    """Another actor publishes a job's outcome right after this repository read its status as missing."""
+
+    def __init__(self, root: Path, arrive: Callable[[JobRequest], None]) -> None:
+        super().__init__(root)
+        self.arrive = arrive
+
+    @override
+    def status(self, request: JobRequest) -> JobStatus | None:
+        status = super().status(request)
+        if status is None:
+            self.arrive(request)
+        return status
+
+
 @pytest.mark.parametrize("offset", [-1, 1])
-def test_concurrent_result_publication_waits_for_persisted_eligibility(
-    fixture: Fixture,
-    monkeypatch: pytest.MonkeyPatch,
-    offset: int,
-) -> None:
+def test_concurrent_result_publication_waits_for_persisted_eligibility(fixture: Fixture, offset: int) -> None:
     fixture.count = 1
     plan = fixture.start()
     factory, judge = (request_for(plan, plan.cohort[0], kind) for kind in ("factory", "judge"))
     cutoff = plan.deadlines.evaluation_start
     observed = cutoff + timedelta(seconds=20)
     relative = f"control/factory-eligibility/{factory.job_id}.json"
-    original = RoundRepository.status
+    root = fixture.repository.files.root
 
-    def arriving_status(rounds: RoundRepository, request: JobRequest) -> JobStatus | None:
-        status = original(rounds, request)
-        if request == factory and status is None and (rounds.files.root / relative).exists():
+    def arrive(request: JobRequest) -> None:
+        if request == factory and (root / relative).exists():
             fixture.status(factory, finished_at=cutoff + timedelta(seconds=offset), observed_at=observed)
             fixture.repository.finalize(factory, BEAT)
-        return status
 
-    monkeypatch.setattr(RoundRepository, "status", arriving_status)
+    fixture.repository = ResultRepository(ArrivingStatus(root, arrive), "fixture")
     result = fixture.coordinator().tick(observed, BEAT)
     assert not result.errors
     assert fixture.repository.read(factory) is not None
@@ -521,18 +553,23 @@ def test_concurrent_result_publication_waits_for_persisted_eligibility(
     assert (judge in fixture.repository.rounds.requests()) == (offset < 0)
 
 
-def test_fresh_actor_emits_separate_job_contexts_and_resubscribes_same_ids(
-    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
+class PendingJobs(RoundCoordinator):
+    """A coordinator whose every tick reports the same unfinished jobs."""
+
+    def __init__(self, fixture: Fixture, jobs: tuple[JobRequest, ...]) -> None:
+        super().__init__(fixture.repository, TIMING, JUDGE, fixture.discovery)
+        self.jobs = jobs
+
+    @override
+    def tick(self, now: datetime, beat: BlockBeat | None) -> RoundTick:
+        return RoundTick(self.jobs, tuple(j.job_id for j in self.jobs), ())
+
+
+def test_fresh_actor_emits_separate_job_contexts_and_resubscribes_same_ids(fixture: Fixture) -> None:
     plan = fixture.start()
-    jobs = tuple(request_for(plan, member, "factory") for member in plan.cohort)
-    coordinator = fixture.coordinator()
-
-    def pending(_now: datetime, _beat: BlockBeat | None) -> RoundTick:
-        return RoundTick(jobs, tuple(j.job_id for j in jobs), ())
-
-    monkeypatch.setattr(coordinator, "tick", pending)
-    node = RoundCoordinatorNode(coordinator)
+    node = RoundCoordinatorNode(
+        PendingJobs(fixture, tuple(request_for(plan, member, "factory") for member in plan.cohort))
+    )
     builder = SubnetBuilder(nodes=[node])
     observed: list[set[ContextId]] = []
     for _ in range(2):
@@ -566,24 +603,18 @@ def test_completed_legacy_fixture_does_not_override_new_schedule(fixture: Fixtur
     assert fixture.repository.rounds.rounds()[0].stage == "complete"
 
 
-def test_arbitrary_project_layout_is_admitted_and_host_io_remains_retryable(
-    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_arbitrary_project_layout_is_admitted_and_host_io_remains_retryable(fixture: Fixture) -> None:
     fixture.count = 1
     plan = fixture.start()
     factory, judge = (request_for(plan, plan.cohort[0], kind) for kind in ("factory", "judge"))
     fixture.status(factory)
-    original = RecordFiles.list_names
-
-    def unavailable(files: RecordFiles, relative: str) -> tuple[str, ...]:
-        if relative == factory.output_dir:
-            raise OSError("injected disk failure")
-        return original(files, relative)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(RecordFiles, "list_names", unavailable)
-        failed = fixture.coordinator().tick(plan.deadlines.evaluation_start, BEAT)
-        assert failed.errors and judge.job_id in failed.unresolved
+    unavailable = RoundRepository(
+        fixture.repository.files.root, lambda root: UnlistableDirectory(root, factory.output_dir)
+    )
+    failed = RoundCoordinator(ResultRepository(unavailable, "fixture"), TIMING, JUDGE, fixture.discovery).tick(
+        plan.deadlines.evaluation_start, BEAT
+    )
+    assert failed.errors and judge.job_id in failed.unresolved
     root = fixture.repository.files.root / factory.output_dir
     for path in root.iterdir():
         path.unlink()

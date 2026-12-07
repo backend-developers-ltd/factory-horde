@@ -4,9 +4,8 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Literal, override
 
-import pytest
 from nexus.v1 import Neuron
 
 from validator.coordinator import RoundCoordinator, Schedule
@@ -37,10 +36,35 @@ def project(repository: ResultRepository, plan: RoundPlan) -> None:
             repository.files.publish(f"control/projections/{result.result_id}.json", projection)
 
 
-def history(root: Path, rounds: int) -> tuple[Fixture, RoundCoordinator]:
+class CountingFiles(RecordFiles):
+    """Count record reads, writes and listings, including those made by other record operations."""
+
+    def __init__(self, root: Path, counts: Counter[str]) -> None:
+        super().__init__(root)
+        self.counts = counts
+
+    @override
+    def read_bytes(self, relative: str) -> bytes:
+        self.counts["read_bytes"] += 1
+        return super().read_bytes(relative)
+
+    @override
+    def write_bytes(self, relative: str, payload: bytes, *, immutable: bool) -> None:
+        self.counts["write_bytes"] += 1
+        super().write_bytes(relative, payload, immutable=immutable)
+
+    @override
+    def list_names(self, relative: str) -> tuple[str, ...]:
+        self.counts["list_names"] += 1
+        return super().list_names(relative)
+
+
+def history(root: Path, rounds: int, counts: Counter[str]) -> tuple[Fixture, RoundCoordinator]:
     """Complete `rounds` fixture rounds for three miners with every result projected."""
     root.mkdir()
-    fixture = Fixture(ResultRepository(RoundRepository(root), "fixture"), count=3)
+    fixture = Fixture(
+        ResultRepository(RoundRepository(root, lambda path: CountingFiles(path, counts)), "fixture"), count=3
+    )
     coordinator = fixture.coordinator()
     repo = fixture.repository
     now: datetime | None = None
@@ -61,30 +85,16 @@ def history(root: Path, rounds: int) -> tuple[Fixture, RoundCoordinator]:
     return fixture, coordinator
 
 
-def operations(monkeypatch: pytest.MonkeyPatch, call: Callable[[], object]) -> Counter[str]:
+def operations(counts: Counter[str], call: Callable[[], object]) -> Counter[str]:
     """Count record reads, writes and listings performed by one call."""
-    counts: Counter[str] = Counter()
-    for name in ("read_bytes", "write_bytes", "list_names"):
-        original: Callable[..., object] = getattr(RecordFiles, name)
-
-        def wrapper(
-            self: RecordFiles,
-            *args: object,
-            _name: str = name,
-            _original: Callable[..., object] = original,
-            **kwargs: object,
-        ) -> object:
-            counts[_name] += 1
-            return _original(self, *args, **kwargs)
-
-        monkeypatch.setattr(RecordFiles, name, wrapper)
+    counts.clear()
     call()
-    monkeypatch.undo()
-    return counts
+    return Counter(counts)
 
 
-def steady_state(tmp_path: Path, rounds: int, monkeypatch: pytest.MonkeyPatch) -> tuple[Counter[str], Counter[str]]:
-    fixture, coordinator = history(tmp_path / str(rounds), rounds)
+def steady_state(tmp_path: Path, rounds: int) -> tuple[Counter[str], Counter[str]]:
+    counts: Counter[str] = Counter()
+    fixture, coordinator = history(tmp_path / str(rounds), rounds, counts)
     repo = fixture.repository
     now = repo.files.read("control/schedule.json", Schedule).next_start - timedelta(seconds=1)
     sampler = HealthSampler(repo, True, 1e9)
@@ -93,12 +103,10 @@ def steady_state(tmp_path: Path, rounds: int, monkeypatch: pytest.MonkeyPatch) -
     coordinator.tick(now, BEAT)
     sampler.sample(now)  # The first pass after startup verifies everything once.
     return (
-        operations(monkeypatch, lambda: coordinator.tick(now, BEAT)),
-        operations(monkeypatch, lambda: sampler.sample(now)),
+        operations(counts, lambda: coordinator.tick(now, BEAT)),
+        operations(counts, lambda: sampler.sample(now)),
     )
 
 
-def test_tick_and_sample_io_is_independent_of_completed_history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert steady_state(tmp_path, 12, monkeypatch) == steady_state(tmp_path, 2, monkeypatch)
+def test_tick_and_sample_io_is_independent_of_completed_history(tmp_path: Path) -> None:
+    assert steady_state(tmp_path, 12) == steady_state(tmp_path, 2)

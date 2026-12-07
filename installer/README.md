@@ -139,11 +139,13 @@ env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py m
 ```
 
 The updater's tests need a Linux amd64 host; they run the updater and executor with the Python 3.14 that runs them:
-`env -u UV_EXCLUDE_NEWER uv run --frozen --project validator pytest installer -q`. With
-`FH_REGISTRY_TEST=1` and Docker, the judge tests also run: they start a local registry
-on the host network, push small images as release judges, and let the updater look
-them up and pull them. They pass the updater a simulated host (`Host` in `release.py`) instead
-of systemd, sudo and Compose; its executor publishes health, so the updater's health check runs unchanged.
+`env -u UV_EXCLUDE_NEWER uv run --frozen --project validator pytest installer -q`. Nothing in the
+updater is patched: releases download from a loopback HTTP server, branches resolve in a real Git
+repository, and newer updaters really take over. Updates get a simulated host (`Host` in `release.py`)
+instead of systemd, sudo and Compose; its executor publishes health, so the updater's health check runs
+unchanged, and it can fail a restart, stay silent or fail Compose. With `FH_REGISTRY_TEST=1` and Docker,
+the judge tests also run: they start a local registry on the host network, push small images as release
+judges, and let the updater look them up and pull them.
 CI runs them all on GitHub's latest Ubuntu runner.
 
 A `file://` source with `--ref snapshot` is available for source-checkout development.

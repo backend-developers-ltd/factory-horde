@@ -1,13 +1,13 @@
 """Interview turns through the runner's HTTP API."""
 
 import json
-import os
 import threading
 import uuid
-from unittest.mock import patch
+from pathlib import Path
+from typing import Any
 
-from ..conversations import Turn
-from .harness import BRIEF, QUESTION, RunnerCase, wait_for
+from .. import files
+from .harness import BRIEF, QUESTION, Gate, RunnerCase, wait_for
 
 
 class ConversationTests(RunnerCase):
@@ -37,27 +37,34 @@ class ConversationTests(RunnerCase):
 
     def test_new_turn_is_known_as_running_before_its_status_reaches_the_disk(self):
         self.plan("turn", files={"/output/reply.json": QUESTION}, sleep=10)
-        self.start()
         path = self.turn_path()
-        save = Turn.save
-        conversations = self.runner.conversations
-        seen: list[object] = []
-        readers: list[threading.Thread] = []
+        folder = self.root / "data" / "conversations" / self.conversation_id / "turn"
+        gate = Gate()
 
-        def first_save(turn: Turn) -> None:
-            # The admission holds the turn's lock, so the GET waits for it in a thread of its own.
-            if not (turn.folder / "status.json").exists():
-                reader = threading.Thread(target=lambda: seen.append(conversations.latest(self.conversation_id)))
-                reader.start()
-                readers.append(reader)
-            save(turn)
+        def held_remove(target: Path) -> None:
+            # The admission clears the turn's folder before it writes the folder and the status.
+            if target == folder:
+                gate.hold()
+            files.remove(target)
 
-        with patch.object(Turn, "save", first_save):
-            status, view = self.call("POST", path, self.conversation())
-        for reader in readers:
-            reader.join(10)
+        self.start(remove=held_remove)
+        answers: dict[str, Any] = {}
+        posting = threading.Thread(
+            target=lambda: answers.setdefault("post", self.call("POST", path, self.conversation()))
+        )
+        posting.start()
+        gate.wait()
+        self.assertFalse((folder / "status.json").exists())
+        reading = threading.Thread(target=lambda: answers.setdefault("get", self.call("GET", f"{path}/latest")))
+        reading.start()
+        # Bounded: the GET waits for the admission, which holds the turn's lock.
+        reading.join(1)
+        gate.opened.set()
+        posting.join(10)
+        reading.join(10)
+        status, view = answers["post"]
         self.assertEqual(status, 202)
-        self.assertEqual(seen, [(200, view)])
+        self.assertEqual(answers["get"], (200, view))
 
     def test_reply_carries_version_not_protocol_version(self):
         self.start()
@@ -101,11 +108,17 @@ class ConversationTests(RunnerCase):
         self.start()
         path = self.turn_path()
         self.take_turn(path, self.conversation())
-        edited = {"protocol_version": 1, "messages": [{"role": "customer", "text": "A website for my café"}]}
+        brief = {"role": "customer", "text": "A website for my café"}
+        edited = {"protocol_version": 1, "messages": [brief]}
         self.take_turn(path, edited)
         self.assertEqual(self.state_seen(), [])
-        self.runner.sandbox.image_id = "sha256:second"
-        self.take_turn(path, edited)
+        self.runner.stop()
+        self.environment.setenv("FAKE_IMAGE_ID", "second")
+        self.start()
+        self.assertEqual(self.runner.sandbox.image_id, "sha256:second")
+        # The history still fits, so only the other image empties the state.
+        answered = {"protocol_version": 1, "messages": [brief, {**QUESTION, "role": "factory"}, BRIEF]}
+        self.take_turn(path, answered)
         self.assertEqual(self.state_seen(), [])
 
     def test_unusable_replies_and_state_fail_the_turn(self):
@@ -164,7 +177,7 @@ class ConversationTests(RunnerCase):
         self.assertEqual(self.call("GET", f"{path}/latest")[0], 404)
 
     def test_factory_without_interview_command_answers_404(self):
-        os.environ["FAKE_NO_INTERVIEW"] = "1"
+        self.environment.setenv("FAKE_NO_INTERVIEW", "1")
         self.start()
         self.assertEqual(self.call("POST", self.turn_path(), self.conversation())[0], 404)
 

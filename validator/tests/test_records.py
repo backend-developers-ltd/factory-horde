@@ -206,30 +206,25 @@ def test_atomic_replacement_never_exposes_partial_json(tmp_path: Path, plan: Rou
         pending.result()
 
 
-def test_failed_fsync_never_reports_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plan: RoundPlan) -> None:
-    files = RecordFiles(tmp_path)
-    real_fsync = os.fsync
-
+def test_failed_fsync_never_reports_success(tmp_path: Path, plan: RoundPlan) -> None:
     def fail_file(fd: int) -> None:
         if stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError("injected file fsync failure")
-        real_fsync(fd)
+        os.fsync(fd)
 
-    monkeypatch.setattr(os, "fsync", fail_file)
     with pytest.raises(OSError, match="injected"):
-        files.publish("round.json", RoundRecord(plan=plan))
+        RecordFiles(tmp_path, fsync=fail_file).publish("round.json", RoundRecord(plan=plan))
     assert not (tmp_path / "round.json").exists()
 
     def fail_after_publish(fd: int) -> None:
         if (tmp_path / "round.json").exists() and stat.S_ISDIR(os.fstat(fd).st_mode):
             raise OSError("injected directory fsync failure")
-        real_fsync(fd)
+        os.fsync(fd)
 
-    monkeypatch.setattr(os, "fsync", fail_after_publish)
     with pytest.raises(OSError, match="injected"):
-        files.publish("round.json", RoundRecord(plan=plan))
+        RecordFiles(tmp_path, fsync=fail_after_publish).publish("round.json", RoundRecord(plan=plan))
+    files = RecordFiles(tmp_path)
     assert files.read("round.json", RoundRecord).plan == plan
-    monkeypatch.setattr(os, "fsync", real_fsync)
     files.publish("round.json", RoundRecord(plan=plan))
     assert REGISTRY.get_sample_value(
         "factory_horde_record_operations_total", {"operation": "publish", "outcome": "error"}

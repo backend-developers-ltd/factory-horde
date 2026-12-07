@@ -1,10 +1,13 @@
 """Report acceptance, persistent replay and the selected public Nexus store contract."""
 
+import errno
 import json
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import override
 from uuid import uuid4
 
 import pytest
@@ -28,7 +31,7 @@ from nexus.v1 import (
     Timestamped,
 )
 
-from validator.record_files import RecordConflictError, decode_record
+from validator.record_files import RecordConflictError, RecordFiles, decode_record
 from validator.records import JobRequest, JobStatus, RoundRecord, request_for
 from validator.result_repository import ResultNotReady, ResultRejected, ResultRepository
 from validator.result_store import EVALUATION_TASK, FACTORY_TASK, FileResultStoreProvider, FileTaskResultStore
@@ -265,30 +268,50 @@ def test_immutable_content_and_task_category_conflicts(pair: Pair) -> None:
     assert pair.repo.read(pair.judge) == original
 
 
+class FailingWrites(RecordFiles):
+    """Fail selected writes as host I/O errors, optionally after their bytes became durable."""
+
+    def __init__(self, root: Path, selected: Callable[[str], bool], *, after_write: bool) -> None:
+        super().__init__(root)
+        self.selected = selected
+        self.after_write = after_write
+
+    @override
+    def write_bytes(self, relative: str, payload: bytes, *, immutable: bool) -> None:
+        if self.selected(relative):
+            if self.after_write:
+                super().write_bytes(relative, payload, immutable=immutable)
+            raise OSError("injected result write failure")
+        super().write_bytes(relative, payload, immutable=immutable)
+
+
+class UnreadableReports(RecordFiles):
+    """Judge reports cannot be read because of a transient host I/O error."""
+
+    @override
+    def read_bytes(self, relative: str) -> bytes:
+        if relative.endswith("/report.json"):
+            raise OSError(errno.EIO, "temporary host I/O failure")
+        return super().read_bytes(relative)
+
+
 @pytest.mark.parametrize("boundary", ["decision", "projection", "after_decision"])
-def test_write_failure_recovery_uses_existing_execution(
-    pair: Pair, monkeypatch: pytest.MonkeyPatch, boundary: str
-) -> None:
-    store = FileTaskResultStore(pair.repo)
-    original_write = pair.repo.files.write_bytes
+def test_write_failure_recovery_uses_existing_execution(pair: Pair, boundary: str) -> None:
     report = pair.repo.files.read_bytes(f"{pair.judge.report_dir}/report.json")
     requests = pair.repo.rounds.requests()
     decision_path = pair.repo.result_path(pair.judge)
 
-    def fail(path: str, content: bytes, *, immutable: bool) -> None:
-        selected = path == decision_path if boundary != "projection" else path.startswith("control/projections/")
-        if selected:
-            if boundary == "after_decision":
-                original_write(path, content, immutable=immutable)
-            raise OSError("injected result write failure")
-        original_write(path, content, immutable=immutable)
+    def selected(path: str) -> bool:
+        return path == decision_path if boundary != "projection" else path.startswith("control/projections/")
 
-    monkeypatch.setattr(pair.repo.files, "write_bytes", fail)
+    failing = RoundRepository(
+        pair.repo.files.root, lambda root: FailingWrites(root, selected, after_write=boundary == "after_decision")
+    )
+    store = FileTaskResultStore(ResultRepository(failing, "fixture"))
     builder = SubnetBuilder(nodes=[])
     with builder.context_store.create_context() as ctx, pytest.raises(OSError, match="injected"):
         store.add_successful_task_result(ctx, EVALUATION_TASK, pair.successful(pair.judge))
     retained = pair.repo.read(pair.judge)
-    monkeypatch.setattr(pair.repo.files, "write_bytes", original_write)
     recovered_repo = ResultRepository(RoundRepository(pair.repo.files.root), "fixture")
     recovered = FileTaskResultStore(recovered_repo)
     with builder.context_store.create_context() as ctx:
@@ -436,15 +459,9 @@ def test_decoding_failure_is_retained_across_restart(pair: Pair, raw: bytes) -> 
     test_malformed_report_is_permanent_failure(pair, raw)
 
 
-def test_transient_report_io_failure_can_recover(pair: Pair, monkeypatch: pytest.MonkeyPatch) -> None:
-    original = pair.repo.rounds.report
-
-    def unavailable(request: JobRequest) -> None:
-        raise OSError("temporary host I/O failure")
-
-    monkeypatch.setattr(pair.repo.rounds, "report", unavailable)
+def test_transient_report_io_failure_can_recover(pair: Pair) -> None:
+    unavailable = ResultRepository(RoundRepository(pair.repo.files.root, UnreadableReports), "fixture")
     with pytest.raises(OSError, match="temporary host"):
-        pair.repo.finalize(pair.judge, BEAT)
+        unavailable.finalize(pair.judge, BEAT)
     assert pair.repo.read(pair.judge) is None
-    monkeypatch.setattr(pair.repo.rounds, "report", original)
     assert pair.repo.finalize(pair.judge, LATER).accepted is not None

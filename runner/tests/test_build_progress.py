@@ -1,16 +1,12 @@
 """A build's progress: the factory's progress lines, as GET /builds/{id} shows them."""
 
-import io
 import json
 import re
-import sys
 import uuid
 from datetime import UTC, datetime
-from typing import Any, cast
-from unittest.mock import patch
+from typing import Any
 
-from ..builds import Build
-from .harness import RunnerCase, wait_for
+from .harness import RunnerCase, block_status, wait_for
 
 UTC_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
@@ -24,13 +20,6 @@ class BuildProgressTests(RunnerCase):
     def texts(self, view: dict[str, Any]) -> list[str]:
         """The texts of a build view's progress, in order."""
         return [entry["text"] for entry in view["progress"]]
-
-    def logged(self, event: str) -> list[dict[str, object]]:
-        """The runner's log lines with this event so far."""
-        # The harness puts a StringIO in place of stdout, where the runner logs.
-        lines = cast(io.StringIO, sys.stdout).getvalue().splitlines()
-        records = [cast(dict[str, object], json.loads(line)) for line in lines if line.startswith("{")]
-        return [record for record in records if record["event"] == event]
 
     def test_progress_shows_while_the_build_runs_and_after_it_completed(self):
         before = datetime.now(UTC).replace(microsecond=0)
@@ -104,7 +93,7 @@ class BuildProgressTests(RunnerCase):
         view = self.wait_until_finished(build_id)
         self.assertEqual(view["status"], "completed")
         self.assertEqual(self.texts(view), [f"step {number}" for number in range(500)])
-        self.assertEqual(len(self.logged("progress_limit")), 1)
+        self.assertEqual(len(self.log.named("progress_limit")), 1)
 
     def test_endless_line_breaks_neither_the_build_nor_the_progress_after_it(self):
         hidden = progress("inside the long line")
@@ -146,16 +135,21 @@ class BuildProgressTests(RunnerCase):
         )
 
     def test_progress_that_cannot_be_saved_is_logged_and_the_build_goes_on(self):
-        self.plan("build", lines=[progress("Planning")], files={"/output/index.html": "x"})
+        self.plan("build", lines=[progress("Planning")], hold="release", files={"/output/index.html": "x"})
         self.start()
-        save = Build.save
-
-        def failing_save(build: Build) -> None:
-            if build.status == "running" and build.progress:
-                raise OSError("the disk is full")
-            save(build)
-
-        with patch.object(Build, "save", failing_save):
-            view = self.wait_until_finished(self.build())
-        self.assertEqual((view["status"], view["progress"]), ("completed", []))
-        self.assertTrue(self.logged("progress_not_saved"))
+        network = self.hold_docker("network", "create")
+        build_id = self.build()
+        # Held while it sets up the container's network: the running status is saved, nothing is printed yet.
+        network.wait()
+        folder = self.root / "data" / "builds" / build_id
+        error = block_status(folder)
+        network.release()
+        wait_for(lambda: self.log.named("progress_not_saved"))
+        self.assertEqual(self.log.named("progress_not_saved")[0]["error"], error)
+        view = self.call("GET", f"/builds/{build_id}")[1]
+        self.assertEqual((view["status"], view["progress"]), ("running", []))
+        (folder / ".status.json.partial").rmdir()
+        wait_for(lambda: self.texts(self.call("GET", f"/builds/{build_id}")[1]) == ["Planning"])
+        (self.fake / "release").touch()
+        view = self.wait_until_finished(build_id)
+        self.assertEqual((view["status"], self.texts(view)), ("completed", ["Planning"]))

@@ -1,9 +1,10 @@
-"""What the runner's tests share: a fake `docker` on PATH that plays the factory container, and a test
-case that starts the runner on it and calls its HTTP API.
+"""What the runner's tests share: a fake `docker` that plays the factory container, and a test case that starts
+the runner on it, captures the runner's log and calls its HTTP API.
 
 Run from the repository root: uv run --frozen --project validator pytest runner/tests -q
 """
 
+import errno
 import io
 import json
 import os
@@ -17,11 +18,15 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import redirect_stdout
 from pathlib import Path
-from typing import Any
-from unittest.mock import patch
+from typing import Any, cast
 
+import pytest
+
+from .. import files
 from ..app import Runner
+from ..builds import Builds
 from ..settings import Settings
 
 IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
@@ -33,10 +38,12 @@ QUESTION = {
     "suggestions": ["Hours"],
 }
 
-# Records each call. A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines,
-# writes each [piece, times] of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan
-# names one, prints its `after` lines, writes its files into the mounted folders, then sleeps until its time is
-# up or `docker rm` removes it.
+# Records each call. A call is slow while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its
+# first two arguments joined by "-" (like hold-network-create); it leaves held-<command> to show that it waits.
+# A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines, writes each [piece, times]
+# of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan names one, prints its
+# `after` lines, writes its files into the mounted folders, then sleeps until its time is up or `docker rm`
+# removes it.
 FAKE_DOCKER = f"""#!{sys.executable}
 import json, os, sys, time
 from pathlib import Path
@@ -45,6 +52,11 @@ args = sys.argv[1:]
 home = Path(os.environ["FAKE_DOCKER_DIR"])
 with (home / "calls.jsonl").open("a") as out:
     out.write(json.dumps(args) + "\\n")
+command = "-".join(args[:2])
+if (home / ("hold-" + command)).exists():
+    (home / ("held-" + command)).touch()
+    while (home / ("hold-" + command)).exists():
+        time.sleep(0.05)
 if args[0] == "image":
     print("sha256:" + os.environ.get("FAKE_IMAGE_ID", "first"))
 elif args[0] == "create":
@@ -108,8 +120,102 @@ def wait_for(condition: Callable[[], object], seconds: float = 10) -> None:
         time.sleep(0.05)
 
 
+def block_status(folder: Path) -> str:
+    """Put a folder where the next status.json in folder is written first, so every later save of that status
+    fails as a full or broken disk would; returns the error those saves report."""
+    partial = folder / ".status.json.partial"
+    partial.mkdir()
+    return str(IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(partial)))
+
+
+class Gate:
+    """Holds the thread that reaches it until the test opens it."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.opened = threading.Event()
+
+    def hold(self) -> None:
+        """Called by the held thread.
+
+        Raises:
+            AssertionError: The test never opened the gate.
+        """
+        self.reached.set()
+        if not self.opened.wait(10):
+            raise AssertionError("the gate was never opened")
+
+    def wait(self) -> None:
+        """Called by the test: wait until a thread is held.
+
+        Raises:
+            AssertionError: Nothing reached the gate.
+        """
+        if not self.reached.wait(10):
+            raise AssertionError("nothing reached the gate")
+
+
+class DockerHold:
+    """Holds every fake docker command starting with these arguments, from now until it is released."""
+
+    def __init__(self, folder: Path, *arguments: str) -> None:
+        name = "-".join(arguments)
+        self.hold, self.held = folder / f"hold-{name}", folder / f"held-{name}"
+        self.hold.touch()
+
+    def wait(self) -> None:
+        """Wait until a command is held."""
+        wait_for(self.held.exists)
+
+    def release(self) -> None:
+        """Let the held command and every later one go on."""
+        self.hold.unlink(missing_ok=True)
+
+
+class LogCapture(io.StringIO):
+    """stdout while a test runs, where the runner logs: it keeps the runner's events and can hold the first
+    thread that logs a given event."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._records: list[dict[str, Any]] = []
+        self._gates: dict[str, Gate] = {}
+        self._lock = threading.Lock()
+
+    def write(self, s: str, /) -> int:
+        # print() writes the record and its newline separately, so each event arrives as one write.
+        try:
+            record: object = json.loads(s)
+        except ValueError:
+            record = None
+        if isinstance(record, dict) and "event" in record:
+            event = cast(dict[str, Any], record)
+            with self._lock:
+                gate = self._gates.get(event["event"])
+            if gate is not None and not gate.reached.is_set():
+                gate.hold()
+            with self._lock:
+                self._records.append(event)
+        return super().write(s)
+
+    def hold(self, event: str) -> Gate:
+        """Hold the first thread that logs event until the returned gate opens."""
+        gate = Gate()
+        with self._lock:
+            self._gates[event] = gate
+        return gate
+
+    def named(self, event: str) -> list[dict[str, Any]]:
+        """The records of this event so far."""
+        with self._lock:
+            return [record for record in self._records if record["event"] == event]
+
+
 class RunnerCase(unittest.TestCase):
-    """A test case with the fake docker on PATH and helpers to start the runner and call its API."""
+    """A test case with the fake docker first on PATH and helpers to start the runner on it and call its API.
+
+    environment sets the fake's variables for the test; the runner's log, on stdout, goes to log.
+    """
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -121,20 +227,20 @@ class RunnerCase(unittest.TestCase):
         docker = self.root / "bin" / "docker"
         docker.write_text(FAKE_DOCKER)
         docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
-        environment = {
-            "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}",
-            "FAKE_DOCKER_DIR": str(self.fake),
-            "FAKE_TURN": json.dumps({"files": {"/output/reply.json": QUESTION}}),
-            "FAKE_BUILD": json.dumps({"files": {"/output/index.html": "<h1>Bakery</h1>"}}),
-        }
-        # The runner logs to stdout; the tests keep that out of their own output.
-        for patcher in (patch.dict(os.environ, environment), patch("sys.stdout", io.StringIO())):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.environment = pytest.MonkeyPatch()
+        self.addCleanup(self.environment.undo)
+        self.environment.setenv("PATH", f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}")
+        self.environment.setenv("FAKE_DOCKER_DIR", str(self.fake))
+        self.environment.setenv("FAKE_TURN", json.dumps({"files": {"/output/reply.json": QUESTION}}))
+        self.environment.setenv("FAKE_BUILD", json.dumps({"files": {"/output/index.html": "<h1>Bakery</h1>"}}))
+        self.log = self.enterContext(redirect_stdout(LogCapture()))
 
-    def start(self, **settings: Any) -> None:
-        """Start a runner on the fake docker with these Settings fields, and serve its API on a free port."""
-        self.runner = Runner(Settings(image=IMAGE, data=self.root / "data", **settings))
+    def start(
+        self, remove: Callable[[Path], None] = files.remove, builds_type: type[Builds] = Builds, **settings: Any
+    ) -> None:
+        """Start a runner on the fake docker with these Settings fields, remove and builds_type, and serve its API
+        on a free port."""
+        self.runner = Runner(Settings(image=IMAGE, data=self.root / "data", **settings), remove, builds_type)
         self.runner.start()
         server = self.runner.serve("127.0.0.1", 0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -142,6 +248,12 @@ class RunnerCase(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def hold_docker(self, *arguments: str) -> DockerHold:
+        """Hold the fake docker commands starting with these arguments until the hold is released."""
+        hold = DockerHold(self.fake, *arguments)
+        self.addCleanup(hold.release)
+        return hold
 
     def call(self, method: str, path: str, body: object = None) -> tuple[int, Any]:
         """One API call: the status and the decoded JSON body, or the raw bytes of anything else."""
@@ -157,7 +269,7 @@ class RunnerCase(unittest.TestCase):
 
     def plan(self, kind: str, **plan: object) -> None:
         """What the fake docker's next turn or build container does."""
-        os.environ[f"FAKE_{kind.upper()}"] = json.dumps(plan)
+        self.environment.setenv(f"FAKE_{kind.upper()}", json.dumps(plan))
 
     def calls(self) -> list[list[str]]:
         """Every docker command so far, as its arguments."""
@@ -185,6 +297,10 @@ class RunnerCase(unittest.TestCase):
         """Post a turn to a turns path, expect 202, and poll turns/latest until it is no longer running."""
         status, view = self.call("POST", path, conversation)
         self.assertEqual((status, view["status"]), (202, "running"))
+        return self.turn_ended(path)
+
+    def turn_ended(self, path: str) -> dict[str, Any]:
+        """Poll the latest turn of a turns path until it is no longer running, and return its last view."""
         views: list[dict[str, Any]] = []
         wait_for(lambda: views.append(self.call("GET", f"{path}/latest")[1]) or views[-1]["status"] != "running")
         return views[-1]

@@ -6,8 +6,7 @@ import pytest
 from nexus.v1 import ContextId, ExecutorFailureException, ReceiveEvent, Routed, SubnetBuilder
 
 from validator.file_communicator import FileCommunicator, FileCommunicatorActor, PollClock
-from validator.records import JobRequest, JobStatus
-from validator.result_records import JobResult
+from validator.records import JobStatus
 from validator.tasks import FileTasks
 
 from .test_results import BEAT, Pair
@@ -88,24 +87,23 @@ def test_running_execution_stays_subscribed(pair: Pair) -> None:
     assert pair.repo.read(pair.factory) is None
 
 
-def test_file_failure_has_bounded_observation_retries_without_false_terminal(
-    pair: Pair, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_file_failure_has_bounded_observation_retries_without_false_terminal(pair: Pair) -> None:
     node, actor, builder = build(pair)
     context_id = subscribe(node, actor, builder, pair)
-
-    def unavailable(_request: JobRequest, _beat: object) -> JobResult:
-        raise OSError("injected file read failure")
-
-    monkeypatch.setattr(pair.repo, "finalize", unavailable)
-    with builder.context_store.create_context() as tick:
-        actor.handle_block(tick, ReceiveEvent(ctx_id=tick.id, target=node.block_beat, payload=BEAT))
-        pulse = ReceiveEvent(ctx_id=tick.id, target=node.poll, payload=datetime.now(UTC))
-        assert actor.handle_poll(tick, pulse) == ()
-        events = actor.handle_poll(tick, pulse)
-        assert isinstance(events, tuple) and len(events) == 1
-        assert events[0].ctx_id == context_id and events[0].source == node.error
-        assert not actor.pending
+    # The decision cannot be written into a read-only job directory, so every finalization fails.
+    job_directory = pair.repo.files.root / pair.repo.result_path(pair.factory).rsplit("/", 1)[0]
+    job_directory.chmod(0o500)
+    try:
+        with builder.context_store.create_context() as tick:
+            actor.handle_block(tick, ReceiveEvent(ctx_id=tick.id, target=node.block_beat, payload=BEAT))
+            pulse = ReceiveEvent(ctx_id=tick.id, target=node.poll, payload=datetime.now(UTC))
+            assert actor.handle_poll(tick, pulse) == ()
+            events = actor.handle_poll(tick, pulse)
+            assert isinstance(events, tuple) and len(events) == 1
+            assert events[0].ctx_id == context_id and events[0].source == node.error
+            assert not actor.pending
+    finally:
+        job_directory.chmod(0o750)
     assert pair.repo.read(pair.factory) is None
 
 

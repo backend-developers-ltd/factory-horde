@@ -1,12 +1,16 @@
 """Selected-version public API checks, without a live chain or private Nexus imports."""
 
+import json
 import re
+import threading
 from collections.abc import Generator, Mapping
+from dataclasses import dataclass
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import override
+from urllib.parse import urlsplit
 
-import httpx
 import pytest
 from nexus.v1 import (
     ActorBuilder,
@@ -148,14 +152,78 @@ def test_public_task_composition_and_deferred_completion() -> None:
     assert completion.payload.output == "observed"
 
 
+@dataclass(frozen=True)
+class ReceivedRequest:
+    method: str
+    path: str
+    body: bytes
+
+
+@dataclass(frozen=True)
+class FakePylon:
+    """A real local HTTP server answering the Pylon weight endpoints and recording every request."""
+
+    address: str
+    requests: list[ReceivedRequest]
+
+
+@pytest.fixture
+def pylon() -> Generator[FakePylon]:
+    received: list[ReceivedRequest] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            path = urlsplit(self.path).path
+            received.append(ReceivedRequest(self.command, path, body))
+            if path.endswith("/identities"):
+                answer: object = {"identities": {"validator": 2}}
+            elif path.endswith("/weights/status"):
+                answer = {"weights_submitted": False}
+            else:
+                answer = {}
+            payload = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self) -> None:
+            self.respond()
+
+        def do_PUT(self) -> None:
+            self.respond()
+
+        def do_POST(self) -> None:
+            self.respond()
+
+        @override
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield FakePylon(f"http://127.0.0.1:{server.server_port}", received)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 class HttpProvider(PylonClientProvider):
-    """Use real client serialization with HTTP intercepted by each test."""
+    """Use real client serialization and HTTP against the given Pylon address."""
+
+    def __init__(self, address: str) -> None:
+        self.address = address
 
     @override
     def get_client(self) -> PylonClient:
         return PylonClient(
             Config(
-                address="http://pylon.test",
+                address=self.address,
                 identity_name=IdentityName("validator"),
                 identity_token=PylonAuthToken("test"),
             )
@@ -163,19 +231,8 @@ class HttpProvider(PylonClientProvider):
 
 
 @pytest.mark.parametrize("mechanism_id", [MechanismId(0), MechanismId(1)])
-def test_mechanism_reaches_status_and_write(monkeypatch: pytest.MonkeyPatch, mechanism_id: MechanismId) -> None:
-    requests: list[httpx.Request] = []
-
-    def send(_client: httpx.Client, request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        if request.url.path.endswith("/identities"):
-            return httpx.Response(200, json={"identities": {"validator": 2}}, request=request)
-        if request.url.path.endswith("/weights/status"):
-            return httpx.Response(200, json={"weights_submitted": False}, request=request)
-        return httpx.Response(200, json={}, request=request)
-
-    monkeypatch.setattr(httpx.Client, "send", send)
-    provider = HttpProvider()
+def test_mechanism_reaches_status_and_write(pylon: FakePylon, mechanism_id: MechanismId) -> None:
+    provider = HttpProvider(pylon.address)
     store_provider = StoreProvider()
 
     def weigh(bundle: WeightsCalculationBundle) -> Mapping[Hotkey, Weight]:
@@ -215,11 +272,11 @@ def test_mechanism_reaches_status_and_write(monkeypatch: pytest.MonkeyPatch, mec
             ),
         )
     assert isinstance(events, tuple) and events[0].source == setter.ok
-    assert [(r.method, r.url.path) for r in requests if not r.url.path.endswith("/identities")] == [
+    assert [(r.method, r.path) for r in pylon.requests if not r.path.endswith("/identities")] == [
         ("GET", f"/api/_unstable/identity/validator/subnet/2/mechanism/{mechanism_id}/block/500/weights/status"),
         ("PUT", f"/api/_unstable/identity/validator/subnet/2/mechanism/{mechanism_id}/weights"),
     ]
-    assert requests[-1].content == b'{"weights":{"miner":1.0}}'
+    assert pylon.requests[-1].body == b'{"weights":{"miner":1.0}}'
 
 
 def test_scaffold_settings_and_graph_import(tmp_path: Path) -> None:
