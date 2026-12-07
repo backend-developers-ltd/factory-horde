@@ -5,10 +5,13 @@ import threading
 import time
 import uuid
 import zipfile
+from collections.abc import Callable
 from io import BytesIO
-from unittest.mock import patch
+from pathlib import Path
 
-from ..builds import Build
+from ..builds import Build, Builds
+from ..sandbox import Sandbox
+from ..settings import Settings
 from .harness import IMAGE, RunnerCase, wait_for
 
 
@@ -50,21 +53,27 @@ class BuildTests(RunnerCase):
         self.assertEqual(self.call("GET", f"/builds/{build_id}")[0], 404)
 
     def test_build_whose_worker_cannot_start_fails_and_drops_its_key(self):
-        self.start()
-        build_id = str(uuid.uuid4())
-        body = {"specification": "# Bakery\n", "api_key": "sk-ant-api03-dummy-customer-key"}
-        error = "the runner could not start the build"
         refused: list[Build] = []
 
-        class Unstartable:
-            def __init__(self, *, target: object, args: tuple[Build], daemon: bool):
+        class UnstartableWorker(threading.Thread):
+            """A build's worker that cannot start, as when the system has no threads left."""
+
+            def __init__(self, *, target: Callable[[Build], None], args: tuple[Build], daemon: bool):
+                super().__init__(target=target, args=args, daemon=daemon)
                 refused.append(args[0])
 
             def start(self) -> None:
                 raise RuntimeError("can't start new thread")
 
-        with patch.object(threading, "Thread", Unstartable):
-            self.assertEqual(self.runner.builds.put(build_id, body), (500, {"error": error}))
+        class UnstartableBuilds(Builds):
+            def __init__(self, folder: Path, sandbox: Sandbox, settings: Settings):
+                super().__init__(folder, sandbox, settings, UnstartableWorker)
+
+        self.start(builds_type=UnstartableBuilds)
+        build_id = str(uuid.uuid4())
+        body = {"specification": "# Bakery\n", "api_key": "sk-ant-api03-dummy-customer-key"}
+        error = "the runner could not start the build"
+        self.assertEqual(self.call("PUT", f"/builds/{build_id}", body), (500, {"error": error}))
         [build] = refused
         self.assertIsNone(build.api_key)
         saved = json.loads((self.root / "data" / "builds" / build_id / "status.json").read_text())

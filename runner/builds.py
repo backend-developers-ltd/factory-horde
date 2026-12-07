@@ -280,12 +280,16 @@ class ProgressFollower:
 
 
 class Builds:
-    """Every build under one data folder, with at most settings.max_builds running at once."""
+    """Every build under one data folder, with at most settings.max_builds running at once, each in a thread of
+    worker_type."""
 
-    def __init__(self, folder: Path, sandbox: Sandbox, settings: Settings):
+    def __init__(
+        self, folder: Path, sandbox: Sandbox, settings: Settings, worker_type: type[threading.Thread] = threading.Thread
+    ):
         self.folder = folder
         self.sandbox = sandbox
         self.settings = settings
+        self.worker_type = worker_type
         self._builds: dict[str, Build] = {}
         self._guard = threading.Lock()
         self._slots = threading.Semaphore(settings.max_builds)
@@ -345,7 +349,7 @@ class Builds:
             build.api_key = api_key
             self._builds[build_id] = build
         try:
-            threading.Thread(target=self._run, args=(build,), daemon=True).start()
+            self.worker_type(target=self._run, args=(build,), daemon=True).start()
         except RuntimeError as error:
             build.api_key = None
             log("build_not_started", build=build_id, error=str(error))

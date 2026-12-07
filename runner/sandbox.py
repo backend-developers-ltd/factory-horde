@@ -29,8 +29,8 @@ PROXY_READY = "fh-runner-proxy-ready"
 # The shared proxy's start; a build's own proxy starts within the build's time limit instead.
 PROXY_START_SECONDS = 120
 # When its run ends, a workload's proxy is removed this many times at most while the run's time lasts, then in the
-# background until Docker confirms it gone, every PROXY_REMOVAL_SECONDS; each Docker call of a removal takes at
-# most PROXY_CALL_SECONDS.
+# background until Docker confirms it gone, every PROXY_REMOVAL_SECONDS (the default of the runner's
+# proxy_removal_seconds setting); each Docker call of a removal takes at most PROXY_CALL_SECONDS.
 PROXY_REMOVAL_ATTEMPTS = 3
 PROXY_REMOVAL_SECONDS = 2.0
 PROXY_CALL_SECONDS = 60
@@ -91,15 +91,23 @@ class Proxy:
     never goes there: the container's shell reads it from stdin into its own environment, prints PROXY_READY
     and becomes Caddy. The secret is in no command line, no file and not in the Docker CLI's environment, and
     it only goes to a container whose creation has finished, so once Docker confirms the container removed, no
-    container holding the secret can still appear. The output is read to its end, so Caddy never waits on it;
-    `docker logs` still has it.
+    container holding the secret can still appear. The output is read to its end, so Caddy never waits on it,
+    in a thread of reader_type; `docker logs` still has it.
     """
 
-    def __init__(self, name: str, kind: ProxyKind, label: str, network: str):
+    def __init__(
+        self,
+        name: str,
+        kind: ProxyKind,
+        label: str,
+        network: str,
+        reader_type: type[threading.Thread] = threading.Thread,
+    ):
         self.name = name
         self.kind = kind
         self.label = label
         self.network = network
+        self.reader_type = reader_type
         self._process: subprocess.Popen[str] | None = None
         self._ready = threading.Event()
         self._ended = threading.Event()
@@ -139,7 +147,7 @@ class Proxy:
         )
         # Popen made both pipes.
         output, stdin = cast(IO[str], process.stdout), cast(IO[str], process.stdin)
-        threading.Thread(target=self._follow, args=(output,), name=self.name, daemon=True).start()
+        self.reader_type(target=self._follow, args=(output,), name=self.name, daemon=True).start()
         try:
             with stdin:
                 stdin.write(secret + "\n")
@@ -191,11 +199,22 @@ class Sandbox:
     started for that workload alone with a customer's subscription token or API key. The proxies reach
     Anthropic through the runner's egress network, where they cannot reach each other. Everything is named
     fh-runner-<owner>-... and labelled fh-runner=<owner>; the owner identifies the runner's data folder.
+
+    A workload's proxy that is not removed at once is tried again every removal_seconds. Each proxy's output is
+    read in a thread of reader_type.
     """
 
-    def __init__(self, image: str, owner: str):
+    def __init__(
+        self,
+        image: str,
+        owner: str,
+        removal_seconds: float = PROXY_REMOVAL_SECONDS,
+        reader_type: type[threading.Thread] = threading.Thread,
+    ):
         self.image = image
         self.owner = owner
+        self.removal_seconds = removal_seconds
+        self.reader_type = reader_type
         self.label = f"{LABEL}={owner}"
         self.proxy = self.name("proxy")
         self.egress = self.name("egress")
@@ -221,7 +240,7 @@ class Sandbox:
         self.interviews = self._has_interview()
         docker("network", "create", "--label", self.label, "--opt", NO_ICC, self.egress)
         # Kept before it starts, so that stop() reaps it however its start ends.
-        self._shared = Proxy(self.proxy, SUBSCRIPTION_PROXY, self.label, self.egress)
+        self._shared = Proxy(self.proxy, SUBSCRIPTION_PROXY, self.label, self.egress, self.reader_type)
         token = os.environ.get(SUBSCRIPTION_PROXY.variable, "")
         if not self._shared.start(token, time.monotonic() + PROXY_START_SECONDS, threading.Event()):
             raise DockerError(f"the inference proxy did not start within {PROXY_START_SECONDS} s")
@@ -266,7 +285,7 @@ class Sandbox:
         stop = stop or threading.Event()
         if api_key is None:
             return self._run_behind(self.proxy, name, entrypoint, mounts, log_path, ends, stop)
-        proxy = Proxy(f"{name}-proxy", proxy_kind(api_key), self.label, self.egress)
+        proxy = Proxy(f"{name}-proxy", proxy_kind(api_key), self.label, self.egress, self.reader_type)
         try:
             if not proxy.start(api_key, ends, stop):
                 return -1, not stop.is_set()
@@ -381,20 +400,20 @@ class Sandbox:
         proxy.reap()
         tried = 0
         while not cancelled and tried < PROXY_REMOVAL_ATTEMPTS:
-            pause = PROXY_REMOVAL_SECONDS if tried else 0
+            pause = self.removal_seconds if tried else 0
             if time.monotonic() + pause >= ends:
                 break
             time.sleep(pause)
             if self._removed(proxy, ends):
                 return
             tried += 1
-        pause = PROXY_REMOVAL_SECONDS if tried else 0
+        pause = self.removal_seconds if tried else 0
         threading.Thread(target=self._keep_removing, args=(proxy, pause), daemon=True).start()
 
     def _keep_removing(self, proxy: Proxy, pause: float) -> None:
         time.sleep(pause)
         while not self._removed(proxy, math.inf):
-            time.sleep(PROXY_REMOVAL_SECONDS)
+            time.sleep(self.removal_seconds)
 
     def _removed(self, proxy: Proxy, ends: float) -> bool:
         """Remove the proxy's container, each Docker call ending by ends (time.monotonic()) and within

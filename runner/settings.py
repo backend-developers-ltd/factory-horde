@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .sandbox import PROXY_REMOVAL_SECONDS
+
 DEFAULT_DATA = Path(__file__).resolve().parent / "data"
 
 
@@ -20,6 +22,8 @@ class Settings:
     turn_seconds: float = 180
     build_seconds: float = 3600
     max_builds: int = 2
+    # Not read from the environment: the pause between attempts to remove a build's proxy.
+    proxy_removal_seconds: float = PROXY_REMOVAL_SECONDS
 
     @property
     def owner(self) -> str:

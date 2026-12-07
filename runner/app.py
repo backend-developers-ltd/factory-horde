@@ -1,6 +1,7 @@
 """The runner's pieces wired together: one sandbox, the conversations and the builds."""
 
 import fcntl
+import threading
 from collections.abc import Callable
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -21,14 +22,19 @@ class RunnerBusy(RuntimeError):
 class Runner:
     """One factory image served over HTTP, owning one data folder while started.
 
-    Its conversations remove folders with remove, and builds_type keeps its builds.
+    Its conversations remove folders with remove, builds_type keeps its builds, and its sandbox reads each proxy's
+    output in a thread of reader_type.
     """
 
     def __init__(
-        self, settings: Settings, remove: Callable[[Path], None] = files.remove, builds_type: type[Builds] = Builds
+        self,
+        settings: Settings,
+        remove: Callable[[Path], None] = files.remove,
+        builds_type: type[Builds] = Builds,
+        reader_type: type[threading.Thread] = threading.Thread,
     ):
         self.settings = settings
-        self.sandbox = Sandbox(settings.image, settings.owner)
+        self.sandbox = Sandbox(settings.image, settings.owner, settings.proxy_removal_seconds, reader_type)
         self.conversations = Conversations(settings.data / "conversations", self.sandbox, settings.turn_seconds, remove)
         self.builds = builds_type(settings.data / "builds", self.sandbox, settings)
         self._lock: TextIO | None = None

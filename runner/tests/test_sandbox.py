@@ -6,10 +6,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Callable
-from unittest.mock import patch
 
-from .. import sandbox as sandbox_module
 from ..app import Runner, RunnerBusy
 from ..sandbox import API_KEY_PROXY, ISOLATED_GATEWAY, NO_ICC, SUBSCRIPTION_PROXY
 from ..settings import Settings
@@ -135,27 +132,25 @@ class SandboxTests(RunnerCase):
         self.assertEqual(self.log_count("build_started", build=build_id, paid_by="runner"), 1)
 
     def test_proxy_that_is_not_removed_at_once_is_removed_on_a_later_attempt(self):
-        self.start()
+        self.start(proxy_removal_seconds=0.05)
         self.plan("proxy", rm_failures=2)
-        with patch.object(sandbox_module, "PROXY_REMOVAL_SECONDS", 0.05):
-            build_id = self.build(api_key=KEY)
-            self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
+        build_id = self.build(api_key=KEY)
+        self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
         proxy = self.runner.sandbox.name("build", build_id, "proxy")
         self.assertTrue((self.fake / f"removed-{proxy}").exists())
         self.assertEqual(self.log_count(event="proxy_not_removed", proxy=proxy), 2)
 
     def test_proxy_still_there_after_the_build_is_removed_in_the_background(self):
-        self.start()
+        self.start(proxy_removal_seconds=0.2)
         self.plan("proxy", rm_failures=5)
-        with patch.object(sandbox_module, "PROXY_REMOVAL_SECONDS", 0.2):
-            build_id = self.build(api_key=KEY)
-            self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
-            proxy = self.runner.sandbox.name("build", build_id, "proxy")
-            self.assertFalse((self.fake / f"removed-{proxy}").exists())
-            self.assertGreaterEqual(self.log_count(event="proxy_not_removed", proxy=proxy), 3)
-            # Five failed attempts, then the one that removes it and finds it gone.
-            inspect = ["container", "inspect", "--format", "{{.Id}}", proxy]
-            wait_for(lambda: self.calls().count(inspect) == 6)
+        build_id = self.build(api_key=KEY)
+        self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
+        proxy = self.runner.sandbox.name("build", build_id, "proxy")
+        self.assertFalse((self.fake / f"removed-{proxy}").exists())
+        self.assertGreaterEqual(self.log_count(event="proxy_not_removed", proxy=proxy), 3)
+        # Five failed attempts, then the one that removes it and finds it gone.
+        inspect = ["container", "inspect", "--format", "{{.Id}}", proxy]
+        wait_for(lambda: self.calls().count(inspect) == 6)
         self.assertTrue((self.fake / f"removed-{proxy}").exists())
         self.assertEqual(self.log_count(event="proxy_not_removed", proxy=proxy), 5)
 
@@ -201,17 +196,19 @@ class SandboxTests(RunnerCase):
         self.assertFalse((self.fake / f"proxy-{proxy}.json").exists())
         self.assertFalse((self.fake / f"container-{proxy}").exists())
 
-    def unstartable_proxy_output(self) -> Callable[[threading.Thread], None]:
-        """A Thread.start that fails for a proxy's output reader, once its docker start runs."""
-        start = threading.Thread.start
+    def unstartable_reader(self, part: str) -> type[threading.Thread]:
+        """Output readers that, for the proxies whose name contains part, cannot start once the proxy's docker
+        start runs, as when the system has no threads left; the other readers start."""
+        fake = self.fake
 
-        def failing_start(thread: threading.Thread) -> None:
-            if thread.name.endswith("-proxy"):
-                wait_for(lambda: (self.fake / f"pid-{thread.name}").exists())
-                raise RuntimeError("can't start new thread")
-            start(thread)
+        class UnstartableReader(threading.Thread):
+            def start(self) -> None:
+                if part in self.name:
+                    wait_for(lambda: (fake / f"pid-{self.name}").exists())
+                    raise RuntimeError("can't start new thread")
+                super().start()
 
-        return failing_start
+        return UnstartableReader
 
     def assert_reaped(self, proxy: str) -> None:
         """The fake docker start of this proxy has ended and was reaped: no process has its pid any more."""
@@ -219,10 +216,10 @@ class SandboxTests(RunnerCase):
             os.kill(int((self.fake / f"pid-{proxy}").read_text()), 0)
 
     def test_proxy_whose_output_cannot_be_read_is_reaped_and_removed(self):
-        self.start(max_builds=1)
-        with patch.object(threading.Thread, "start", self.unstartable_proxy_output()):
-            build_id = self.build(api_key=KEY)
-            view = self.wait_until_finished(build_id)
+        # The shared proxy's reader starts; the build's own proxy's cannot.
+        self.start(max_builds=1, reader_type=self.unstartable_reader("-build-"))
+        build_id = self.build(api_key=KEY)
+        view = self.wait_until_finished(build_id)
         error = "the runner could not run the build: can't start new thread"
         self.assertEqual((view["status"], view["error"]), ("failed", error))
         proxy = self.runner.sandbox.name("build", build_id, "proxy")
@@ -233,8 +230,8 @@ class SandboxTests(RunnerCase):
         self.assertEqual(self.workload_runs(FACTORY), [])
 
     def test_shared_proxy_whose_output_cannot_be_read_is_reaped_when_the_runner_cannot_start(self):
-        runner = Runner(Settings(image=IMAGE, data=self.root / "data"))
-        with patch.object(threading.Thread, "start", self.unstartable_proxy_output()), self.assertRaises(RuntimeError):
+        runner = Runner(Settings(image=IMAGE, data=self.root / "data"), reader_type=self.unstartable_reader("-proxy"))
+        with self.assertRaises(RuntimeError):
             runner.start()
         self.assert_reaped(runner.sandbox.proxy)
         # Runner.start stopped it, so the data folder is free again.

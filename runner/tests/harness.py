@@ -283,11 +283,17 @@ class RunnerCase(unittest.TestCase):
         self.log = self.enterContext(redirect_stdout(LogCapture()))
 
     def start(
-        self, remove: Callable[[Path], None] = files.remove, builds_type: type[Builds] = Builds, **settings: Any
+        self,
+        remove: Callable[[Path], None] = files.remove,
+        builds_type: type[Builds] = Builds,
+        reader_type: type[threading.Thread] = threading.Thread,
+        **settings: Any,
     ) -> None:
-        """Start a runner on the fake docker with these Settings fields, remove and builds_type, and serve its API
-        on a free port."""
-        self.runner = Runner(Settings(image=IMAGE, data=self.root / "data", **settings), remove, builds_type)
+        """Start a runner on the fake docker with these Settings fields, remove, builds_type and reader_type, and
+        serve its API on a free port."""
+        self.runner = Runner(
+            Settings(image=IMAGE, data=self.root / "data", **settings), remove, builds_type, reader_type
+        )
         self.runner.start()
         server = self.runner.serve("127.0.0.1", 0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
