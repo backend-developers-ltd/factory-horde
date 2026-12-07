@@ -16,6 +16,12 @@
   --color-danger: #a8231a;
   --color-danger-soft: #fbe9e7;
   --color-danger-line: #efb9b3;
+  --color-mainnet-text: #2f6b34;
+  --color-mainnet-soft: #e2f0e1;
+  --color-mainnet-line: #a9d1a6;
+  --color-refinery-text: #7a5900;
+  --color-refinery-soft: #fbf0c4;
+  --color-refinery-line: #e8cf72;
 
   --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
