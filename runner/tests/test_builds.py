@@ -95,7 +95,8 @@ class BuildTests(RunnerCase):
         self.plan("build", files={"/output/index.html": "x"}, sleep=10)
         self.start()
         build_id = self.build()
-        wait_for(lambda: self.call("GET", f"/builds/{build_id}")[1]["status"] == "running")
+        # Its container has started: a build cancelled before that starts none.
+        wait_for(lambda: self.workload_runs("/usr/local/bin/factory-horde-factory"))
         status, view = self.call("DELETE", f"/builds/{build_id}")
         self.assertEqual((status, view["status"]), (200, "cancelled"))
         wait_for(lambda: (self.fake / f"removed-{self.runner.sandbox.name('build', build_id)}").exists())

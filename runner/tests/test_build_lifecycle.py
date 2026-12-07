@@ -57,7 +57,8 @@ class BuildLifecycleTests(RunnerCase):
         self.plan("build", files={"/output/index.html": "x"}, sleep=10)
         self.start()
         build_id = self.build()
-        wait_for(lambda: self.call("GET", f"/builds/{build_id}")[1]["status"] == "running")
+        # Its container has started: a build cancelled before that starts none.
+        wait_for(lambda: self.workload_runs(FACTORY))
         save = Build.save
 
         def failing_save(build: Build) -> None:

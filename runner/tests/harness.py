@@ -38,10 +38,13 @@ QUESTION = {
 # workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines, writes each [piece, times] of
 # `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan names one, prints its `after`
 # lines, writes its files into the mounted folders, then sleeps until its time is up or `docker rm` removes it.
-# An interactive `docker run` (a proxy) reads its secret from stdin and keeps only its SHA-256 and whether the
-# secret was also in its arguments or environment, in proxy-<name>.json; then it says it is ready, unless the
-# FAKE_PROXY plan stalls it, and runs until `docker rm` removes it. Removing a proxy fails the plan's
-# `rm_failures` first times. `container inspect` finds a proxy until it is removed.
+# A proxy follows the FAKE_PROXY plan. `docker create --interactive` takes `create_seconds`, then makes the
+# container: the file container-<name>, which `docker rm` deletes and `container inspect` looks for. `docker start`
+# fails without that container; otherwise it keeps its pid in pid-<name>, reads its secret from stdin and keeps
+# only its SHA-256 and whether the secret was also in its arguments or environment, in proxy-<name>.json. Then it
+# waits for the file `ready_hold` if the plan names one, says it is ready unless the plan stalls it, and runs until
+# the container is removed. Removing a proxy takes `rm_seconds` and fails the plan's `rm_failures` first times.
+# `network connect` waits for the file `hold` of the FAKE_NETWORK plan, if it names one.
 FAKE_DOCKER = f"""#!{sys.executable}
 import hashlib, json, os, sys, time
 from pathlib import Path
@@ -53,8 +56,14 @@ with (home / "calls.jsonl").open("a") as out:
 if "CLAUDE_CODE_OAUTH_TOKEN" in os.environ:
     (home / "token-variable-seen").touch()
 proxy_plan = json.loads(os.environ.get("FAKE_PROXY", "{{}}"))
+network_plan = json.loads(os.environ.get("FAKE_NETWORK", "{{}}"))
 if args[0] == "image":
     print("sha256:" + os.environ.get("FAKE_IMAGE_ID", "first"))
+elif args[0] == "create" and "--interactive" in args:
+    name = args[args.index("--name") + 1]
+    time.sleep(proxy_plan.get("create_seconds", 0))
+    (home / ("container-" + name)).touch()
+    print(name)
 elif args[0] == "create":
     print("probe")
 elif args[0] == "cp" and os.environ.get("FAKE_NO_INTERVIEW"):
@@ -64,24 +73,36 @@ elif args[0] == "rm":
     for name in args[1:]:
         failures = home / ("rm-failures-" + name)
         failed = int(failures.read_text()) if failures.exists() else 0
-        if name.endswith("-proxy") and failed < proxy_plan.get("rm_failures", 0):
-            failures.write_text(str(failed + 1))
-            sys.exit("Error response from daemon: could not kill container " + name)
+        if name.endswith("-proxy"):
+            time.sleep(proxy_plan.get("rm_seconds", 0))
+            if failed < proxy_plan.get("rm_failures", 0):
+                failures.write_text(str(failed + 1))
+                sys.exit("Error response from daemon: could not kill container " + name)
+        (home / ("container-" + name)).unlink(missing_ok=True)
         (home / ("removed-" + name)).touch()
 elif args[:2] == ["container", "inspect"]:
     name = args[-1]
-    if (home / ("removed-" + name)).exists() or not (home / ("proxy-" + name + ".json")).exists():
+    if not (home / ("container-" + name)).exists():
         sys.exit("Error response from daemon: No such container: " + name)
     print(name)
-elif args[0] == "run" and "--interactive" in args:
-    name = args[args.index("--name") + 1]
+elif args[:2] == ["network", "connect"] and "hold" in network_plan:
+    while not (home / network_plan["hold"]).exists():
+        time.sleep(0.01)
+elif args[0] == "start":
+    name = args[-1]
+    container = home / ("container-" + name)
+    if not container.exists():
+        sys.exit("Error response from daemon: No such container: " + name)
+    (home / ("pid-" + name)).write_text(str(os.getpid()))
     secret = sys.stdin.readline().removesuffix("\\n")
     exposed = secret != "" and any(secret in text for text in [*args, *os.environ.values()])
     record = {{"sha256": hashlib.sha256(secret.encode()).hexdigest(), "exposed": exposed}}
     (home / ("proxy-" + name + ".json")).write_text(json.dumps(record))
+    while "ready_hold" in proxy_plan and not (home / proxy_plan["ready_hold"]).exists():
+        time.sleep(0.005)
     if not proxy_plan.get("stall"):
         print({PROXY_READY!r}, flush=True)
-    while not (home / ("removed-" + name)).exists():
+    while container.exists():
         time.sleep(0.05)
 elif args[0] == "run":
     name = args[args.index("--name") + 1]

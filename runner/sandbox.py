@@ -1,5 +1,6 @@
 """Docker: the factory image, the inference proxies and one sandboxed container per call."""
 
+import math
 import os
 import subprocess
 import threading
@@ -27,10 +28,14 @@ NO_ICC = "com.docker.network.bridge.enable_icc=false"
 PROXY_READY = "fh-runner-proxy-ready"
 # The shared proxy's start; a build's own proxy starts within the build's time limit instead.
 PROXY_START_SECONDS = 120
-# A workload's proxy is removed this many times at most when its run ends, then in the background until Docker
-# confirms it gone, every PROXY_REMOVAL_SECONDS.
+# When its run ends, a workload's proxy is removed this many times at most while the run's time lasts, then in the
+# background until Docker confirms it gone, every PROXY_REMOVAL_SECONDS; each Docker call of a removal takes at
+# most PROXY_CALL_SECONDS.
 PROXY_REMOVAL_ATTEMPTS = 3
 PROXY_REMOVAL_SECONDS = 2.0
+PROXY_CALL_SECONDS = 60
+# How often a running workload is checked for its end while waiting for stop.
+WATCH_SECONDS = 0.1
 
 
 @dataclass(frozen=True)
@@ -79,24 +84,52 @@ def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subproc
 
 
 class Proxy:
-    """One inference proxy, run by an attached `docker run` that hands it its secret on stdin.
+    """One inference proxy: a container that `docker create` makes, then an attached `docker start` runs and
+    hands its secret on stdin. Making the object touches nothing; start() does.
 
     Docker keeps a container's environment in its configuration, on disk and in `docker inspect`, so the secret
     never goes there: the container's shell reads it from stdin into its own environment, prints PROXY_READY
-    and becomes Caddy. The secret is in no command line, no file and not in the Docker CLI's environment. The
-    output is read to its end, so Caddy never waits on it; `docker logs` still has it.
+    and becomes Caddy. The secret is in no command line, no file and not in the Docker CLI's environment, and
+    it only goes to a container whose creation has finished, so once Docker confirms the container removed, no
+    container holding the secret can still appear. The output is read to its end, so Caddy never waits on it;
+    `docker logs` still has it.
     """
 
-    def __init__(self, name: str, kind: ProxyKind, secret: str, label: str, network: str):
+    def __init__(self, name: str, kind: ProxyKind, label: str, network: str):
         self.name = name
+        self.kind = kind
+        self.label = label
+        self.network = network
+        self._process: subprocess.Popen[str] | None = None
+        self._ready = threading.Event()
+        self._ended = threading.Event()
+        self._output: deque[str] = deque(maxlen=10)
+
+    def start(self, secret: str, ends: float, stop: threading.Event) -> bool:
+        """Create the container, start it with its secret and wait until it holds it; False when ends
+        (time.monotonic()) passes or stop is set first. However this ends, raising included, the caller removes
+        the proxy afterwards: reap(), then the container.
+
+        Raises:
+            DockerError: The container could not be created, or docker start ended before the proxy was ready.
+        """
         script = (
-            f"read -r {kind.variable} && export {kind.variable} && echo {PROXY_READY}"
+            f"read -r {self.kind.variable} && export {self.kind.variable} && echo {PROXY_READY}"
             " && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"
         )
-        command = ["docker", "run", "--interactive", "--rm", "--name", name, "--label", label, "--network", network]
-        command += ["--volume", f"{kind.caddyfile}:/etc/caddy/Caddyfile:ro", "--entrypoint", "/bin/sh"]
-        self._process = subprocess.Popen(
-            [*command, PROXY_IMAGE, "-c", script],
+        create = ["create", "--interactive", "--name", self.name, "--label", self.label, "--network", self.network]
+        create += ["--volume", f"{self.kind.caddyfile}:/etc/caddy/Caddyfile:ro", "--entrypoint", "/bin/sh"]
+        left = ends - time.monotonic()
+        if stop.is_set() or left <= 0:
+            return False
+        try:
+            docker(*create, PROXY_IMAGE, "-c", script, timeout=left)
+        except subprocess.TimeoutExpired:
+            return False
+        if stop.is_set() or time.monotonic() >= ends:
+            return False
+        process = self._process = subprocess.Popen(
+            ["docker", "start", "--attach", "--interactive", self.name],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -104,41 +137,44 @@ class Proxy:
             errors="replace",
             env=docker_environment(),
         )
-        self._ready = threading.Event()
-        self._ended = threading.Event()
-        self._output: deque[str] = deque(maxlen=10)
-        threading.Thread(target=self._follow, daemon=True).start()
+        # Popen made both pipes.
+        output, stdin = cast(IO[str], process.stdout), cast(IO[str], process.stdin)
+        threading.Thread(target=self._follow, args=(output,), name=self.name, daemon=True).start()
         try:
-            # Popen made both pipes.
-            with cast(IO[str], self._process.stdin) as stdin:
+            with stdin:
                 stdin.write(secret + "\n")
         except BrokenPipeError:
-            pass  # docker run has already ended; wait_until_ready says so
+            pass  # docker start has already ended; waiting says so
+        return self._wait_until_ready(ends, stop)
 
-    def wait_until_ready(self, ends: float, stop: threading.Event) -> bool:
-        """Wait until the proxy holds its secret; False when ends (time.monotonic()) passes or stop is set first.
+    def reap(self) -> None:
+        """End and reap docker start, if it runs. The container goes on without it until Docker removes it."""
+        if self._process is not None:
+            self._process.kill()
+            self._process.wait()
+
+    def _wait_until_ready(self, ends: float, stop: threading.Event) -> bool:
+        """Wait until the proxy holds its secret; False when ends passes or stop is set first.
 
         Raises:
-            DockerError: docker run ended before the proxy was ready.
+            DockerError: docker start ended before the proxy was ready.
         """
         while True:
             # Read first: the output is read to its end before _ended is set.
             ended = self._ended.is_set()
+            # A cancellation wins over a proxy that became ready at the same moment.
+            if stop.is_set():
+                return False
             if self._ready.is_set():
                 return True
             if ended:
                 raise DockerError(f"the inference proxy {self.name} did not start: {' '.join(self._output)[:500]}")
-            if stop.is_set() or time.monotonic() >= ends:
+            if time.monotonic() >= ends:
                 return False
             self._ready.wait(0.1)
 
-    def reap(self) -> None:
-        """End and reap docker run; once Docker has removed the container, it has nothing left to do."""
-        self._process.kill()
-        self._process.wait()
-
-    def _follow(self) -> None:
-        with cast(IO[str], self._process.stdout) as output:
+    def _follow(self, output: IO[str]) -> None:
+        with output:
             for line in output:
                 if line.strip() == PROXY_READY:
                     self._ready.set()
@@ -184,20 +220,21 @@ class Sandbox:
         self.image_id = self._prepare_image()
         self.interviews = self._has_interview()
         docker("network", "create", "--label", self.label, "--opt", NO_ICC, self.egress)
+        # Kept before it starts, so that stop() reaps it however its start ends.
+        self._shared = Proxy(self.proxy, SUBSCRIPTION_PROXY, self.label, self.egress)
         token = os.environ.get(SUBSCRIPTION_PROXY.variable, "")
-        self._shared = Proxy(self.proxy, SUBSCRIPTION_PROXY, token, self.label, self.egress)
-        if not self._shared.wait_until_ready(time.monotonic() + PROXY_START_SECONDS, threading.Event()):
+        if not self._shared.start(token, time.monotonic() + PROXY_START_SECONDS, threading.Event()):
             raise DockerError(f"the inference proxy did not start within {PROXY_START_SECONDS} s")
 
     def stop(self) -> None:
-        """Remove every container and network of this owner, from this run or an earlier one, containers first,
-        and reap the shared proxy's docker run."""
-        names = docker("ps", "--all", "--quiet", "--filter", f"label={self.label}", check=False).stdout.split()
-        if names:
-            docker("rm", "--force", *names, check=False)
+        """Reap the shared proxy's docker start, then remove every container and network of this owner, from this
+        run or an earlier one, containers first."""
         if self._shared is not None:
             self._shared.reap()
             self._shared = None
+        names = docker("ps", "--all", "--quiet", "--filter", f"label={self.label}", check=False).stdout.split()
+        if names:
+            docker("rm", "--force", *names, check=False)
         networks = docker("network", "ls", "--quiet", "--filter", f"label={self.label}", check=False).stdout.split()
         if networks:
             docker("network", "rm", *networks, check=False)
@@ -216,10 +253,11 @@ class Sandbox:
 
         With an api_key, a customer's Claude subscription token or Claude Console API key, the workload gets a
         proxy of its own, `<name>-proxy`, of the kind proxy_kind chooses, which sends that key instead of the
-        runner's token and is removed when the run ends. timeout counts from this call, so starting that proxy and
-        setting up the network are part of it. Once it passes or stop is set, the container is removed, retrying
-        while Docker may still be creating it. When the time is up before the container starts, or stop is set
-        while that proxy starts, none starts (exit code -1). Returns the exit code and whether the time ran out.
+        runner's token and is removed when the run ends (see _remove_proxy). timeout counts from this call, so
+        starting that proxy and setting up the network are part of it. Once it passes or stop is set, the
+        container is removed, retrying while Docker may still be creating it. When the time is up or stop is set
+        before the container starts, none starts (exit code -1); stop wins when both are. Returns the exit code
+        and whether the time ran out.
 
         Raises:
             DockerError: The workload's proxy could not be started or its network created.
@@ -228,13 +266,13 @@ class Sandbox:
         stop = stop or threading.Event()
         if api_key is None:
             return self._run_behind(self.proxy, name, entrypoint, mounts, log_path, ends, stop)
-        proxy = Proxy(f"{name}-proxy", proxy_kind(api_key), api_key, self.label, self.egress)
+        proxy = Proxy(f"{name}-proxy", proxy_kind(api_key), self.label, self.egress)
         try:
-            if not proxy.wait_until_ready(ends, stop):
+            if not proxy.start(api_key, ends, stop):
                 return -1, not stop.is_set()
             return self._run_behind(proxy.name, name, entrypoint, mounts, log_path, ends, stop)
         finally:
-            self._remove_proxy(proxy)
+            self._remove_proxy(proxy, ends, stop.is_set())
 
     def _run_behind(
         self,
@@ -246,41 +284,41 @@ class Sandbox:
         ends: float,
         stop: threading.Event,
     ) -> tuple[int, bool]:
-        """The rest of run, once the workload's proxy runs.
+        """The rest of run, once the workload's proxy runs. stop is only read, so the caller can still tell a
+        cancelled run from one that ended.
 
         Raises:
             DockerError: The workload's network could not be created.
         """
         network = self._open_network(name, proxy)
         try:
-            remaining = ends - time.monotonic()
-            if remaining <= 0:
+            # Checked last thing before the container starts: once stop is set, nothing starts.
+            if stop.is_set():
+                return -1, False
+            if time.monotonic() >= ends:
                 return -1, True
             command = self._command(name, network, entrypoint, mounts)
+            timed_out = False
             with (
                 log_path.open("wb") as output,
                 subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, env=docker_environment()) as process,
             ):
-                timed_out = threading.Event()
-
-                def watch() -> None:
-                    if not stop.wait(remaining):
-                        timed_out.set()
-                    while process.poll() is None:
-                        docker("rm", "--force", name, check=False)
-                        try:
-                            process.wait(timeout=1)
-                        except subprocess.TimeoutExpired:
-                            pass
-
-                watcher = threading.Thread(target=watch, daemon=True)
-                watcher.start()
-                code = process.wait()
-                stop.set()
-                watcher.join()
+                while process.poll() is None and not stop.is_set():
+                    left = ends - time.monotonic()
+                    if left <= 0:
+                        timed_out = True
+                        break
+                    stop.wait(min(left, WATCH_SECONDS))
+                while process.poll() is None:
+                    docker("rm", "--force", name, check=False)
+                    try:
+                        process.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        pass
+            code = process.returncode
         finally:
             self._close_network(network, proxy)
-        return code, timed_out.is_set()
+        return code, timed_out
 
     def _command(self, name: str, network: str, entrypoint: str, mounts: dict[str, Path]) -> list[str]:
         """The flags of executor/executor.py, with Refinery's resource settings."""
@@ -334,31 +372,40 @@ class Sandbox:
             time.sleep(0.5)
         log("network_not_removed", network=network)
 
-    def _remove_proxy(self, proxy: Proxy) -> None:
-        """Remove a workload's proxy and reap its docker run. While Docker does not confirm the proxy gone, it may
-        still hold its key, so after PROXY_REMOVAL_ATTEMPTS a background thread keeps trying."""
-        for attempt in range(PROXY_REMOVAL_ATTEMPTS):
-            if attempt:
-                time.sleep(PROXY_REMOVAL_SECONDS)
-            if self._removed(proxy):
+    def _remove_proxy(self, proxy: Proxy, ends: float, cancelled: bool) -> None:
+        """Remove a workload's proxy once its run is over: reap its docker start at once, then remove the
+        container and ask Docker whether it is gone, at most PROXY_REMOVAL_ATTEMPTS times and never past the run's
+        time (ends), so that the run holds nothing longer than its time limit. While Docker does not confirm the
+        proxy gone, it may still hold its key, so a background thread goes on trying: after those attempts, or at
+        once when the run was cancelled or its time is up."""
+        proxy.reap()
+        tried = 0
+        while not cancelled and tried < PROXY_REMOVAL_ATTEMPTS:
+            pause = PROXY_REMOVAL_SECONDS if tried else 0
+            if time.monotonic() + pause >= ends:
+                break
+            time.sleep(pause)
+            if self._removed(proxy, ends):
                 return
-        threading.Thread(target=self._keep_removing, args=(proxy,), daemon=True).start()
+            tried += 1
+        pause = PROXY_REMOVAL_SECONDS if tried else 0
+        threading.Thread(target=self._keep_removing, args=(proxy, pause), daemon=True).start()
 
-    def _keep_removing(self, proxy: Proxy) -> None:
-        while True:
+    def _keep_removing(self, proxy: Proxy, pause: float) -> None:
+        time.sleep(pause)
+        while not self._removed(proxy, math.inf):
             time.sleep(PROXY_REMOVAL_SECONDS)
-            if self._removed(proxy):
-                return
 
-    def _removed(self, proxy: Proxy) -> bool:
-        """Remove the proxy's container; True once Docker confirms it is gone and its docker run is reaped."""
+    def _removed(self, proxy: Proxy, ends: float) -> bool:
+        """Remove the proxy's container, each Docker call ending by ends (time.monotonic()) and within
+        PROXY_CALL_SECONDS; True once Docker confirms it is gone."""
         try:
-            docker("rm", "--force", proxy.name, check=False, timeout=60)
-            found = docker("container", "inspect", "--format", "{{.Id}}", proxy.name, check=False, timeout=60)
+            docker("rm", "--force", proxy.name, check=False, timeout=min(PROXY_CALL_SECONDS, ends - time.monotonic()))
+            inspect = ("container", "inspect", "--format", "{{.Id}}", proxy.name)
+            found = docker(*inspect, check=False, timeout=min(PROXY_CALL_SECONDS, ends - time.monotonic()))
         except subprocess.TimeoutExpired, OSError:
             found = None
         if found is not None and found.returncode != 0 and "No such container" in found.stderr:
-            proxy.reap()
             return True
         log("proxy_not_removed", proxy=proxy.name)
         return False
