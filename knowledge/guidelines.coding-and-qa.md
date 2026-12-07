@@ -29,6 +29,14 @@ validator ruff check <folder>`, and likewise for the others). The rules are shar
 
 Never loosen any basedpyright rules – globally or locally.
 
+Tests do not patch behaviour: no `unittest.mock` and no replacing functions, methods or constants at runtime. Use
+real files, processes, servers and faults (a directory where a file must go, a read-only directory, a fake
+executable on `PATH`), or pass collaborators in as parameters whose defaults are the production ones. Environment
+variables are set with pytest's `monkeypatch.setenv`/`delenv`, logs are captured from standard output
+(`contextlib.redirect_stdout`, `capsys`), and clocks are frozen or advanced with `freezegun`; freezegun does not
+shorten real waits (`time.sleep`, `Event.wait`), so their durations are settings. `facilitator/` keeps its
+template's conventions.
+
 ## Code style
 
 - All imports at top of file. No inline imports

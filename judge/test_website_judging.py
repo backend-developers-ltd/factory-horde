@@ -8,11 +8,9 @@ import hashlib
 import json
 import shutil
 import threading
-import time
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -20,8 +18,7 @@ from executor.executor import ApplicationRunner
 from executor.test_application_runner import BROWSER_IMAGE, application_runner
 from executor.test_application_runner import pytestmark as real_docker
 
-from . import judge
-from .judge import Screenshot, evaluate
+from .judge import ModelCall, RunnerChannel, Screenshot, evaluate
 from .test_judge import FakeModel, decision
 
 pytestmark = real_docker
@@ -70,6 +67,21 @@ class Session:
     runner: ApplicationRunner
     channel: Path
     retained: Path
+
+    def evaluate(self, call: ModelCall) -> int:
+        """Judge the submission through the live runner channel."""
+        return evaluate(self.inputs, self.submission, self.report, call, sandbox=RunnerChannel(self.channel))
+
+
+def refuse_pending(channel: Path, error: BaseException) -> None:
+    """Answer unanswered requests with a runner failure, as the executor does, so the controller stops waiting."""
+    for request in channel.glob("*.request.json"):
+        response = request.with_name(request.name.replace(".request.", ".response."))
+        if not response.exists():
+            partial = response.with_name(f".{response.name}.tmp")
+            result = {"command": json.loads(request.read_text()), "result": {"failure": f"Runner failed: {error!r}"}}
+            partial.write_text(json.dumps(result))
+            partial.replace(response)
 
 
 def command(argv: list[str], stdin: str = "") -> dict[str, object]:
@@ -124,26 +136,21 @@ def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Sessio
     (inputs / "specification.md").write_bytes(specification)
     evaluation = {"protocol_version": 1, "mode": "review", "requirements": task["requirements"]}
     (inputs / "evaluation.json").write_text(json.dumps(evaluation))
-    monkeypatch.setattr(judge, "RUNNER", channel)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://inference-proxy.invalid:8080")
-
     stop, failures = threading.Event(), list[BaseException]()
 
     def serve() -> None:
         while not stop.is_set():
-            try:
-                runner.tick()
-            except Exception as error:  # noqa: BLE001 - surfaced to the waiting controller below
-                failures.append(error)
-                return
+            if failures:
+                refuse_pending(channel, failures[0])
+            else:
+                try:
+                    runner.tick()
+                except Exception as error:  # noqa: BLE001 - surfaced to the waiting controller and asserted below
+                    failures.append(error)
+                    continue
             stop.wait(0.2)
 
-    def guarded_sleep(seconds: float) -> None:
-        if failures:
-            raise AssertionError(f"Executor runner failed: {failures[0]!r}")
-        time.sleep(seconds)
-
-    monkeypatch.setattr(judge, "time", SimpleNamespace(sleep=guarded_sleep))
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     try:
@@ -167,7 +174,7 @@ def observation(session: Session, step: int) -> dict[str, object]:
 
 def test_scripted_review_drives_chromium_and_shows_the_viewed_screenshot(session: Session) -> None:
     model = FakeModel(*SCRIPTED, finish(*CHECKS))
-    assert evaluate(session.inputs, session.submission, session.report, call=model) == 0
+    assert session.evaluate(model) == 0
     report = json.loads((session.report / "report.json").read_text())
     assert report["score"] == 1.0 and report["failure"] is None
     assert observation(session, 2)["stdout"] == "ready\n"
@@ -192,11 +199,11 @@ def test_scripted_review_drives_chromium_and_shows_the_viewed_screenshot(session
 
 def test_interrupted_review_recovers_the_screenshot_without_executing_again(session: Session) -> None:
     with pytest.raises(OSError):
-        evaluate(session.inputs, session.submission, session.report, call=FakeModel(*SCRIPTED, OSError("lost")))
+        session.evaluate(FakeModel(*SCRIPTED, OSError("lost")))
     executed = checks(session)
     image = (session.report / "step-5.image.png").read_bytes()
     model = FakeModel(finish(*CHECKS))
-    assert evaluate(session.inputs, session.submission, session.report, call=model) == 0
+    assert session.evaluate(model) == 0
     assert model.screenshots[0] == [Screenshot("step-5", image)]
     assert checks(session) == executed and len(executed) == len(SCRIPTED)
     assert json.loads((session.report / "report.json").read_text())["score"] == 1.0
@@ -208,7 +215,7 @@ def test_viewing_a_non_image_shows_the_refusal_and_no_screenshot(session: Sessio
         for index in range(1, 6)
     ]
     model = FakeModel(view("/app/index.html"), decision("finish", requirements=unmet))
-    assert evaluate(session.inputs, session.submission, session.report, call=model) == 0
+    assert session.evaluate(model) == 0
     viewed = observation(session, 1)
     assert viewed["exit_code"] != 0 and "not a PNG image" in str(viewed["stderr"])
     assert "image" not in viewed and not (session.report / "step-1.image.png").exists()

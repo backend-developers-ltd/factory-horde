@@ -1,5 +1,6 @@
 """Canonical shared-tree round and job repository; no secondary database."""
 
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 
@@ -22,10 +23,13 @@ from validator.records import (
 
 
 class RoundRepository:
-    """One actor-shared repository rooted at the validator's mount of the host data tree."""
+    """One actor-shared repository rooted at the validator's mount of the host data tree.
 
-    def __init__(self, root: Path) -> None:
-        self.files = RecordFiles(root)
+    `files` opens the record tree at `root`; tests pass a `RecordFiles` subclass to observe or fail its I/O.
+    """
+
+    def __init__(self, root: Path, files: Callable[[Path], RecordFiles] = RecordFiles) -> None:
+        self.files = files(root)
         # Finished rounds without unresolved jobs and committed requests never change, so each is read once.
         self._settled: dict[str, RoundRecord] = {}
         self._requests: dict[str, JobRequest] = {}

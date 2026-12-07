@@ -611,6 +611,9 @@ class Host:
     Servers use this one; tests pass a simulated host without systemd or a running application.
     """
 
+    # How long a restarted executor service may take to publish fresh health.
+    health_seconds: float = 40
+
     def unit(self, service: str) -> Path:
         """The installed system unit of an executor service."""
         return Path(f"/etc/systemd/system/{service}.service")
@@ -706,7 +709,7 @@ def check_health(
     Raises:
         ReleaseError: Replacement is running without current compatible Docker health evidence.
     """
-    deadline = time.monotonic() + 40
+    deadline = time.monotonic() + host.health_seconds
     while time.monotonic() < deadline:
         try:
             health = object_value(json.loads((root / "control/executor-health.json").read_bytes()))

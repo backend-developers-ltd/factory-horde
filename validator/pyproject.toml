@@ -44,6 +44,8 @@ dev = [
     "basedpyright>=1.36.1",
     "ruff",
     "pytest",
+    "freezegun>=1.5.5",
+    "testpath>=0.6.0",
 ]
 
 [tool.ruff]

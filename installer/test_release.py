@@ -12,9 +12,10 @@ import sys
 import threading
 import time
 import urllib.request
-from collections.abc import Generator
-from dataclasses import replace
+from collections.abc import Callable, Generator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -36,33 +37,174 @@ def source(tmp_path: Path) -> Path:
     return source
 
 
+@dataclass
+class Releases:
+    """A loopback HTTP server holding one release tree per commit, as raw.githubusercontent.com does."""
+
+    url: str
+    root: Path
+    requests: list[str] = field(default_factory=list[str])
+    # Runs before each response, after the request is recorded.
+    on_request: Callable[[], None] | None = None
+
+    def publish(self, revision: str, tree: Path) -> Path:
+        shutil.copytree(tree, self.root / revision)
+        return self.root / revision
+
+
+class ReleaseHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args: Any, releases: Releases, **kwargs: Any) -> None:
+        self.releases = releases
+        super().__init__(*args, directory=str(releases.root), **kwargs)
+
+    def do_GET(self) -> None:
+        self.releases.requests.append(self.path)
+        if self.releases.on_request:
+            self.releases.on_request()
+        super().do_GET()
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - the base class names it
+        pass
+
+
+@pytest.fixture
+def releases(tmp_path: Path) -> Generator[Releases]:
+    root = tmp_path / "releases"
+    root.mkdir()
+    state = Releases("", root)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(ReleaseHandler, releases=state))
+    state.url = f"http://127.0.0.1:{server.server_port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def git(repository: Path, *args: str) -> str:
+    """Run Git in a test repository, isolated from the user's and system's Git configuration."""
+    environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    command = ["git", "-C", str(repository), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args]
+    return subprocess.run(command, capture_output=True, text=True, check=True, env=environment).stdout.strip()
+
+
+class SimulatedHost(release.Host):
+    """A host without systemd, sudo or a running application stack.
+
+    Its executor service publishes health the way a started executor does, so the updater's own health
+    check runs unchanged; Compose and system-file checks are recorded. Each failure switch makes the
+    matching host operation fail as it would on a server.
+    """
+
+    health_seconds = 3
+
+    def __init__(self, units: Path, data_root: Path) -> None:
+        self.units = units
+        self.data_root = data_root
+        self.pid = 0
+        self.restarts = 0
+        self.commands: list[list[str]] = []
+        self.restart_fails = False
+        # A restarted executor that never reports, so the updater's health check times out.
+        self.silent = False
+        # Compose commands containing this argument fail.
+        self.compose_fails: str | None = None
+
+    def install_unit(self, service: str, source: Path, destination: Path, config: dict[str, str]) -> None:
+        """Hold the system unit that an earlier installation put in place."""
+        self.units.mkdir(exist_ok=True)
+        self.unit(service).write_bytes(release.unit_content(source, destination, config))
+
+    def unit(self, service: str) -> Path:
+        return self.units / f"{service}.service"
+
+    def verify(self, command: release.Sequence[str]) -> None:
+        self.commands.append(list(command))
+
+    def active(self, service: str) -> bool:
+        if self.pid and not self.silent:
+            self.heartbeat(started=False)
+        return self.pid != 0
+
+    def restart(self, service: str) -> None:
+        self.restarts += 1
+        if self.restart_fails:
+            raise release.ReleaseError("restart failed with old process active")
+        self.pid += 1
+        if not self.silent:
+            self.heartbeat(started=True)
+
+    def main_pid(self, service: str) -> str:
+        return str(self.pid)
+
+    def compose(self, command: release.Sequence[str]) -> None:
+        self.commands.append(list(command))
+        if self.compose_fails and self.compose_fails in command:
+            raise release.ReleaseError("Compose activation failed")
+
+    def heartbeat(self, *, started: bool) -> None:
+        path = self.data_root / "control/executor-health.json"
+        now = release.datetime.now(release.UTC).isoformat()
+        health: dict[str, object] = {"started_at": now}
+        if path.exists() and not started:
+            health = json.loads(path.read_bytes())
+        health |= {"protocol_version": release.PROTOCOL, "pid": self.pid, "docker_ok": True, "observed_at": now}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(health))
+
+
+def localnet_installation(
+    source: Path, tmp_path: Path
+) -> tuple[Path, release.Installation, dict[str, str], SimulatedHost]:
+    """A localnet installation of the source snapshot, with its executor unit already installed."""
+    destination = tmp_path / "installed"
+    destination.mkdir()
+    env = destination / ".env"
+    env.write_text(f"ENVIRONMENT=localnet\nNETUID=2\nBITTENSOR_NETWORK=ws://subtensor:9944\nEXECUTOR_PYTHON={PYTHON}\n")
+    config = release.configuration(env, destination, application=True, localnet=True)
+    env.write_bytes(release.environment(config))
+    installation = release.Installation(
+        "factory-horde-test",
+        "test",
+        True,
+        release.Selection("snapshot", source.as_uri()),
+        {key: config[key] for key in release.IDENTITY_KEYS},
+    )
+    host = SimulatedHost(tmp_path / "units", Path(config["FACTORY_HORDE_DATA_ROOT"]))
+    host.install_unit(installation.service, source, destination, config)
+    return destination, installation, config, host
+
+
+def obstruct(path: Path) -> None:
+    """Put a directory where the updater writes a file, so that write fails as an unsafe destination."""
+    path.unlink(missing_ok=True)
+    path.mkdir(parents=True)
+
+
 def test_repository_manifest_matches_committed_asset_bytes() -> None:
     release.manifest(REPO, check=True)
 
 
-def test_one_resolved_revision_supplies_every_asset(
-    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    resolutions: list[tuple[str, ...]] = []
-    urls: list[str] = []
-    revision = "a" * 40
+def test_one_resolved_revision_supplies_every_asset(source: Path, releases: Releases, tmp_path: Path) -> None:
+    repository = tmp_path / "configuration"
+    repository.mkdir()
+    git(repository, "init", "--quiet", "--initial-branch", "deploy-config-candidate")
+    git(repository, "commit", "--quiet", "--allow-empty", "--message", "release")
+    revision = git(repository, "rev-parse", "HEAD")
+    releases.publish(revision, source)
 
-    def resolve(args: release.Sequence[str], *, quiet: bool = False) -> str:
-        resolutions.append(tuple(args))
-        return revision + "\trefs/heads/deploy-config-candidate"
+    # The branch moves while the release downloads; every asset must still come from the first revision.
+    def push() -> None:
+        if git(repository, "rev-parse", "HEAD") == revision:
+            git(repository, "commit", "--quiet", "--allow-empty", "--message", "next release")
 
-    def download(url: str) -> bytes:
-        urls.append(url)
-        prefix = "https://release.example/" + revision + "/"
-        assert url.startswith(prefix)
-        return (source / url.removeprefix(prefix)).read_bytes()
-
-    monkeypatch.setattr(release, "run", resolve)
-    monkeypatch.setattr(release, "fetch", download)
-    selected, _ = release.stage_release(
-        release.Selection("deploy-config-candidate", "https://release.example"), tmp_path / "stage"
-    )
-    assert selected == revision and len(resolutions) == 1 and len(urls) == len(release.ASSETS) + 1
+    releases.on_request = push
+    selection = release.Selection("deploy-config-candidate", releases.url, git_url=str(repository))
+    selected, _ = release.stage_release(selection, tmp_path / "stage")
+    assert selected == revision and git(repository, "rev-parse", "HEAD") != revision
+    assert sorted(releases.requests) == sorted(f"/{revision}/{name}" for name in (release.MANIFEST, *release.ASSETS))
     assert (tmp_path / "stage/executor/executor.py").read_bytes() == (source / "executor/executor.py").read_bytes()
 
 
@@ -221,312 +363,187 @@ def test_clean_localnet_configuration_generates_isolated_paths_and_distinct_toke
 
 
 @pytest.mark.parametrize("failure", ["replacement", "restart", "health"])
-def test_retry_finishes_pending_activation(
-    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
-) -> None:
-    destination = tmp_path / "installed"
-    destination.mkdir()
-    env = destination / ".env"
-    env.write_text(f"ENVIRONMENT=localnet\nNETUID=2\nBITTENSOR_NETWORK=ws://subtensor:9944\nEXECUTOR_PYTHON={PYTHON}\n")
-    config = release.configuration(env, destination, application=True, localnet=True)
-    env.write_bytes(release.environment(config))
-    installation = release.Installation(
-        "factory-horde-test",
-        "test",
-        True,
-        release.Selection("snapshot", source.as_uri()),
-        {key: config[key] for key in release.IDENTITY_KEYS},
-    )
-    unit = tmp_path / "unit.service"
-    unit.write_bytes(release.unit_content(source, destination, config))
+def test_retry_finishes_pending_activation(source: Path, tmp_path: Path, failure: str) -> None:
+    destination, installation, config, host = localnet_installation(source, tmp_path)
 
-    def path(value: str | Path) -> Path:
-        return unit if str(value).startswith("/etc/systemd/system/") else Path(value)
+    def apply() -> None:
+        release.apply_release(
+            destination, installation, config, install=False, application=False, prepare_only=False, host=host
+        )
 
-    def prepare(*args: object) -> None:
-        pass
-
-    def active(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess([], 0, "", "")
-
-    monkeypatch.setattr(release, "Path", path)
-    monkeypatch.setattr(release, "prepare_system_files", prepare)
-    monkeypatch.setattr(release.subprocess, "run", active)
-    restarts: list[str] = []
-    failing = True
-
-    def run(args: release.Sequence[str], *, quiet: bool = False) -> str:
-        if "--protocol-version" in args:
-            return str(release.PROTOCOL)
-        if "restart" in args:
-            restarts.append("restart")
-            if failing and failure == "restart":
-                raise release.ReleaseError("restart failed with old process active")
-        return ""
-
-    original_write = release.atomic_write
-
-    def write(path: Path, content: bytes, mode: int = 0o640) -> bool:
-        changed = original_write(path, content, mode)
-        if failing and failure == "replacement" and path == destination / "executor/executor.py":
-            raise RuntimeError("interrupted after replacement")
-        return changed
-
-    def health(
-        root: Path, service: str, since: object, *, restarted: bool = False, **kwargs: object
-    ) -> dict[str, object]:
-        assert restarted
-        if failing and failure == "health":
-            raise release.ReleaseError("old heartbeat")
-        return {"pid": 456}
-
-    monkeypatch.setattr(release, "run", run)
-    monkeypatch.setattr(release, "atomic_write", write)
-    monkeypatch.setattr(release, "check_health", health)
-    with pytest.raises((RuntimeError, release.ReleaseError)):
-        release.apply_release(destination, installation, config, install=False, application=False, prepare_only=False)
+    if failure == "replacement":
+        # The executor is replaced, then the update stops before the restart.
+        obstruct(destination / release.MANIFEST)
+    host.restart_fails = failure == "restart"
+    host.silent = failure == "health"
+    with pytest.raises(release.ReleaseError):
+        apply()
+    assert (destination / "executor/executor.py").read_bytes() == (source / "executor/executor.py").read_bytes()
     marker = destination / "executor-activation.json"
     assert json.loads(marker.read_bytes())["pending"] is True
-    before = len(restarts)
-    failing = False
-    release.apply_release(destination, installation, config, install=False, application=False, prepare_only=False)
-    assert len(restarts) == before + 1
-    assert json.loads(marker.read_bytes())["pending"] is False
-    assert json.loads((destination / "applied-release.json").read_bytes())["executor_pid"] == 456
+    if failure == "replacement":
+        (destination / release.MANIFEST).rmdir()
+    host.restart_fails = host.silent = False
+    before = host.restarts
+    apply()
+    assert host.restarts == before + 1
+    assert json.loads(marker.read_bytes()) == {"pending": False, "revision": "snapshot", "pid": host.pid}
+    assert json.loads((destination / "applied-release.json").read_bytes())["executor_pid"] == host.pid
 
 
-def test_activation_health_rejects_fresh_heartbeat_from_old_process(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_activation_health_rejects_fresh_heartbeat_from_old_process(tmp_path: Path) -> None:
     since = release.datetime.now(release.UTC)
+    host = SimulatedHost(tmp_path / "units", tmp_path)
+    host.pid = 123
+    old = "2020-01-01T00:00:00+00:00"
     health = {
         "protocol_version": release.PROTOCOL,
         "pid": 123,
         "docker_ok": True,
         "observed_at": since.isoformat(),
-        "started_at": "2020-01-01T00:00:00+00:00",
+        "started_at": old,
     }
     path = tmp_path / "control/executor-health.json"
     path.parent.mkdir()
     path.write_text(json.dumps(health))
 
-    def current_pid(*args: object, **kwargs: object) -> str:
-        return "123"
+    # The process keeps a fresh heartbeat but started before the update; the restarted one reports later.
+    def restarted() -> None:
+        now = release.datetime.now(release.UTC).isoformat()
+        path.write_text(json.dumps(health | {"observed_at": now, "started_at": now}))
 
-    monkeypatch.setattr(release, "run", current_pid)
-    polls: list[float] = []
-
-    def sleep(seconds: float) -> None:
-        polls.append(seconds)
-        health["started_at"] = since.isoformat()
-        path.write_text(json.dumps(health))
-
-    monkeypatch.setattr(release.time, "sleep", sleep)
-    assert release.check_health(tmp_path, "factory-horde-test", since, restarted=True)["pid"] == 123
-    assert polls == [1]
+    timer = threading.Timer(1.5, restarted)
+    timer.start()
+    try:
+        accepted = release.check_health(tmp_path, "factory-horde-test", since, restarted=True, host=host)
+    finally:
+        timer.cancel()
+        timer.join()
+    assert accepted["pid"] == 123 and accepted["started_at"] != old
 
 
 @pytest.mark.parametrize("failure", ["replacement", "compose", "prepare_only", "mounted_config"])
-def test_retry_activates_application_after_assets_already_match(
-    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
-) -> None:
-    destination = tmp_path / "installed"
-    destination.mkdir()
-    env = destination / ".env"
-    env.write_text(f"ENVIRONMENT=localnet\nNETUID=2\nBITTENSOR_NETWORK=ws://subtensor:9944\nEXECUTOR_PYTHON={PYTHON}\n")
-    config = release.configuration(env, destination, application=True, localnet=True)
-    env.write_bytes(release.environment(config))
-    installation = release.Installation(
-        "factory-horde-test",
-        "test",
-        True,
-        release.Selection("snapshot", source.as_uri()),
-        {key: config[key] for key in release.IDENTITY_KEYS},
-    )
-    unit = tmp_path / "unit.service"
-    unit.write_bytes(release.unit_content(source, destination, config))
-
-    def path(value: str | Path) -> Path:
-        return unit if str(value).startswith("/etc/systemd/system/") else Path(value)
-
-    def prepare(*args: object) -> None:
-        pass
-
-    def active(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess([], 0, "", "")
-
-    def health(*args: object, **kwargs: object) -> dict[str, object]:
-        return {"pid": 456}
-
+def test_retry_activates_application_after_assets_already_match(source: Path, tmp_path: Path, failure: str) -> None:
+    destination, installation, config, host = localnet_installation(source, tmp_path)
     if failure == "mounted_config":
         config["COMPOSE_PROFILES"] = "alloy"
-        env.write_bytes(release.environment(config))
-    failing = False
-    starts: list[tuple[str, ...]] = []
+        (destination / ".env").write_bytes(release.environment(config))
 
-    def run(args: release.Sequence[str], *, quiet: bool = False) -> str:
-        if "--protocol-version" in args:
-            return str(release.PROTOCOL)
-        if "up" in args:
-            starts.append(tuple(args))
-            if failing and (failure == "compose" or failure == "mounted_config" and "--force-recreate" in args):
-                raise release.ReleaseError("Compose activation failed")
-        return ""
+    def apply(*, prepare_only: bool = False) -> None:
+        release.apply_release(
+            destination, installation, config, install=False, application=True, prepare_only=prepare_only, host=host
+        )
 
-    original_write = release.atomic_write
-    compose_name = "envs/deployed/docker-compose.yml"
+    def starts() -> list[list[str]]:
+        return [command for command in host.commands if "up" in command]
 
-    def write(path: Path, content: bytes, mode: int = 0o640) -> bool:
-        changed = original_write(path, content, mode)
-        if failing and failure == "replacement" and path == destination / compose_name:
-            raise RuntimeError("interrupted after Compose replacement")
-        return changed
-
-    monkeypatch.setattr(release, "Path", path)
-    monkeypatch.setattr(release, "prepare_system_files", prepare)
-    monkeypatch.setattr(release.subprocess, "run", active)
-    monkeypatch.setattr(release, "check_health", health)
-    monkeypatch.setattr(release, "run", run)
-    monkeypatch.setattr(release, "atomic_write", write)
-    release.apply_release(
-        destination,
-        installation,
-        config,
-        install=False,
-        application=True,
-        prepare_only=False,
-    )
+    apply()
     activation_calls = 2 if failure == "mounted_config" else 1
-    assert len(starts) == activation_calls
+    assert len(starts()) == activation_calls
+    compose_name = "envs/deployed/docker-compose.yml"
     if failure == "mounted_config":
         compose_name = "envs/deployed/alloy/config.alloy"
-        assert starts[-1][-1] == "alloy"
-        assert "--force-recreate" in starts[-1]
+        assert starts()[-1][-1] == "alloy" and "--force-recreate" in starts()[-1]
     candidate = source / compose_name
     candidate.write_text(candidate.read_text() + "\n# Updated release configuration\n")
     release.manifest(source, check=False)
-    failing = True
+    if failure == "replacement":
+        # The Compose files are replaced, then the update stops before the application starts.
+        obstruct(destination / release.MANIFEST)
+    host.compose_fails = {"compose": "up", "mounted_config": "--force-recreate"}.get(failure)
     if failure == "prepare_only":
-        release.apply_release(
-            destination,
-            installation,
-            config,
-            install=False,
-            application=True,
-            prepare_only=True,
-        )
+        apply(prepare_only=True)
     else:
-        with pytest.raises((RuntimeError, release.ReleaseError)):
-            release.apply_release(
-                destination,
-                installation,
-                config,
-                install=False,
-                application=True,
-                prepare_only=False,
-            )
+        with pytest.raises(release.ReleaseError):
+            apply()
     assert (destination / compose_name).read_bytes() == candidate.read_bytes()
     marker = destination / "application-activation.json"
     assert json.loads(marker.read_bytes())["pending"] is True
     if failure == "replacement":
         assert json.loads((destination / "applied-release.json").read_bytes())["application_started"] is True
-    before = len(starts)
-    failing = False
-    release.apply_release(
-        destination,
-        installation,
-        config,
-        install=False,
-        application=True,
-        prepare_only=False,
-    )
-    assert len(starts) == before + activation_calls
+        (destination / release.MANIFEST).rmdir()
+    host.compose_fails = None
+    before = len(starts())
+    apply()
+    assert len(starts()) == before + activation_calls
     assert json.loads(marker.read_bytes())["pending"] is False
     state = json.loads((destination / "applied-release.json").read_bytes())
     assert state["health"] == "healthy" and state["application_started"] is True
-    release.apply_release(
-        destination,
-        installation,
-        config,
-        install=False,
-        application=True,
-        prepare_only=False,
-    )
-    assert len(starts) == before + activation_calls
+    apply()
+    assert len(starts()) == before + activation_calls
 
 
-def serve(source: Path, monkeypatch: pytest.MonkeyPatch, revision: str) -> list[str]:
-    """Serve the source tree as one release revision and record downloaded URLs."""
-    urls: list[str] = []
-
-    def download(url: str) -> bytes:
-        urls.append(url)
-        return (source / url.removeprefix(f"https://release.example/{revision}/")).read_bytes()
-
-    monkeypatch.setattr(release, "fetch", download)
-    return urls
-
-
-def unexpected(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
-    pytest.fail("unexpected handoff")
-
-
-def newer_updater(source: Path) -> bytes:
-    """Change the source updater and its manifest checksum consistently."""
-    updater = (REPO / "installer/release.py").read_bytes() + b"\n# newer\n"
-    (source / "installer/release.py").write_bytes(updater)
-    manifest = json.loads((source / release.MANIFEST).read_text())
+def with_updater(tree: Path, updater: bytes) -> bytes:
+    """Replace a release tree's updater and its manifest checksum consistently."""
+    (tree / "installer/release.py").write_bytes(updater)
+    manifest = json.loads((tree / release.MANIFEST).read_text())
     manifest["files"]["installer/release.py"] = release.hashlib.sha256(updater).hexdigest()
-    (source / release.MANIFEST).write_text(json.dumps(manifest))
+    (tree / release.MANIFEST).write_text(json.dumps(manifest))
     return updater
 
 
+# A newer updater that records how it was started instead of updating.
+RECORDING_UPDATER = b"""import hashlib, json, os, sys
+from pathlib import Path
+record = {
+    "argv": sys.argv[1:],
+    "isolated": sys.flags.isolated,
+    "revision": os.environ.get("FACTORY_HORDE_UPDATER_REVISION"),
+    "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+}
+Path(sys.argv[2]).with_name("handoff.json").write_text(json.dumps(record))
+raise SystemExit(75)
+"""
+
+
 def test_matching_updater_applies_the_resolved_revision_itself(
-    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    source: Path, releases: Releases, tmp_path: Path
 ) -> None:
     revision = "b" * 40
-    urls = serve(source, monkeypatch, revision)
-    monkeypatch.setattr(release.subprocess, "run", unexpected)
-    selection = release.Selection(revision, "https://release.example")
+    releases.publish(revision, source)
+    selection = release.Selection(revision, releases.url)
     assert release.hand_off(selection, tmp_path) == (revision, None)
-    assert len(urls) == 2
+    assert releases.requests == [f"/{revision}/{release.MANIFEST}", f"/{revision}/installer/release.py"]
 
 
-def test_newer_updater_applies_the_same_revision(source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_newer_updater_applies_the_same_revision(source: Path, releases: Releases, tmp_path: Path) -> None:
     revision = "c" * 40
-    serve(source, monkeypatch, revision)
-    updater = newer_updater(source)
-    calls: list[tuple[list[str], dict[str, str], bytes]] = []
+    updater = with_updater(releases.publish(revision, source), RECORDING_UPDATER)
+    directory = tmp_path / "installation"
+    directory.mkdir()
+    selection = {"ref": revision, "source": releases.url, "git_url": release.GIT_URL}
+    installation = {"service": "factory-horde-test", "project": "fh", "localnet": True, "selection": selection}
+    (directory / "installation.json").write_text(json.dumps({**installation, "identity": {}}))
+    result = subprocess.run(
+        [PYTHON, "-I", str(REPO / "installer/release.py"), "update", str(directory)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 75, result.stderr
+    assert json.loads((tmp_path / "handoff.json").read_text()) == {
+        "argv": ["update", str(directory)],
+        "isolated": 1,
+        "revision": revision,
+        "sha256": release.hashlib.sha256(updater).hexdigest(),
+    }
+    assert not list(directory.glob(".updater-*"))
 
-    def child(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[str]:
-        calls.append((command, env, Path(command[2]).read_bytes()))
-        return subprocess.CompletedProcess(command, 75)
 
-    monkeypatch.setattr(release.subprocess, "run", child)
-    monkeypatch.setattr(release.sys, "argv", ["release.py", "update", str(tmp_path)])
-    assert release.hand_off(release.Selection(revision, "https://release.example"), tmp_path) == (revision, 75)
-    [(command, env, staged)] = calls
-    assert command[1:2] == ["-I"] and command[3:] == ["update", str(tmp_path)]
-    assert env[release.HANDOFF] == revision and staged == updater
-    assert not list(tmp_path.glob(".updater-*"))
-
-
-def test_newer_updater_must_match_its_manifest(source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_newer_updater_must_match_its_manifest(source: Path, releases: Releases, tmp_path: Path) -> None:
     revision = "d" * 40
-    serve(source, monkeypatch, revision)
-    newer_updater(source)
-    (source / "installer/release.py").write_bytes(b"tampered")
-    monkeypatch.setattr(release.subprocess, "run", unexpected)
+    tree = releases.publish(revision, source)
+    with_updater(tree, RECORDING_UPDATER)
+    (tree / "installer/release.py").write_bytes(b"tampered")
     with pytest.raises(release.ReleaseError, match="checksum"):
-        _ = release.hand_off(release.Selection(revision, "https://release.example"), tmp_path)
+        _ = release.hand_off(release.Selection(revision, releases.url), tmp_path)
+    assert not (tmp_path / "handoff.json").exists()
 
 
 def test_update_command_hands_off_to_the_selected_updater(source: Path, tmp_path: Path) -> None:
-    updater = b'import os\nprint("handed off", os.environ["FACTORY_HORDE_UPDATER_REVISION"])\nraise SystemExit(7)\n'
-    (source / "installer/release.py").write_bytes(updater)
-    manifest = json.loads((source / release.MANIFEST).read_text())
-    manifest["files"]["installer/release.py"] = release.hashlib.sha256(updater).hexdigest()
-    (source / release.MANIFEST).write_text(json.dumps(manifest))
+    with_updater(
+        source, b'import os\nprint("handed off", os.environ["FACTORY_HORDE_UPDATER_REVISION"])\nraise SystemExit(7)\n'
+    )
     directory = tmp_path / "installation"
     directory.mkdir()
     selection = {"ref": "snapshot", "source": f"file://{source}", "git_url": release.GIT_URL}
@@ -607,26 +624,6 @@ def pulled(reference: str) -> bool:
     return subprocess.run(["docker", "image", "inspect", reference], capture_output=True, check=False).returncode == 0
 
 
-class QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - the base class names it
-        pass
-
-
-@pytest.fixture
-def releases(tmp_path: Path) -> Generator[tuple[str, Path]]:
-    """A loopback HTTP server holding one release tree per commit, as raw.githubusercontent.com does."""
-    root = tmp_path / "releases"
-    root.mkdir()
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietHandler, directory=str(root)))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}", root
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
 def test_published_judge_is_the_digest_the_release_tag_names(registry: str, tmp_path: Path) -> None:
     revision = "1" * 40
     with pytest.raises(release.ReleaseError, match="No judge is published"):
@@ -638,56 +635,11 @@ def test_published_judge_is_the_digest_the_release_tag_names(registry: str, tmp_
     assert republished != judge and release.published_judge(revision, registry) == republished
 
 
-class SimulatedHost(release.Host):
-    """A host without systemd, sudo or a running application stack.
-
-    Its executor service publishes health the way a started executor does, so the updater's own health
-    check runs unchanged; Compose and system-file checks are recorded.
-    """
-
-    def __init__(self, units: Path, data_root: Path) -> None:
-        self.units = units
-        self.data_root = data_root
-        self.pid = 0
-        self.commands: list[list[str]] = []
-
-    def unit(self, service: str) -> Path:
-        return self.units / f"{service}.service"
-
-    def verify(self, command: release.Sequence[str]) -> None:
-        self.commands.append(list(command))
-
-    def active(self, service: str) -> bool:
-        if self.pid:
-            self.heartbeat(started=False)
-        return self.pid != 0
-
-    def restart(self, service: str) -> None:
-        self.pid += 1
-        self.heartbeat(started=True)
-
-    def main_pid(self, service: str) -> str:
-        return str(self.pid)
-
-    def compose(self, command: release.Sequence[str]) -> None:
-        self.commands.append(list(command))
-
-    def heartbeat(self, *, started: bool) -> None:
-        path = self.data_root / "control/executor-health.json"
-        now = release.datetime.now(release.UTC).isoformat()
-        health: dict[str, object] = {"started_at": now}
-        if path.exists() and not started:
-            health = json.loads(path.read_bytes())
-        health |= {"protocol_version": release.PROTOCOL, "pid": self.pid, "docker_ok": True, "observed_at": now}
-        path.write_text(json.dumps(health))
-
-
 def test_application_runs_the_judge_published_for_its_release(
-    source: Path, releases: tuple[str, Path], registry: str, tmp_path: Path
+    source: Path, releases: Releases, registry: str, tmp_path: Path
 ) -> None:
-    base, root = releases
     revision = "e" * 40
-    shutil.copytree(source, root / revision)
+    releases.publish(revision, source)
     destination = tmp_path / "installed"
     destination.mkdir()
     wallets = tmp_path / "wallets"
@@ -703,12 +655,11 @@ def test_application_runs_the_judge_published_for_its_release(
         "factory-horde-test",
         "test",
         False,
-        release.Selection(revision, base, judge=registry),
+        release.Selection(revision, releases.url, judge=registry),
         {key: config[key] for key in release.IDENTITY_KEYS},
     )
     host = SimulatedHost(tmp_path / "units", Path(config["FACTORY_HORDE_DATA_ROOT"]))
-    host.unit("factory-horde-test").parent.mkdir()
-    host.unit("factory-horde-test").write_bytes(release.unit_content(source, destination, config))
+    host.install_unit(installation.service, source, destination, config)
 
     def apply(selected: release.Installation) -> None:
         release.apply_release(
@@ -740,10 +691,9 @@ def test_application_runs_the_judge_published_for_its_release(
     assert starts() == 2 and installed_judge() == republished
     # A newer release waits for its judge, then applies as a whole.
     pending = "f" * 40
-    shutil.copytree(source, root / pending)
-    candidate = root / pending / "envs/deployed/docker-compose.yml"
+    candidate = releases.publish(pending, source) / "envs/deployed/docker-compose.yml"
     candidate.write_text(candidate.read_text() + "\n# Updated release configuration\n")
-    release.manifest(root / pending, check=False)
+    release.manifest(releases.root / pending, check=False)
     installed = {name: (destination / name).read_bytes() for name in (*release.ASSETS, release.JUDGE_FILE)}
     record = (destination / "applied-release.json").read_bytes()
     waiting = replace(installation, selection=replace(installation.selection, ref=pending))

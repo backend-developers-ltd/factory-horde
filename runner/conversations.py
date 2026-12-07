@@ -6,6 +6,7 @@ import shutil
 import stat
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -173,12 +174,17 @@ class Conversations:
     a turn's lock (its status; held while a new turn is written and while a turn's end is decided, saved and
     its state kept). A turn's end releases the conversation's lock before the turn's lock, so once a GET can
     see the end, the next POST or DELETE is accepted.
+
+    remove is how a folder a container may have left unwritable is removed.
     """
 
-    def __init__(self, folder: Path, sandbox: Sandbox, turn_seconds: float):
+    def __init__(
+        self, folder: Path, sandbox: Sandbox, turn_seconds: float, remove: Callable[[Path], None] = files.remove
+    ):
         self.folder = folder
         self.sandbox = sandbox
         self.turn_seconds = turn_seconds
+        self.remove = remove
         self._locks: dict[str, threading.Lock] = {}
         self._turns: dict[str, Turn] = {}
         self._guard = threading.Lock()
@@ -222,7 +228,7 @@ class Conversations:
             self._turns[conversation_id] = turn
             turn.lock.acquire()
         try:
-            files.remove(turn.folder)
+            self.remove(turn.folder)
             turn.folder.mkdir(parents=True)
             turn.save()
             view = turn.view()
@@ -274,7 +280,7 @@ class Conversations:
         try:
             # The files go before the cached turn, both under the guard, so no GET can read them back.
             with self._guard:
-                files.remove(self.folder / conversation_id)
+                self.remove(self.folder / conversation_id)
                 self._turns.pop(conversation_id, None)
         finally:
             lock.release()
@@ -390,7 +396,7 @@ class Conversations:
         record_path = folder / "state.json"
         try:
             record_path.unlink(missing_ok=True)
-            files.remove(folder / "state")
+            self.remove(folder / "state")
             state.rename(folder / "state")
             saved = history(conversation) + [["factory", str(reply["text"])]]
             record_path.write_text(json.dumps({"image": self.sandbox.image_id, "history": saved}), encoding="utf-8")

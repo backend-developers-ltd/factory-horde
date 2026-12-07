@@ -141,30 +141,29 @@ def test_every_task_runs_for_every_miner_and_scores_are_averaged(tmp_path: Path,
     }
 
 
-def test_task_set_and_execution_ids_survive_interrupted_publication(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_task_set_and_execution_ids_survive_interrupted_publication(tmp_path: Path) -> None:
     tasks = tmp_path / "tasks"
     tasks.mkdir()
     (tmp_path / "data").mkdir()
     for name in ("alpha", "beta"):
         (tasks / f"{name}.json").write_text(json.dumps({"specification": name}))
     fixture = Fixture(ResultRepository(RoundRepository(tmp_path / "data")))
-    prepare = fixture.repository.rounds.prepare_round
-
-    def interrupted(*args: object, **kwargs: object):
-        raise OSError("publication interrupted")
-
-    monkeypatch.setattr(fixture.repository.rounds, "prepare_round", interrupted)
+    # Round publication starts with its pointer, which a read-only directory refuses.
+    pointers = tmp_path / "data/control/rounds"
+    pointers.mkdir(parents=True)
+    pointers.chmod(0o500)
     coordinator = RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery, task_directory=tasks)
-    with pytest.raises(OSError):
-        coordinator.tick(START, BEAT)
+    try:
+        with pytest.raises(PermissionError):
+            coordinator.tick(START, BEAT)
+    finally:
+        pointers.chmod(0o750)
+    assert not any(pointers.iterdir())
     seed = fixture.repository.files.read("control/schedule.json", Schedule).pending
     assert seed is not None and seed.plan is not None
     (tasks / "alpha.json").unlink()
     (tasks / "beta.json").write_text("broken update")
     (tasks / "new.json").write_text('{"specification":"new"}')
-    monkeypatch.setattr(fixture.repository.rounds, "prepare_round", prepare)
     resumed = RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery, task_directory=tasks)
     resumed.tick(START, BEAT)
     assert fixture.repository.rounds.rounds()[0].plan == seed.plan
