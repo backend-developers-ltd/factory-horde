@@ -1,11 +1,17 @@
 """Builds through the runner's HTTP API."""
 
 import json
+import threading
 import time
 import uuid
 import zipfile
+from collections.abc import Callable
 from io import BytesIO
+from pathlib import Path
 
+from ..builds import Build, Builds
+from ..sandbox import Sandbox
+from ..settings import Settings
 from .harness import IMAGE, RunnerCase, wait_for
 
 
@@ -39,6 +45,43 @@ class BuildTests(RunnerCase):
         self.assertEqual(self.call("PUT", f"/builds/{build_id}", {"specification": "# Café\n"})[0], 409)
         self.assertEqual(len(self.workload_runs("/usr/local/bin/factory-horde-factory")), 1)
 
+    def test_api_key_that_is_not_a_string_is_refused(self):
+        self.start()
+        build_id = str(uuid.uuid4())
+        answer = self.call("PUT", f"/builds/{build_id}", {"specification": "# Bakery\n", "api_key": 7})
+        self.assertEqual(answer, (400, {"error": "api_key must be a string"}))
+        self.assertEqual(self.call("GET", f"/builds/{build_id}")[0], 404)
+
+    def test_build_whose_worker_cannot_start_fails_and_drops_its_key(self):
+        refused: list[Build] = []
+
+        class UnstartableWorker(threading.Thread):
+            """A build's worker that cannot start, as when the system has no threads left."""
+
+            def __init__(self, *, target: Callable[[Build], None], args: tuple[Build], daemon: bool):
+                super().__init__(target=target, args=args, daemon=daemon)
+                refused.append(args[0])
+
+            def start(self) -> None:
+                raise RuntimeError("can't start new thread")
+
+        class UnstartableBuilds(Builds):
+            def __init__(self, folder: Path, sandbox: Sandbox, settings: Settings):
+                super().__init__(folder, sandbox, settings, UnstartableWorker)
+
+        self.start(builds_type=UnstartableBuilds)
+        build_id = str(uuid.uuid4())
+        body = {"specification": "# Bakery\n", "api_key": "sk-ant-api03-dummy-customer-key"}
+        error = "the runner could not start the build"
+        self.assertEqual(self.call("PUT", f"/builds/{build_id}", body), (500, {"error": error}))
+        [build] = refused
+        self.assertIsNone(build.api_key)
+        saved = json.loads((self.root / "data" / "builds" / build_id / "status.json").read_text())
+        self.assertEqual((saved["status"], saved["error"]), ("failed", error))
+        status, view = self.call("PUT", f"/builds/{build_id}", body)
+        self.assertEqual((status, view["status"], view["error"]), (200, "failed", error))
+        self.assertEqual(self.workload_runs("/usr/local/bin/factory-horde-factory"), [])
+
     def test_build_that_cannot_be_delivered_fails(self):
         cases: dict[str, tuple[dict[str, object], str]] = {
             "exit code": ({"exit": 3}, "the factory exited with code 3"),
@@ -61,7 +104,8 @@ class BuildTests(RunnerCase):
         self.plan("build", files={"/output/index.html": "x"}, sleep=10)
         self.start()
         build_id = self.build()
-        wait_for(lambda: self.call("GET", f"/builds/{build_id}")[1]["status"] == "running")
+        # Its container has started: a build cancelled before that starts none.
+        wait_for(lambda: self.workload_runs("/usr/local/bin/factory-horde-factory"))
         status, view = self.call("DELETE", f"/builds/{build_id}")
         self.assertEqual((status, view["status"]), (200, "cancelled"))
         wait_for(lambda: (self.fake / f"removed-{self.runner.sandbox.name('build', build_id)}").exists())

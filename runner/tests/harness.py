@@ -27,6 +27,7 @@ import pytest
 from .. import files
 from ..app import Runner
 from ..builds import Builds
+from ..sandbox import PROXY_READY
 from ..settings import Settings
 
 IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
@@ -38,20 +39,30 @@ QUESTION = {
     "suggestions": ["Hours"],
 }
 
-# Records each call. A call is slow while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its
-# first two arguments joined by "-" (like hold-network-create); it leaves held-<command> to show that it waits.
+# Records each call, and touches token-variable-seen when its environment holds CLAUDE_CODE_OAUTH_TOKEN. A call is
+# slow while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its first two arguments joined by "-"
+# (like hold-network-create); it leaves held-<command> to show that it waits.
 # A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines, writes each [piece, times]
 # of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan names one, prints its
 # `after` lines, writes its files into the mounted folders, then sleeps until its time is up or `docker rm`
 # removes it.
+# A proxy follows the FAKE_PROXY plan. `docker create --interactive` takes `create_seconds`, then makes the
+# container: the file container-<name>, which `docker rm` deletes and `container inspect` looks for. `docker start`
+# fails without that container; otherwise it keeps its pid in pid-<name>, reads its secret from stdin and keeps
+# only its SHA-256 and whether the secret was also in its arguments or environment, in proxy-<name>.json. Then it
+# waits for the file `ready_hold` if the plan names one, says it is ready unless the plan stalls it, and runs until
+# the container is removed. Removing a proxy takes `rm_seconds` and fails the plan's `rm_failures` first times.
 FAKE_DOCKER = f"""#!{sys.executable}
-import json, os, sys, time
+import hashlib, json, os, sys, time
 from pathlib import Path
 
 args = sys.argv[1:]
 home = Path(os.environ["FAKE_DOCKER_DIR"])
 with (home / "calls.jsonl").open("a") as out:
     out.write(json.dumps(args) + "\\n")
+if "CLAUDE_CODE_OAUTH_TOKEN" in os.environ:
+    (home / "token-variable-seen").touch()
+proxy_plan = json.loads(os.environ.get("FAKE_PROXY", "{{}}"))
 command = "-".join(args[:2])
 if (home / ("hold-" + command)).exists():
     (home / ("held-" + command)).touch()
@@ -59,6 +70,11 @@ if (home / ("hold-" + command)).exists():
         time.sleep(0.05)
 if args[0] == "image":
     print("sha256:" + os.environ.get("FAKE_IMAGE_ID", "first"))
+elif args[0] == "create" and "--interactive" in args:
+    name = args[args.index("--name") + 1]
+    time.sleep(proxy_plan.get("create_seconds", 0))
+    (home / ("container-" + name)).touch()
+    print(name)
 elif args[0] == "create":
     print("probe")
 elif args[0] == "cp" and os.environ.get("FAKE_NO_INTERVIEW"):
@@ -66,8 +82,37 @@ elif args[0] == "cp" and os.environ.get("FAKE_NO_INTERVIEW"):
     sys.exit("Error response from daemon: " + message)
 elif args[0] == "rm":
     for name in args[1:]:
+        failures = home / ("rm-failures-" + name)
+        failed = int(failures.read_text()) if failures.exists() else 0
+        if name.endswith("-proxy"):
+            time.sleep(proxy_plan.get("rm_seconds", 0))
+            if failed < proxy_plan.get("rm_failures", 0):
+                failures.write_text(str(failed + 1))
+                sys.exit("Error response from daemon: could not kill container " + name)
+        (home / ("container-" + name)).unlink(missing_ok=True)
         (home / ("removed-" + name)).touch()
-elif args[0] == "run" and "--detach" not in args:
+elif args[:2] == ["container", "inspect"]:
+    name = args[-1]
+    if not (home / ("container-" + name)).exists():
+        sys.exit("Error response from daemon: No such container: " + name)
+    print(name)
+elif args[0] == "start":
+    name = args[-1]
+    container = home / ("container-" + name)
+    if not container.exists():
+        sys.exit("Error response from daemon: No such container: " + name)
+    (home / ("pid-" + name)).write_text(str(os.getpid()))
+    secret = sys.stdin.readline().removesuffix("\\n")
+    exposed = secret != "" and any(secret in text for text in [*args, *os.environ.values()])
+    record = {{"sha256": hashlib.sha256(secret.encode()).hexdigest(), "exposed": exposed}}
+    (home / ("proxy-" + name + ".json")).write_text(json.dumps(record))
+    while "ready_hold" in proxy_plan and not (home / proxy_plan["ready_hold"]).exists():
+        time.sleep(0.005)
+    if not proxy_plan.get("stall"):
+        print({PROXY_READY!r}, flush=True)
+    while container.exists():
+        time.sleep(0.05)
+elif args[0] == "run":
     name = args[args.index("--name") + 1]
     interview = args[args.index("--entrypoint") + 1].endswith("interview")
     mounts = {{}}
@@ -231,16 +276,24 @@ class RunnerCase(unittest.TestCase):
         self.addCleanup(self.environment.undo)
         self.environment.setenv("PATH", f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}")
         self.environment.setenv("FAKE_DOCKER_DIR", str(self.fake))
+        # Never the operator's real token, even in a fake.
+        self.environment.setenv("CLAUDE_CODE_OAUTH_TOKEN", "runner-token")
         self.environment.setenv("FAKE_TURN", json.dumps({"files": {"/output/reply.json": QUESTION}}))
         self.environment.setenv("FAKE_BUILD", json.dumps({"files": {"/output/index.html": "<h1>Bakery</h1>"}}))
         self.log = self.enterContext(redirect_stdout(LogCapture()))
 
     def start(
-        self, remove: Callable[[Path], None] = files.remove, builds_type: type[Builds] = Builds, **settings: Any
+        self,
+        remove: Callable[[Path], None] = files.remove,
+        builds_type: type[Builds] = Builds,
+        reader_type: type[threading.Thread] = threading.Thread,
+        **settings: Any,
     ) -> None:
-        """Start a runner on the fake docker with these Settings fields, remove and builds_type, and serve its API
-        on a free port."""
-        self.runner = Runner(Settings(image=IMAGE, data=self.root / "data", **settings), remove, builds_type)
+        """Start a runner on the fake docker with these Settings fields, remove, builds_type and reader_type, and
+        serve its API on a free port."""
+        self.runner = Runner(
+            Settings(image=IMAGE, data=self.root / "data", **settings), remove, builds_type, reader_type
+        )
         self.runner.start()
         server = self.runner.serve("127.0.0.1", 0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -276,6 +329,15 @@ class RunnerCase(unittest.TestCase):
         path = self.fake / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def log_count(self, event: str, **fields: object) -> int:
+        """How many times the runner logged exactly this event with these fields."""
+        return self.log.named(event).count({"event": event, **fields})
+
+    def proxy_record(self, name: str) -> dict[str, object]:
+        """What the fake proxy `name` kept of the secret it read from stdin: its SHA-256 and whether it was
+        exposed."""
+        return json.loads((self.fake / f"proxy-{name}.json").read_text())
+
     def workload_runs(self, entrypoint: str) -> list[list[str]]:
         """The `docker run` commands that ran this entrypoint."""
         return [call for call in self.calls() if call[0] == "run" and entrypoint in call]
@@ -305,10 +367,11 @@ class RunnerCase(unittest.TestCase):
         wait_for(lambda: views.append(self.call("GET", f"{path}/latest")[1]) or views[-1]["status"] != "running")
         return views[-1]
 
-    def build(self, specification: str = "# Bakery\n") -> str:
-        """Start a build and return its ID."""
+    def build(self, specification: str = "# Bakery\n", api_key: str | None = None) -> str:
+        """Start a build, paid with api_key when one is given, and return its ID."""
         build_id = str(uuid.uuid4())
-        status, _ = self.call("PUT", f"/builds/{build_id}", {"specification": specification})
+        body = {"specification": specification} | ({} if api_key is None else {"api_key": api_key})
+        status, _ = self.call("PUT", f"/builds/{build_id}", body)
         self.assertEqual(status, 202)
         return build_id
 

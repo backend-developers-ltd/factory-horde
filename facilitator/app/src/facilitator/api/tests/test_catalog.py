@@ -16,7 +16,10 @@ LAYMAN = {
 BYOK = {
     "code": "byok",
     "label": "Bring your own key",
-    "description": "Paste an API key from your AI provider. The factory uses it for this build only.",
+    "description": (
+        "Paste a Claude subscription token from claude setup-token, or an API key from Claude Console. "
+        "The factory uses it for this build only."
+    ),
     "requires_api_key": True,
 }
 FREE = {

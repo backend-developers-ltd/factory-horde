@@ -201,9 +201,18 @@ conversations stay on the runner.
 
 - The specification is the accepted proposal's, followed by `## Additional details from the customer` and the
   brief changes recorded after a refusal, if any.
-- `api_key` is the [API key extension](#api-key-for-builds); the runner reads only `specification`.
+- `api_key` is the key that pays for the build, a Claude subscription token from `claude setup-token` or an
+  Anthropic API key from Claude Console (platform.claude.com), such as `sk-ant-api03-…`: the user's own (`byok`), or
+  `FREE_BUILD_API_KEY` for a staff user's `free` build. The facilitator never stores it. The runner gives it to an
+  inference proxy of the build's own, which sends it to Anthropic; the factory's container never receives it. The
+  runner tells the two apart by the `sk-ant-oat` prefix of a subscription token: the proxy sends a subscription
+  token as the `Authorization: Bearer` header and any other key as the `x-api-key` header. The runner keeps the key
+  only in memory, never on disk, in Docker's container configuration, in a status or in its log, and does not check
+  it in advance. A build without a key, or with a `null` or blank one, runs on the runner operator's Claude
+  subscription (`CLAUDE_CODE_OAUTH_TOKEN`), which every interview turn uses too. An `api_key` that is not a string
+  is answered with 400 `{"error": "api_key must be a string"}`.
 - Each payment starts a build under a new build ID. The runner answers 202, or 200 when the same request arrives
-  again, so a repeated request never starts a second build.
+  again, so a repeated request never starts a second build; the repeated request's key is ignored.
 
 | Runner answer | Facilitator reading | What the user sees |
 |---|---|---|
@@ -318,15 +327,6 @@ replies to the interview contract's author as well.
   factory gave no estimate.
 - **Needed:** the field in the interview contract and in the runner's reply check.
 
-### API key for builds
-
-- **In the facilitator:** `api_key` in `PUT /builds/{id}` is the LLM API key the build is paid with: the user's own
-  key (`byok`), or `FREE_BUILD_API_KEY` for a staff user's `free` build. The facilitator never stores it.
-- **With the runner today:** the runner reads only `specification` and neither uses nor stores the key. Every build
-  runs on the runner operator's Claude subscription (the runner's `CLAUDE_CODE_OAUTH_TOKEN`), so users are asked
-  for a key that pays for nothing.
-- **Needed:** a decision with the runner's author before customers use the facilitator.
-
 ### Run instructions
 
 - **In the facilitator:** a completed build's status may carry `run_instructions`, Markdown shown to the user next
@@ -363,8 +363,9 @@ contact tests need neither Docker nor a Claude subscription:
   with 400, with the runner's messages; an unknown path is answered with 404 `no such endpoint`.
   `factory/tests/test_runner_contract.py` sends such requests to the fake and to the real runner and compares the
   answers.
-- Like the runner, it ignores `api_key` and the `Authorization` header, and it never produces the extensions; tests
-  cover those in `factory/tests/test_wire.py` and through `MockFactoryContact`.
+- Like the runner, it answers 400 to a build whose `api_key` is not a string and ignores the `Authorization`
+  header. It never uses the key and never produces the extensions; tests cover those in `factory/tests/test_wire.py`
+  and through `MockFactoryContact`.
 
 Options: `--host` (default `127.0.0.1`), `--port` (8700), `--reply-seconds` (how long a turn takes, 2),
 `--build-seconds` (30) and `--no-interview`, which answers every turn with 404 like a runner whose image does not

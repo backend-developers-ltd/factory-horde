@@ -1,4 +1,5 @@
-# The runner's copy of the validator's inference proxy (envs/deployed/docker-compose.yml).
+# The runner's copy of the validator's inference proxy (envs/deployed/docker-compose.yml), sending a Claude
+# subscription token upstream: the runner's own in the shared proxy, or a customer's in a build's own proxy.
 {
 	admin off
 	auto_https off
