@@ -17,7 +17,7 @@ BYOK = {
     "code": "byok",
     "label": "Bring your own key",
     "description": (
-        "Paste a Claude subscription token, created with the claude setup-token command. "
+        "Paste a Claude subscription token from claude setup-token, or an API key from Claude Console. "
         "The factory uses it for this build only."
     ),
     "requires_api_key": True,

@@ -18,10 +18,11 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 from ..app import Runner
+from ..sandbox import PROXY_READY
 from ..settings import Settings
 
 IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
@@ -33,19 +34,25 @@ QUESTION = {
     "suggestions": ["Hours"],
 }
 
-# Records each call. A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines,
-# writes each [piece, times] of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan
-# names one, prints its `after` lines, writes its files into the mounted folders, then sleeps until its time is
-# up or `docker rm` removes it. A detached `docker run` (a proxy) writes the CLAUDE_CODE_OAUTH_TOKEN it got
-# into token-<name>.
+# Records each call, and touches token-variable-seen when its environment holds CLAUDE_CODE_OAUTH_TOKEN. A
+# workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines, writes each [piece, times] of
+# `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan names one, prints its `after`
+# lines, writes its files into the mounted folders, then sleeps until its time is up or `docker rm` removes it.
+# An interactive `docker run` (a proxy) reads its secret from stdin and keeps only its SHA-256 and whether the
+# secret was also in its arguments or environment, in proxy-<name>.json; then it says it is ready, unless the
+# FAKE_PROXY plan stalls it, and runs until `docker rm` removes it. Removing a proxy fails the plan's
+# `rm_failures` first times. `container inspect` finds a proxy until it is removed.
 FAKE_DOCKER = f"""#!{sys.executable}
-import json, os, sys, time
+import hashlib, json, os, sys, time
 from pathlib import Path
 
 args = sys.argv[1:]
 home = Path(os.environ["FAKE_DOCKER_DIR"])
 with (home / "calls.jsonl").open("a") as out:
     out.write(json.dumps(args) + "\\n")
+if "CLAUDE_CODE_OAUTH_TOKEN" in os.environ:
+    (home / "token-variable-seen").touch()
+proxy_plan = json.loads(os.environ.get("FAKE_PROXY", "{{}}"))
 if args[0] == "image":
     print("sha256:" + os.environ.get("FAKE_IMAGE_ID", "first"))
 elif args[0] == "create":
@@ -55,10 +62,27 @@ elif args[0] == "cp" and os.environ.get("FAKE_NO_INTERVIEW"):
     sys.exit("Error response from daemon: " + message)
 elif args[0] == "rm":
     for name in args[1:]:
+        failures = home / ("rm-failures-" + name)
+        failed = int(failures.read_text()) if failures.exists() else 0
+        if name.endswith("-proxy") and failed < proxy_plan.get("rm_failures", 0):
+            failures.write_text(str(failed + 1))
+            sys.exit("Error response from daemon: could not kill container " + name)
         (home / ("removed-" + name)).touch()
-elif args[0] == "run" and "--detach" in args:
+elif args[:2] == ["container", "inspect"]:
+    name = args[-1]
+    if (home / ("removed-" + name)).exists() or not (home / ("proxy-" + name + ".json")).exists():
+        sys.exit("Error response from daemon: No such container: " + name)
+    print(name)
+elif args[0] == "run" and "--interactive" in args:
     name = args[args.index("--name") + 1]
-    (home / ("token-" + name)).write_text(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", ""))
+    secret = sys.stdin.readline().removesuffix("\\n")
+    exposed = secret != "" and any(secret in text for text in [*args, *os.environ.values()])
+    record = {{"sha256": hashlib.sha256(secret.encode()).hexdigest(), "exposed": exposed}}
+    (home / ("proxy-" + name + ".json")).write_text(json.dumps(record))
+    if not proxy_plan.get("stall"):
+        print({PROXY_READY!r}, flush=True)
+    while not (home / ("removed-" + name)).exists():
+        time.sleep(0.05)
 elif args[0] == "run":
     name = args[args.index("--name") + 1]
     interview = args[args.index("--entrypoint") + 1].endswith("interview")
@@ -169,6 +193,15 @@ class RunnerCase(unittest.TestCase):
         """Every docker command so far, as its arguments."""
         path = self.fake / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def log_count(self, **entry: object) -> int:
+        """How many times the runner logged exactly this entry, its event first."""
+        return cast(io.StringIO, sys.stdout).getvalue().count(json.dumps(entry))
+
+    def proxy_record(self, name: str) -> dict[str, object]:
+        """What the fake proxy `name` kept of the secret it read from stdin: its SHA-256 and whether it was
+        exposed."""
+        return json.loads((self.fake / f"proxy-{name}.json").read_text())
 
     def workload_runs(self, entrypoint: str) -> list[list[str]]:
         """The `docker run` commands that ran this entrypoint."""

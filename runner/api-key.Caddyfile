@@ -1,0 +1,26 @@
+# A build's own inference proxy, for a customer who pays with a Claude Console API key: the routes of the
+# runner's Caddyfile, but the key goes upstream as x-api-key instead of a subscription token.
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	handle /healthz {
+		respond "ok" 200
+	}
+	handle /v1/messages* {
+		reverse_proxy https://api.anthropic.com {
+			header_up -Authorization
+			header_up x-api-key {env.ANTHROPIC_API_KEY}
+			# The factory's Claude Code runs on a placeholder subscription token, so it may ask for the
+			# oauth-YYYY-MM-DD beta, which a request with an API key must not carry.
+			header_up anthropic-beta "\s*oauth-[0-9-]+\s*(,|$)" ""
+			header_up anthropic-beta ",\s*$" ""
+			flush_interval -1
+		}
+	}
+	handle {
+		respond 404
+	}
+}

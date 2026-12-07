@@ -1,11 +1,14 @@
 """Builds through the runner's HTTP API."""
 
 import json
+import threading
 import time
 import uuid
 import zipfile
 from io import BytesIO
+from unittest.mock import patch
 
+from ..builds import Build
 from .harness import IMAGE, RunnerCase, wait_for
 
 
@@ -45,6 +48,30 @@ class BuildTests(RunnerCase):
         answer = self.call("PUT", f"/builds/{build_id}", {"specification": "# Bakery\n", "api_key": 7})
         self.assertEqual(answer, (400, {"error": "api_key must be a string"}))
         self.assertEqual(self.call("GET", f"/builds/{build_id}")[0], 404)
+
+    def test_build_whose_worker_cannot_start_fails_and_drops_its_key(self):
+        self.start()
+        build_id = str(uuid.uuid4())
+        body = {"specification": "# Bakery\n", "api_key": "sk-ant-api03-dummy-customer-key"}
+        error = "the runner could not start the build"
+        refused: list[Build] = []
+
+        class Unstartable:
+            def __init__(self, *, target: object, args: tuple[Build], daemon: bool):
+                refused.append(args[0])
+
+            def start(self) -> None:
+                raise RuntimeError("can't start new thread")
+
+        with patch.object(threading, "Thread", Unstartable):
+            self.assertEqual(self.runner.builds.put(build_id, body), (500, {"error": error}))
+        [build] = refused
+        self.assertIsNone(build.api_key)
+        saved = json.loads((self.root / "data" / "builds" / build_id / "status.json").read_text())
+        self.assertEqual((saved["status"], saved["error"]), ("failed", error))
+        status, view = self.call("PUT", f"/builds/{build_id}", body)
+        self.assertEqual((status, view["status"], view["error"]), (200, "failed", error))
+        self.assertEqual(self.workload_runs("/usr/local/bin/factory-horde-factory"), [])
 
     def test_build_that_cannot_be_delivered_fails(self):
         cases: dict[str, tuple[dict[str, object], str]] = {

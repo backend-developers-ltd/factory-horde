@@ -4,12 +4,14 @@ import os
 import subprocess
 import threading
 import time
-from collections.abc import Mapping
+from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
+from typing import IO, cast
 
 from .log import log
 
-CADDYFILE = Path(__file__).resolve().parent / "Caddyfile"
+HERE = Path(__file__).resolve().parent
 # caddy:2.11.9, the image the validator's inference proxy uses.
 PROXY_IMAGE = "docker.io/library/caddy@sha256:e40b94d0a43b5ff69cb20568d73f10c70703df7b0ffc2298eb3d723cdc9d0bd1"
 INTERVIEW = "/usr/local/bin/factory-horde-interview"
@@ -19,35 +21,140 @@ FACTORY = "/usr/local/bin/factory-horde-factory"
 LABEL = "fh-runner"
 # As the validator's executor does: the network's gateway gives the workload no route out.
 ISOLATED_GATEWAY = "com.docker.network.bridge.gateway_mode_ipv4=isolated"
+# The proxies share the egress network, whose bridge keeps them from reaching each other.
+NO_ICC = "com.docker.network.bridge.enable_icc=false"
+# A proxy prints this once it has read its secret, right before it becomes Caddy.
+PROXY_READY = "fh-runner-proxy-ready"
+# The shared proxy's start; a build's own proxy starts within the build's time limit instead.
+PROXY_START_SECONDS = 120
+# A workload's proxy is removed this many times at most when its run ends, then in the background until Docker
+# confirms it gone, every PROXY_REMOVAL_SECONDS.
+PROXY_REMOVAL_ATTEMPTS = 3
+PROXY_REMOVAL_SECONDS = 2.0
+
+
+@dataclass(frozen=True)
+class ProxyKind:
+    """What a proxy runs: its Caddyfile, and the variable of the Caddy process its secret goes into."""
+
+    caddyfile: Path
+    variable: str
+
+
+# Holds a Claude subscription token, sent upstream as `Authorization: Bearer`: the runner's own in the shared
+# proxy, or a customer's in a build's own proxy.
+SUBSCRIPTION_PROXY = ProxyKind(HERE / "Caddyfile", "CLAUDE_CODE_OAUTH_TOKEN")
+# Holds a customer's Claude Console API key, sent upstream as `x-api-key`.
+API_KEY_PROXY = ProxyKind(HERE / "api-key.Caddyfile", "ANTHROPIC_API_KEY")
+# Claude subscription tokens from `claude setup-token` start with this; any other key is a Claude Console API key.
+SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
+
+
+def proxy_kind(api_key: str) -> ProxyKind:
+    """The proxy that sends a customer's key: a subscription token as a bearer token, any other key as an API key."""
+    return SUBSCRIPTION_PROXY if api_key.startswith(SUBSCRIPTION_TOKEN_PREFIX) else API_KEY_PROXY
 
 
 class DockerError(RuntimeError):
     """A Docker command the runner depends on failed."""
 
 
-def docker(
-    *arguments: str, check: bool = True, timeout: float = 600, env: Mapping[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    """Run one Docker CLI command and capture its text output; env replaces this process's environment for it.
+def docker_environment() -> dict[str, str]:
+    """This process's environment without the runner's token, for every Docker CLI call: none needs it."""
+    return {name: value for name, value in os.environ.items() if name != SUBSCRIPTION_PROXY.variable}
+
+
+def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subprocess.CompletedProcess[str]:
+    """Run one Docker CLI command and capture its text output.
 
     Raises:
         DockerError: The command failed and check is set.
     """
     result = subprocess.run(
-        ["docker", *arguments], capture_output=True, text=True, timeout=timeout, check=False, env=env
+        ["docker", *arguments], capture_output=True, text=True, timeout=timeout, check=False, env=docker_environment()
     )
     if check and result.returncode != 0:
         raise DockerError(f"docker {arguments[0]} failed: {(result.stderr or result.stdout).strip()[:500]}")
     return result
 
 
+class Proxy:
+    """One inference proxy, run by an attached `docker run` that hands it its secret on stdin.
+
+    Docker keeps a container's environment in its configuration, on disk and in `docker inspect`, so the secret
+    never goes there: the container's shell reads it from stdin into its own environment, prints PROXY_READY
+    and becomes Caddy. The secret is in no command line, no file and not in the Docker CLI's environment. The
+    output is read to its end, so Caddy never waits on it; `docker logs` still has it.
+    """
+
+    def __init__(self, name: str, kind: ProxyKind, secret: str, label: str, network: str):
+        self.name = name
+        script = (
+            f"read -r {kind.variable} && export {kind.variable} && echo {PROXY_READY}"
+            " && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"
+        )
+        command = ["docker", "run", "--interactive", "--rm", "--name", name, "--label", label, "--network", network]
+        command += ["--volume", f"{kind.caddyfile}:/etc/caddy/Caddyfile:ro", "--entrypoint", "/bin/sh"]
+        self._process = subprocess.Popen(
+            [*command, PROXY_IMAGE, "-c", script],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            env=docker_environment(),
+        )
+        self._ready = threading.Event()
+        self._ended = threading.Event()
+        self._output: deque[str] = deque(maxlen=10)
+        threading.Thread(target=self._follow, daemon=True).start()
+        try:
+            # Popen made both pipes.
+            with cast(IO[str], self._process.stdin) as stdin:
+                stdin.write(secret + "\n")
+        except BrokenPipeError:
+            pass  # docker run has already ended; wait_until_ready says so
+
+    def wait_until_ready(self, ends: float, stop: threading.Event) -> bool:
+        """Wait until the proxy holds its secret; False when ends (time.monotonic()) passes or stop is set first.
+
+        Raises:
+            DockerError: docker run ended before the proxy was ready.
+        """
+        while True:
+            # Read first: the output is read to its end before _ended is set.
+            ended = self._ended.is_set()
+            if self._ready.is_set():
+                return True
+            if ended:
+                raise DockerError(f"the inference proxy {self.name} did not start: {' '.join(self._output)[:500]}")
+            if stop.is_set() or time.monotonic() >= ends:
+                return False
+            self._ready.wait(0.1)
+
+    def reap(self) -> None:
+        """End and reap docker run; once Docker has removed the container, it has nothing left to do."""
+        self._process.kill()
+        self._process.wait()
+
+    def _follow(self) -> None:
+        with cast(IO[str], self._process.stdout) as output:
+            for line in output:
+                if line.strip() == PROXY_READY:
+                    self._ready.set()
+                elif not self._ready.is_set():
+                    self._output.append(line.strip())
+        self._ended.set()
+
+
 class Sandbox:
-    """One factory image behind the runner's own copy of the validator's inference proxy.
+    """One factory image behind the runner's own copies of the validator's inference proxy.
 
     Every workload gets an internal network of its own whose only other member is a proxy, so two
     customers' containers can never reach each other: the shared proxy with the runner's token, or one
-    started for that workload alone with a token of its own. Everything is named fh-runner-<owner>-... and
-    labelled fh-runner=<owner>; the owner identifies the runner's data folder.
+    started for that workload alone with a customer's subscription token or API key. The proxies reach
+    Anthropic through the runner's egress network, where they cannot reach each other. Everything is named
+    fh-runner-<owner>-... and labelled fh-runner=<owner>; the owner identifies the runner's data folder.
     """
 
     def __init__(self, image: str, owner: str):
@@ -55,15 +162,18 @@ class Sandbox:
         self.owner = owner
         self.label = f"{LABEL}={owner}"
         self.proxy = self.name("proxy")
+        self.egress = self.name("egress")
         self.image_id = ""
         self.interviews = False
+        self._shared: Proxy | None = None
 
     def name(self, *parts: str) -> str:
         """A Docker name of this runner's own."""
         return "-".join(("fh-runner", self.owner, *parts))
 
     def start(self) -> None:
-        """Remove what an earlier run left, get the image, look for its interview command, start the proxy.
+        """Remove what an earlier run left, get the image, look for its interview command, create the egress
+        network and start the shared proxy with the runner's CLAUDE_CODE_OAUTH_TOKEN.
 
         Only call this while holding the runner's lock: it removes this owner's containers.
 
@@ -73,13 +183,21 @@ class Sandbox:
         self.stop()
         self.image_id = self._prepare_image()
         self.interviews = self._has_interview()
-        self._start_proxy(self.proxy)
+        docker("network", "create", "--label", self.label, "--opt", NO_ICC, self.egress)
+        token = os.environ.get(SUBSCRIPTION_PROXY.variable, "")
+        self._shared = Proxy(self.proxy, SUBSCRIPTION_PROXY, token, self.label, self.egress)
+        if not self._shared.wait_until_ready(time.monotonic() + PROXY_START_SECONDS, threading.Event()):
+            raise DockerError(f"the inference proxy did not start within {PROXY_START_SECONDS} s")
 
     def stop(self) -> None:
-        """Remove every container and network of this owner, from this run or an earlier one."""
+        """Remove every container and network of this owner, from this run or an earlier one, containers first,
+        and reap the shared proxy's docker run."""
         names = docker("ps", "--all", "--quiet", "--filter", f"label={self.label}", check=False).stdout.split()
         if names:
             docker("rm", "--force", *names, check=False)
+        if self._shared is not None:
+            self._shared.reap()
+            self._shared = None
         networks = docker("network", "ls", "--quiet", "--filter", f"label={self.label}", check=False).stdout.split()
         if networks:
             docker("network", "rm", *networks, check=False)
@@ -92,29 +210,31 @@ class Sandbox:
         log_path: Path,
         timeout: float,
         stop: threading.Event | None = None,
-        token: str | None = None,
+        api_key: str | None = None,
     ) -> tuple[int, bool]:
         """Run one container of the image to its end, keeping its output in log_path.
 
-        With a token, the workload gets a proxy of its own, `<name>-proxy`, holding that token instead of
-        the shared one, and it is removed when the run ends. timeout counts from this call, so starting that
-        proxy and setting up the network are part of it. Once it passes or stop is set, the container is
-        removed, retrying while Docker may still be creating it. When the time is up before the container
-        starts, none starts (exit code -1). Returns the exit code and whether the time ran out.
+        With an api_key, a customer's Claude subscription token or Claude Console API key, the workload gets a
+        proxy of its own, `<name>-proxy`, of the kind proxy_kind chooses, which sends that key instead of the
+        runner's token and is removed when the run ends. timeout counts from this call, so starting that proxy and
+        setting up the network are part of it. Once it passes or stop is set, the container is removed, retrying
+        while Docker may still be creating it. When the time is up before the container starts, or stop is set
+        while that proxy starts, none starts (exit code -1). Returns the exit code and whether the time ran out.
 
         Raises:
             DockerError: The workload's proxy could not be started or its network created.
         """
         ends = time.monotonic() + timeout
         stop = stop or threading.Event()
-        proxy = self.proxy if token is None else f"{name}-proxy"
+        if api_key is None:
+            return self._run_behind(self.proxy, name, entrypoint, mounts, log_path, ends, stop)
+        proxy = Proxy(f"{name}-proxy", proxy_kind(api_key), api_key, self.label, self.egress)
         try:
-            if token is not None:
-                self._start_proxy(proxy, token)
-            return self._run_behind(proxy, name, entrypoint, mounts, log_path, ends, stop)
+            if not proxy.wait_until_ready(ends, stop):
+                return -1, not stop.is_set()
+            return self._run_behind(proxy.name, name, entrypoint, mounts, log_path, ends, stop)
         finally:
-            if token is not None:
-                docker("rm", "--force", proxy, check=False)
+            self._remove_proxy(proxy)
 
     def _run_behind(
         self,
@@ -139,7 +259,7 @@ class Sandbox:
             command = self._command(name, network, entrypoint, mounts)
             with (
                 log_path.open("wb") as output,
-                subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT) as process,
+                subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, env=docker_environment()) as process,
             ):
                 timed_out = threading.Event()
 
@@ -214,6 +334,35 @@ class Sandbox:
             time.sleep(0.5)
         log("network_not_removed", network=network)
 
+    def _remove_proxy(self, proxy: Proxy) -> None:
+        """Remove a workload's proxy and reap its docker run. While Docker does not confirm the proxy gone, it may
+        still hold its key, so after PROXY_REMOVAL_ATTEMPTS a background thread keeps trying."""
+        for attempt in range(PROXY_REMOVAL_ATTEMPTS):
+            if attempt:
+                time.sleep(PROXY_REMOVAL_SECONDS)
+            if self._removed(proxy):
+                return
+        threading.Thread(target=self._keep_removing, args=(proxy,), daemon=True).start()
+
+    def _keep_removing(self, proxy: Proxy) -> None:
+        while True:
+            time.sleep(PROXY_REMOVAL_SECONDS)
+            if self._removed(proxy):
+                return
+
+    def _removed(self, proxy: Proxy) -> bool:
+        """Remove the proxy's container; True once Docker confirms it is gone and its docker run is reaped."""
+        try:
+            docker("rm", "--force", proxy.name, check=False, timeout=60)
+            found = docker("container", "inspect", "--format", "{{.Id}}", proxy.name, check=False, timeout=60)
+        except subprocess.TimeoutExpired, OSError:
+            found = None
+        if found is not None and found.returncode != 0 and "No such container" in found.stderr:
+            proxy.reap()
+            return True
+        log("proxy_not_removed", proxy=proxy.name)
+        return False
+
     def _prepare_image(self) -> str:
         found = docker("image", "inspect", "--format", "{{.Id}}", self.image, check=False)
         if found.returncode != 0:
@@ -247,6 +396,7 @@ class Sandbox:
                 text=True,
                 timeout=120,
                 check=False,
+                env=docker_environment(),
             )
         finally:
             docker("rm", "--force", probe, check=False)
@@ -256,25 +406,3 @@ class Sandbox:
         if "Could not find the file" in found.stderr:
             return False
         raise DockerError(f"could not look inside {self.image}: {found.stderr.strip()[:500]}")
-
-    def _start_proxy(self, name: str, token: str | None = None) -> None:
-        """A copy of the validator's inference proxy, holding token or else the runner's own. It reaches
-        Anthropic through Docker's default network; each workload's network connects it as `inference-proxy`.
-        """
-        # The token reaches the proxy through the Docker CLI's environment, never through the command line.
-        environment = None if token is None else {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token}
-        volume = f"{CADDYFILE}:/etc/caddy/Caddyfile:ro"
-        docker(
-            "run",
-            "--detach",
-            "--name",
-            name,
-            "--label",
-            self.label,
-            "--env",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "--volume",
-            volume,
-            PROXY_IMAGE,
-            env=environment,
-        )
