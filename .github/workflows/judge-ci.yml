@@ -1,0 +1,96 @@
+name: Judge CI
+
+# Pull requests run this when they change these paths; every push to master runs it.
+on:
+  pull_request:
+    paths:
+      - 'judge/**'
+      - 'executor/**'
+      - 'spec/**'
+      - 'localnet/fixtures/behavioral/**'
+      - 'validator/pyproject.toml'
+      - 'validator/uv.lock'
+      - 'ruff.toml'
+      - 'pyrightconfig.json'
+      - '.github/workflows/judge-ci.yml'
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_LOCKED: '1'
+
+# judge/ has no uv project of its own: it uses the validator's environment and the root ruff.toml and
+# pyrightconfig.json. The container tests also cover the executor's sandbox and the fixture sites.
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          working-directory: validator
+          cache-suffix: validator
+      - name: Install dependencies
+        id: sync
+        run: uv sync --project validator
+      # Every check runs once dependencies are installed, so that one failure does not hide another.
+      - name: Lint
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run --project validator ruff check --output-format=github judge
+      - name: Check formatting
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run --project validator ruff format --check --diff judge
+      - name: Type check
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run --project validator basedpyright judge
+      - name: Test
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run --project validator pytest -q --tb=short -r fE judge
+
+  containers:
+    name: Container tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Upgrade runner CA certificates
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --only-upgrade ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=docker.io/moby/buildkit@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c # v0.34.1
+      # The browser tests drive Chromium in a judge image built from this commit.
+      - name: Build the judge image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: judge
+          platforms: linux/amd64
+          load: true
+          tags: factory-horde-judge:ci
+          cache-from: type=gha,scope=judge-ci
+          # Only master writes the cache, which every pull request can read.
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=judge-ci' || '' }}
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          working-directory: validator
+          cache-suffix: validator
+      - run: uv sync --project validator
+      # Tests that need a proxy network (FH_TEST_PROXY_NETWORK, FH_TEST_REGISTRY_NETWORK) stay skipped.
+      - name: Test
+        env:
+          FH_RUNNER_IMAGE_TEST: '1'
+          FH_RUNNER_BROWSER_IMAGE: factory-horde-judge:ci
+        run: |
+          uv run --project validator pytest -q --tb=short -r fEs \
+            executor/test_application_runner.py judge/test_website_judging.py localnet/fixtures/behavioral/test_sites.py

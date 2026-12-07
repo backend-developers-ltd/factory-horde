@@ -22,6 +22,11 @@ uv run basedpyright
 uv run pytest -q --tb=line -r f
 ```
 
+Run them inside `validator/` or `miner/`. For `executor/`, `installer/`, `judge/`, `localnet/` and `runner/`, which have
+no uv project of their own, run them from the repository root in the validator's environment (`uv run --project
+validator ruff check <folder>`, and likewise for the others). The rules are shared: the root `ruff.toml` and
+`pyrightconfig.json`, which the projects extend. CI runs these gates for every part a pull request changes.
+
 Never loosen any basedpyright rules – globally or locally.
 
 ## Code style

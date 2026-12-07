@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from pydantic import BaseModel
+
 from validator.records import (
     CohortMember,
     Deadlines,

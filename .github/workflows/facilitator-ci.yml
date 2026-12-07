@@ -1,17 +1,14 @@
-name: Facilitator
+name: Facilitator CI
 
+# Pull requests run this when they change these paths; every push to master runs it.
 on:
   push:
-    branches: [master, main]
-    paths:
-      - 'facilitator/**'
-      - 'runner/**'
-      - '.github/workflows/facilitator.yml'
+    branches: [master]
   pull_request:
     paths:
       - 'facilitator/**'
       - 'runner/**'
-      - '.github/workflows/facilitator.yml'
+      - '.github/workflows/facilitator-ci.yml'
 
 permissions:
   contents: read

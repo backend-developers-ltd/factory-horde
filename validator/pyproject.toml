@@ -47,33 +47,10 @@ dev = [
 ]
 
 [tool.ruff]
-line-length = 120
-target-version = "py314"
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "TC005"]
-preview = true
-explicit-preview-rules = true
-extend-select = ["DOC501"]
-
-[tool.ruff.lint.per-file-ignores]
-"__init__.py" = ["I", "F401"]
+# The repository's shared rules (ruff.toml at the root).
+extend = "../ruff.toml"
 
 [tool.pytest.ini_options]
 filterwarnings = [
     "error::pytest.PytestUnhandledThreadExceptionWarning",
 ]
-
-[tool.basedpyright]
-pythonVersion = "3.14"
-typeCheckingMode = "strict"
-include = ["src", "tests"]
-verboseOutput = true
-useLibraryCodeForTypes = true
-reportMissingTypeStubs = "warning"
-reportUndefinedVariable = "error"
-reportUnusedImport = "warning"
-reportExplicitAny = "none"
-venvPath = "."
-venv = ".venv"
-extraPaths = ["src", ".venv/lib/python3.14/site-packages", ".."]

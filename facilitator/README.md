@@ -631,8 +631,8 @@ The restore runs in a single transaction: if any step fails, the database is lef
 
 Before running tests locally, follow [Setup development environment](#setup-development-environment) through the Docker Compose startup step.
 
-CI runs from the repository root's `.github/workflows/facilitator.yml` on changes under `facilitator/` and
-`runner/`: the nox sessions below, the web client's `npm run lint`, `npm run typecheck`, `npm test` and
+CI runs from the repository root's `.github/workflows/facilitator-ci.yml` on pull requests that change
+`facilitator/` or `runner/`, and on every push to `master`: the nox sessions below, the web client's `npm run lint`, `npm run typecheck`, `npm test` and
 `npm run build`, and the `check_production` image build.
 
 `factory/tests/test_runner_contract.py`, part of the backend tests, drives `HttpFactoryContact` against the real
@@ -668,4 +668,4 @@ npm run build
 
 Skeleton of this project was generated using [cookiecutter-rt-django](https://github.com/reef-technologies/cookiecutter-rt-django).
 Template updates are applied by hand: run `cruft update` in `facilitator/` to update the project to the latest version of the template with all current bugfixes and [features](https://github.com/reef-technologies/cookiecutter-rt-django/blob/master/features.md).
-The template's `.github` directory is skipped (`skip` in `.cruft.json`): workflows only run from the repository root, where `.github/workflows/facilitator.yml` and `.github/dependabot.yml` replace it.
+The template's `.github` directory is skipped (`skip` in `.cruft.json`): workflows only run from the repository root, where `.github/workflows/facilitator-ci.yml` and `.github/dependabot.yml` replace it.

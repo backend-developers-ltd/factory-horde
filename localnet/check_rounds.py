@@ -142,10 +142,10 @@ def main() -> None:
         subprocess.run(["docker", "restart", "--time", "1", name], check=True, capture_output=True)
         print("PASS: restarted application immediately after factory request publication", flush=True)
         wait_for(
-            lambda: sum(
-                (status := rounds.status(job)) is not None and status.execution == "running" for job in factories
-            )
-            == slots,
+            lambda: (
+                sum((status := rounds.status(job)) is not None and status.execution == "running" for job in factories)
+                == slots
+            ),
             "Factories did not run concurrently in every executor slot",
             60,
         )

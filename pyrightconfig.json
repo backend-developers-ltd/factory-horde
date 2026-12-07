@@ -1,0 +1,29 @@
+// Shared basedpyright rules, extended by validator/ and miner/ (each has its own pyrightconfig.json, because
+// basedpyright prefers any pyrightconfig.json above a pyproject.toml). As a project, this file checks the
+// folders without a uv project of their own in the validator's environment.
+{
+  "include": ["executor", "installer", "judge", "localnet", "runner"],
+  "exclude": [
+    "**/__pycache__",
+    "**/.*",
+    // Factory-written code, never part of the repository.
+    "runner/data",
+    // These use the localnet chain SDK: CI checks them in the miner's environment with its bootstrap group.
+    "localnet/bootstrap.py",
+    "localnet/check_weights.py",
+    // Sample submissions that controls emit as they are; judges evaluate them, so they stay unannotated.
+    "localnet/fixtures/behavioral/library.py",
+    "localnet/fixtures/behavioral/main.py"
+  ],
+  "pythonVersion": "3.14",
+  "typeCheckingMode": "strict",
+  "verboseOutput": true,
+  "useLibraryCodeForTypes": true,
+  "reportMissingTypeStubs": "warning",
+  "reportUndefinedVariable": "error",
+  "reportUnusedImport": "warning",
+  "reportExplicitAny": "none",
+  "venvPath": "validator",
+  "venv": ".venv",
+  "extraPaths": ["validator/src"]
+}

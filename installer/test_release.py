@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -20,6 +21,9 @@ import pytest
 from . import release
 
 REPO = Path(__file__).resolve().parents[1]
+# Hosts run the executor with /usr/bin/python3.14; the tests use the Python 3.14 running them, by its canonical
+# path, as the updater requires of any configured EXECUTOR_PYTHON.
+PYTHON = str(Path(sys.executable).resolve())
 
 
 @pytest.fixture
@@ -74,7 +78,7 @@ def test_validation_failures_leave_installed_executor_untouched(source: Path, tm
         "FACTORY_HORDE_DATA_ROOT": str(destination / "data"),
         "EXECUTOR_USER": "operator",
         "EXECUTOR_GROUP": "operator",
-        "EXECUTOR_PYTHON": "/usr/bin/python3.14",
+        "EXECUTOR_PYTHON": PYTHON,
     }
     installation = release.Installation(
         "factory-horde-test", "factory-horde-test", False, release.Selection("snapshot", source.as_uri()), config
@@ -128,7 +132,7 @@ def test_overlapping_cli_update_exits_busy_without_mutation(tmp_path: Path) -> N
     destination = tmp_path / "installation"
     with release.update_lock(destination):
         result = subprocess.run(
-            ["/usr/bin/python3.14", "-I", str(REPO / "installer/release.py"), "update", str(destination)],
+            [PYTHON, "-I", str(REPO / "installer/release.py"), "update", str(destination)],
             text=True,
             capture_output=True,
             check=False,
@@ -177,7 +181,7 @@ def test_symlink_destinations_and_unsafe_system_names_are_rejected(tmp_path: Pat
 def test_installed_executor_needs_no_package_environment(source: Path) -> None:
     executable = source / "executor/executor.py"
     result = subprocess.run(
-        ["/usr/bin/python3.14", "-I", str(executable), "--protocol-version"],
+        [PYTHON, "-I", str(executable), "--protocol-version"],
         capture_output=True,
         text=True,
         check=True,
@@ -188,7 +192,9 @@ def test_installed_executor_needs_no_package_environment(source: Path) -> None:
 
 def test_clean_localnet_configuration_generates_isolated_paths_and_distinct_tokens(tmp_path: Path) -> None:
     path = tmp_path / "operator.env"
-    path.write_text("ENVIRONMENT=localnet\nNETUID=2\nBITTENSOR_NETWORK=ws://subtensor:9944\n")
+    path.write_text(
+        f"ENVIRONMENT=localnet\nNETUID=2\nBITTENSOR_NETWORK=ws://subtensor:9944\nEXECUTOR_PYTHON={PYTHON}\n"
+    )
     config = release.configuration(path, tmp_path / "installation", application=True, localnet=True)
     assert config["HOST_WALLET_DIR"] == str(tmp_path / "installation/wallets")
     assert config["FACTORY_HORDE_DATA_ROOT"] == str(tmp_path / "installation/data")
@@ -221,7 +227,7 @@ def test_retry_finishes_pending_activation(
     destination = tmp_path / "installed"
     destination.mkdir()
     env = destination / ".env"
-    env.write_text("ENVIRONMENT=localnet\nNETUID=2\nBITTENSOR_NETWORK=ws://subtensor:9944\n")
+    env.write_text(f"ENVIRONMENT=localnet\nNETUID=2\nBITTENSOR_NETWORK=ws://subtensor:9944\nEXECUTOR_PYTHON={PYTHON}\n")
     config = release.configuration(env, destination, application=True, localnet=True)
     env.write_bytes(release.environment(config))
     installation = release.Installation(
@@ -327,7 +333,7 @@ def test_retry_activates_application_after_assets_already_match(
     destination = tmp_path / "installed"
     destination.mkdir()
     env = destination / ".env"
-    env.write_text("ENVIRONMENT=localnet\nNETUID=2\nBITTENSOR_NETWORK=ws://subtensor:9944\n")
+    env.write_text(f"ENVIRONMENT=localnet\nNETUID=2\nBITTENSOR_NETWORK=ws://subtensor:9944\nEXECUTOR_PYTHON={PYTHON}\n")
     config = release.configuration(env, destination, application=True, localnet=True)
     env.write_bytes(release.environment(config))
     installation = release.Installation(
@@ -527,7 +533,7 @@ def test_update_command_hands_off_to_the_selected_updater(source: Path, tmp_path
     installation = {"service": "factory-horde-test", "project": "fh", "localnet": True, "selection": selection}
     (directory / "installation.json").write_text(json.dumps({**installation, "identity": {}}))
     result = subprocess.run(
-        ["/usr/bin/python3.14", "-I", str(REPO / "installer/release.py"), "update", str(directory)],
+        [PYTHON, "-I", str(REPO / "installer/release.py"), "update", str(directory)],
         text=True,
         capture_output=True,
         check=False,
@@ -574,6 +580,10 @@ def registry() -> Generator[str]:
         yield f"{address}/backend-developers-ltd/factory-horde-judge"
     finally:
         subprocess.run(["docker", "rm", "--force", name], capture_output=True, check=False)
+        # The updater pulled the published judges by digest; remove them with the registry.
+        pulled = docker("image", "ls", "--quiet", "--filter", f"reference={address}/*/*").split()
+        if pulled:
+            subprocess.run(["docker", "image", "rm", "--force", *pulled], capture_output=True, check=False)
 
 
 def publish_judge(repository: str, revision: str, content: str, workspace: Path) -> str:
@@ -683,7 +693,10 @@ def test_application_runs_the_judge_published_for_its_release(
     wallets = tmp_path / "wallets"
     wallets.mkdir()
     env = destination / ".env"
-    env.write_text(f"ENVIRONMENT=production\nNETUID=11\nBITTENSOR_NETWORK=ws://chain:9944\nHOST_WALLET_DIR={wallets}\n")
+    env.write_text(
+        f"ENVIRONMENT=production\nNETUID=11\nBITTENSOR_NETWORK=ws://chain:9944\nHOST_WALLET_DIR={wallets}\n"
+        f"EXECUTOR_PYTHON={PYTHON}\n"
+    )
     config = release.configuration(env, destination, application=True)
     env.write_bytes(release.environment(config))
     installation = release.Installation(
