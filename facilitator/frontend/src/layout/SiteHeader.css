@@ -13,6 +13,13 @@
   padding: 10px var(--gutter);
 }
 
+.site-header__identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
 .site-header__brand {
   display: inline-flex;
   align-items: center;
@@ -36,6 +43,30 @@
   -webkit-text-stroke: 0.6px currentColor;
 }
 
+.chain-badge {
+  padding: 2px 10px;
+  border: 1px solid;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.chain-badge--mainnet {
+  border-color: var(--color-mainnet-line);
+  background: var(--color-mainnet-soft);
+  color: var(--color-mainnet-text);
+}
+
+.chain-badge--refinery {
+  border-color: var(--color-refinery-line);
+  background: var(--color-refinery-soft);
+  color: var(--color-refinery-text);
+}
+
 .site-header__actions {
   display: flex;
   align-items: center;
@@ -56,5 +87,14 @@
 
   .site-header__wordmark {
     font-size: 28px;
+  }
+
+  .site-header__identity {
+    gap: 10px;
+  }
+
+  .chain-badge {
+    padding: 1px 8px;
+    font-size: 11px;
   }
 }
