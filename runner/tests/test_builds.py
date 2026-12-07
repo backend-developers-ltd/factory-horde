@@ -39,6 +39,13 @@ class BuildTests(RunnerCase):
         self.assertEqual(self.call("PUT", f"/builds/{build_id}", {"specification": "# Café\n"})[0], 409)
         self.assertEqual(len(self.workload_runs("/usr/local/bin/factory-horde-factory")), 1)
 
+    def test_api_key_that_is_not_a_string_is_refused(self):
+        self.start()
+        build_id = str(uuid.uuid4())
+        answer = self.call("PUT", f"/builds/{build_id}", {"specification": "# Bakery\n", "api_key": 7})
+        self.assertEqual(answer, (400, {"error": "api_key must be a string"}))
+        self.assertEqual(self.call("GET", f"/builds/{build_id}")[0], 404)
+
     def test_build_that_cannot_be_delivered_fails(self):
         cases: dict[str, tuple[dict[str, object], str]] = {
             "exit code": ({"exit": 3}, "the factory exited with code 3"),

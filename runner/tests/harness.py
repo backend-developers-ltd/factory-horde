@@ -36,7 +36,8 @@ QUESTION = {
 # Records each call. A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines,
 # writes each [piece, times] of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan
 # names one, prints its `after` lines, writes its files into the mounted folders, then sleeps until its time is
-# up or `docker rm` removes it.
+# up or `docker rm` removes it. A detached `docker run` (a proxy) writes the CLAUDE_CODE_OAUTH_TOKEN it got
+# into token-<name>.
 FAKE_DOCKER = f"""#!{sys.executable}
 import json, os, sys, time
 from pathlib import Path
@@ -55,7 +56,10 @@ elif args[0] == "cp" and os.environ.get("FAKE_NO_INTERVIEW"):
 elif args[0] == "rm":
     for name in args[1:]:
         (home / ("removed-" + name)).touch()
-elif args[0] == "run" and "--detach" not in args:
+elif args[0] == "run" and "--detach" in args:
+    name = args[args.index("--name") + 1]
+    (home / ("token-" + name)).write_text(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", ""))
+elif args[0] == "run":
     name = args[args.index("--name") + 1]
     interview = args[args.index("--entrypoint") + 1].endswith("interview")
     mounts = {{}}
@@ -124,6 +128,8 @@ class RunnerCase(unittest.TestCase):
         environment = {
             "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}",
             "FAKE_DOCKER_DIR": str(self.fake),
+            # Never the operator's real token, even in a fake.
+            "CLAUDE_CODE_OAUTH_TOKEN": "runner-token",
             "FAKE_TURN": json.dumps({"files": {"/output/reply.json": QUESTION}}),
             "FAKE_BUILD": json.dumps({"files": {"/output/index.html": "<h1>Bakery</h1>"}}),
         }
@@ -189,10 +195,11 @@ class RunnerCase(unittest.TestCase):
         wait_for(lambda: views.append(self.call("GET", f"{path}/latest")[1]) or views[-1]["status"] != "running")
         return views[-1]
 
-    def build(self, specification: str = "# Bakery\n") -> str:
-        """Start a build and return its ID."""
+    def build(self, specification: str = "# Bakery\n", api_key: str | None = None) -> str:
+        """Start a build, paid with api_key when one is given, and return its ID."""
         build_id = str(uuid.uuid4())
-        status, _ = self.call("PUT", f"/builds/{build_id}", {"specification": specification})
+        body = {"specification": specification} | ({} if api_key is None else {"api_key": api_key})
+        status, _ = self.call("PUT", f"/builds/{build_id}", body)
         self.assertEqual(status, 202)
         return build_id
 

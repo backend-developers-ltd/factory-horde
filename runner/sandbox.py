@@ -1,9 +1,10 @@
-"""Docker: the factory image, the inference proxy and one sandboxed container per call."""
+"""Docker: the factory image, the inference proxies and one sandboxed container per call."""
 
 import os
 import subprocess
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from .log import log
@@ -24,13 +25,17 @@ class DockerError(RuntimeError):
     """A Docker command the runner depends on failed."""
 
 
-def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subprocess.CompletedProcess[str]:
-    """Run one Docker CLI command and capture its text output.
+def docker(
+    *arguments: str, check: bool = True, timeout: float = 600, env: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run one Docker CLI command and capture its text output; env replaces this process's environment for it.
 
     Raises:
         DockerError: The command failed and check is set.
     """
-    result = subprocess.run(["docker", *arguments], capture_output=True, text=True, timeout=timeout, check=False)
+    result = subprocess.run(
+        ["docker", *arguments], capture_output=True, text=True, timeout=timeout, check=False, env=env
+    )
     if check and result.returncode != 0:
         raise DockerError(f"docker {arguments[0]} failed: {(result.stderr or result.stdout).strip()[:500]}")
     return result
@@ -39,8 +44,9 @@ def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subproc
 class Sandbox:
     """One factory image behind the runner's own copy of the validator's inference proxy.
 
-    Every workload gets an internal network of its own whose only other member is the proxy, so two
-    customers' containers can never reach each other. Everything is named fh-runner-<owner>-... and
+    Every workload gets an internal network of its own whose only other member is a proxy, so two
+    customers' containers can never reach each other: the shared proxy with the runner's token, or one
+    started for that workload alone with a token of its own. Everything is named fh-runner-<owner>-... and
     labelled fh-runner=<owner>; the owner identifies the runner's data folder.
     """
 
@@ -67,7 +73,7 @@ class Sandbox:
         self.stop()
         self.image_id = self._prepare_image()
         self.interviews = self._has_interview()
-        self._start_proxy()
+        self._start_proxy(self.proxy)
 
     def stop(self) -> None:
         """Remove every container and network of this owner, from this run or an earlier one."""
@@ -86,20 +92,46 @@ class Sandbox:
         log_path: Path,
         timeout: float,
         stop: threading.Event | None = None,
+        token: str | None = None,
     ) -> tuple[int, bool]:
         """Run one container of the image to its end, keeping its output in log_path.
 
-        timeout counts from this call, so setting up the network is part of it. Once it passes or stop is
-        set, the container is removed, retrying while Docker may still be creating it. When the time is up
-        before the container starts, none starts (exit code -1). Returns the exit code and whether the time
-        ran out.
+        With a token, the workload gets a proxy of its own, `<name>-proxy`, holding that token instead of
+        the shared one, and it is removed when the run ends. timeout counts from this call, so starting that
+        proxy and setting up the network are part of it. Once it passes or stop is set, the container is
+        removed, retrying while Docker may still be creating it. When the time is up before the container
+        starts, none starts (exit code -1). Returns the exit code and whether the time ran out.
+
+        Raises:
+            DockerError: The workload's proxy could not be started or its network created.
+        """
+        ends = time.monotonic() + timeout
+        stop = stop or threading.Event()
+        proxy = self.proxy if token is None else f"{name}-proxy"
+        try:
+            if token is not None:
+                self._start_proxy(proxy, token)
+            return self._run_behind(proxy, name, entrypoint, mounts, log_path, ends, stop)
+        finally:
+            if token is not None:
+                docker("rm", "--force", proxy, check=False)
+
+    def _run_behind(
+        self,
+        proxy: str,
+        name: str,
+        entrypoint: str,
+        mounts: dict[str, Path],
+        log_path: Path,
+        ends: float,
+        stop: threading.Event,
+    ) -> tuple[int, bool]:
+        """The rest of run, once the workload's proxy runs.
 
         Raises:
             DockerError: The workload's network could not be created.
         """
-        ends = time.monotonic() + timeout
-        stop = stop or threading.Event()
-        network = self._open_network(name)
+        network = self._open_network(name, proxy)
         try:
             remaining = ends - time.monotonic()
             if remaining <= 0:
@@ -127,7 +159,7 @@ class Sandbox:
                 stop.set()
                 watcher.join()
         finally:
-            self._close_network(network)
+            self._close_network(network, proxy)
         return code, timed_out.is_set()
 
     def _command(self, name: str, network: str, entrypoint: str, mounts: dict[str, Path]) -> list[str]:
@@ -150,8 +182,8 @@ class Sandbox:
             command += ["--mount", f"type=bind,src={source},dst={target}{readonly}"]
         return [*command, self.image_id]
 
-    def _open_network(self, workload: str) -> str:
-        """Create the workload's own internal network and connect the proxy to it.
+    def _open_network(self, workload: str, proxy: str) -> str:
+        """Create the workload's own internal network and connect its proxy to it.
 
         Raises:
             DockerError: The network could not be created or the proxy connected.
@@ -161,20 +193,20 @@ class Sandbox:
         created = docker(*create, check=False)
         if created.returncode != 0 and "already exists" in created.stderr:
             # Left by a call the runner could not clean up; this workload's name is held by its caller.
-            self._close_network(network)
+            self._close_network(network, proxy)
             created = docker(*create, check=False)
         if created.returncode != 0:
             raise DockerError(f"docker network create failed: {created.stderr.strip()[:500]}")
         try:
-            docker("network", "connect", "--alias", "inference-proxy", network, self.proxy)
+            docker("network", "connect", "--alias", "inference-proxy", network, proxy)
         except DockerError:
-            self._close_network(network)
+            self._close_network(network, proxy)
             raise
         return network
 
-    def _close_network(self, network: str) -> None:
+    def _close_network(self, network: str, proxy: str) -> None:
         """Disconnect the proxy and remove the network, waiting while Docker still removes the workload."""
-        docker("network", "disconnect", "--force", network, self.proxy, check=False)
+        docker("network", "disconnect", "--force", network, proxy, check=False)
         for _ in range(10):
             removed = docker("network", "rm", network, check=False)
             if removed.returncode == 0 or "not found" in removed.stderr:
@@ -225,16 +257,18 @@ class Sandbox:
             return False
         raise DockerError(f"could not look inside {self.image}: {found.stderr.strip()[:500]}")
 
-    def _start_proxy(self) -> None:
-        """A copy of the validator's inference proxy. It reaches Anthropic through Docker's default network;
-        each workload's network connects it as `inference-proxy`."""
-        # The token reaches the proxy from this process's environment, never through the command line.
+    def _start_proxy(self, name: str, token: str | None = None) -> None:
+        """A copy of the validator's inference proxy, holding token or else the runner's own. It reaches
+        Anthropic through Docker's default network; each workload's network connects it as `inference-proxy`.
+        """
+        # The token reaches the proxy through the Docker CLI's environment, never through the command line.
+        environment = None if token is None else {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token}
         volume = f"{CADDYFILE}:/etc/caddy/Caddyfile:ro"
         docker(
             "run",
             "--detach",
             "--name",
-            self.proxy,
+            name,
             "--label",
             self.label,
             "--env",
@@ -242,4 +276,5 @@ class Sandbox:
             "--volume",
             volume,
             PROXY_IMAGE,
+            env=environment,
         )

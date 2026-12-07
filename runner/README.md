@@ -1,6 +1,6 @@
 # FactoryHorde runner
 
-The runner lets the facilitator use a factory over HTTP. It runs one factory image's two commands, one container per call, with the same Docker flags as the [executor](../executor/executor.py) and behind its own copy of the inference proxy, so a customer gets exactly the commands that rounds run. It keeps each conversation's state folder and each build's files. It runs next to the facilitator, not on the validator host. It needs Python 3.14 or newer and Docker, nothing else, and starts from the repository root:
+The runner lets the facilitator use a factory over HTTP. It runs one factory image's two commands, one container per call, with the same Docker flags as the [executor](../executor/executor.py) and behind its own copy of the inference proxy, so a customer gets exactly the commands that rounds run. Interview turns, and builds that bring no Claude token of their own, run on the subscription of the runner's `CLAUDE_CODE_OAUTH_TOKEN`; a build that brings the customer's token runs on that one. It keeps each conversation's state folder and each build's files. It runs next to the facilitator, not on the validator host. It needs Python 3.14 or newer and Docker, nothing else, and starts from the repository root:
 
 ```sh
 export CLAUDE_CODE_OAUTH_TOKEN=...
@@ -16,7 +16,7 @@ RUNNER_IMAGE=ghcr.io/backend-developers-ltd/fh-miner-pipeline@sha256:... python3
 | `RUNNER_TURN_SECONDS`, `RUNNER_BUILD_SECONDS` | `180`, `3600` | Time limits for a turn and a build. |
 | `RUNNER_MAX_BUILDS` | `2` | Builds that run at once; the rest wait. |
 
-Every host that can reach the runner's address can run builds on its Claude subscription, and read or delete conversations and projects. A private address alone does not stop the other hosts on that network. When the facilitator's backend runs on another machine, also allow the port only from the backend's address with a firewall rule or security group, or reach the runner through an authenticated tunnel such as SSH or WireGuard.
+Every host that can reach the runner's address can run turns and builds on its Claude subscription, and read or delete conversations and projects. A private address alone does not stop the other hosts on that network. When the facilitator's backend runs on another machine, also allow the port only from the backend's address with a firewall rule or security group, or reach the runner through an authenticated tunnel such as SSH or WireGuard.
 
 ## Running on a server
 
@@ -70,7 +70,7 @@ The facilitator chooses every conversation and build ID, a canonical UUID. Error
 - `POST /conversations/{id}/turns` takes `conversation.json`, exactly as in [the interview contract](https://github.com/backend-developers-ltd/factory-horde-demo-miners/blob/master/README.md#the-interview-contract), starts one run of the interview command and answers 202 with the turn's status. 400: the conversation breaks the contract. 404: the image has no interview command, so build straight from the brief. 409: another turn of this conversation is still running; once `turns/latest` shows it `completed` or `failed`, the next turn is accepted. 503: the runner is stopping, so nothing starts.
 - `GET /conversations/{id}/turns/latest` answers the status of the conversation's latest turn; poll it every second or two. 404: the conversation has no turn.
 - `DELETE /conversations/{id}` deletes the conversation's state folder and its latest turn: 204, or 409 while a turn runs. After the 204, `turns/latest` answers 404.
-- `PUT /builds/{id}` with `{"specification": "..."}` starts the build command, as the validator does: 202. The same request again answers 200 without a second build; another specification under the same ID answers 409. 503: the runner is stopping, so no new build starts.
+- `PUT /builds/{id}` with `{"specification": "...", "api_key": "..."}` starts the build command, as the validator does: 202. `api_key` is optional: the customer's own Claude subscription token, which pays for the build's inference. Without it, or when it is `null` or blank, the runner's own token pays. The runner keeps the key only in memory until the build ends, never on disk, in a status or in its log; the `build_started` log line only says `paid_by` `customer` or `runner`. 400: `api_key` is not a string. The same request again answers 200 without a second build, whatever its key; another specification under the same ID answers 409. 503: the runner is stopping, so no new build starts.
 - `GET /builds/{id}` answers the build's status; poll it every few seconds.
 - `GET /builds/{id}/artifact` answers the project as a zip once the build is `completed`, otherwise 409.
 - `DELETE /builds/{id}` cancels a waiting or running build and answers its status.
@@ -116,13 +116,13 @@ Customer data stays in `RUNNER_DATA` until someone removes it, so count it in st
 
 ## Docker
 
-Every call runs in an internal Docker network of its own, created like the executor's per-job networks: the inference proxy is its only other member and its gateway gives no route out, so two customers' containers never reach each other. Docker's default address pools hold only a few dozen networks, so very many calls at once can fail until earlier ones end.
+Every call runs in an internal Docker network of its own, created like the executor's per-job networks: an inference proxy is its only other member and its gateway gives no route out, so two customers' containers never reach each other. Turns and builds without an `api_key` share the runner's proxy, `fh-runner-<owner>-proxy`, which holds the runner's token. A build with an `api_key` gets a proxy of its own, `fh-runner-<owner>-build-<id>-proxy`, holding the customer's token; it is the only other member of that build's network and is removed when the build ends. Starting it counts against the build's time limit. The factory container never gets a real token, only a placeholder and the proxy's address; a proxy gets its token through the Docker CLI's environment, never its command line. Docker's default address pools hold only a few dozen networks, so very many calls at once can fail until earlier ones end.
 
 Everything the runner creates in Docker is named `fh-runner-<owner>-…` and labelled `fh-runner=<owner>`, where the owner comes from `RUNNER_DATA`. At start and stop the runner removes only its own containers and networks, so runners with different data folders can share a host.
 
 ## Code and tests
 
-Each module of the package does one job: `sandbox` (Docker, the image and the proxy), `conversations` (turns and `/state`), `builds`, `files` (checking and zipping what a container left), `server` (the HTTP API), `settings`, and `app`, which wires them together. The offline tests live in `runner/tests/`, with a fake `docker` standing in for the factory. `runner/conftest.py` keeps pytest and IDEs from collecting anything under `runner/data/`, where factories write code that must never be imported on the host. CI runs these tests together with ruff and basedpyright on the package. Run the tests from the repository root:
+Each module of the package does one job: `sandbox` (Docker, the image and the proxies), `conversations` (turns and `/state`), `builds`, `files` (checking and zipping what a container left), `server` (the HTTP API), `settings`, and `app`, which wires them together. The offline tests live in `runner/tests/`, with a fake `docker` standing in for the factory. `runner/conftest.py` keeps pytest and IDEs from collecting anything under `runner/data/`, where factories write code that must never be imported on the host. CI runs these tests together with ruff and basedpyright on the package. Run the tests from the repository root:
 
 ```sh
 uv run --frozen --project validator pytest runner/tests -q

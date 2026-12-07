@@ -5,8 +5,9 @@ It uses only the standard library, so it also runs as a standalone script:
 
 Like the real runner, it runs each interview turn in the background and reports it through
 `turns/latest`, checks every conversation and reply against the interview contract, runs one turn per
-conversation at a time, answers 404 to turns when its factory cannot interview, and ignores the build
-request's `api_key` and the `Authorization` header. Its factory is scripted:
+conversation at a time, answers 404 to turns when its factory cannot interview, answers 400 to a build
+request whose `api_key` is neither missing, null nor a string, and ignores the `Authorization` header. It
+never uses the key. Its factory is scripted:
 
 - Interview: each turn takes `reply_duration`; the factory asks three generic questions with suggested
   answers, then proposes a plan, at once after `finish`. Tests can queue other outcomes of the factory's
@@ -215,6 +216,9 @@ class FakeRunner:
         specification = request.get("specification") if isinstance(request, dict) else None
         if not isinstance(specification, str) or not specification.strip():
             return HTTPStatus.BAD_REQUEST, {"error": "expected an object with a non-empty specification"}
+        api_key = request.get("api_key") if isinstance(request, dict) else None
+        if api_key is not None and not isinstance(api_key, str):
+            return HTTPStatus.BAD_REQUEST, {"error": "api_key must be a string"}
         with self.lock:
             build = self.builds.get(build_id)
             if build is not None:

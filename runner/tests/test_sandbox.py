@@ -1,6 +1,10 @@
 """How the runner uses Docker: one network per workload, and only its own containers."""
 
+import io
+import json
+import sys
 import uuid
+from typing import cast
 
 from ..app import Runner, RunnerBusy
 from ..sandbox import ISOLATED_GATEWAY
@@ -59,3 +63,40 @@ class SandboxTests(RunnerCase):
         self.assertTrue(
             self.runner.sandbox.name("build", str(uuid.uuid4())).startswith(f"fh-runner-{self.runner.settings.owner}-")
         )
+
+    def test_build_with_a_key_runs_behind_a_proxy_of_its_own_holding_it(self):
+        token = "customer-token-7f3a"
+        self.start()
+        build_id = self.build(api_key=f"  {token}\n")
+        self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
+        sandbox = self.runner.sandbox
+        container = sandbox.name("build", build_id)
+        proxy, network = f"{container}-proxy", f"{container}-net"
+        calls = self.calls()
+        [start] = [call for call in calls if call[0] == "run" and "--detach" in call and proxy in call]
+        connect = ["network", "connect", "--alias", "inference-proxy", network, proxy]
+        [run] = self.workload_runs("/usr/local/bin/factory-horde-factory")
+        self.assertLess(calls.index(start), calls.index(connect))
+        self.assertLess(calls.index(connect), calls.index(run))
+        self.assertNotIn(["network", "connect", "--alias", "inference-proxy", network, sandbox.proxy], calls)
+        self.assertEqual((self.fake / f"token-{proxy}").read_text(), token)
+        self.assertGreater(calls.index(["rm", "--force", proxy]), calls.index(run))
+        self.assertTrue((self.fake / f"removed-{proxy}").exists())
+        self.assertFalse(any(token in argument for call in calls for argument in call))
+        self.assertNotIn(token, (self.root / "data" / "builds" / build_id / "status.json").read_text())
+        self.assertNotIn(token, json.dumps(self.call("GET", f"/builds/{build_id}")[1]))
+        output = cast(io.StringIO, sys.stdout).getvalue()
+        self.assertNotIn(token, output)
+        self.assertIn('"paid_by": "customer"', output)
+
+    def test_build_without_a_key_uses_the_shared_proxy(self):
+        self.start()
+        build_id = self.build()
+        self.wait_until_finished(build_id)
+        sandbox = self.runner.sandbox
+        network = sandbox.name("build", build_id, "net")
+        self.assertIn(["network", "connect", "--alias", "inference-proxy", network, sandbox.proxy], self.calls())
+        self.assertEqual(
+            [call for call in self.calls() if call[0] == "run" and "--detach" in call and sandbox.proxy not in call], []
+        )
+        self.assertIn('"paid_by": "runner"', cast(io.StringIO, sys.stdout).getvalue())

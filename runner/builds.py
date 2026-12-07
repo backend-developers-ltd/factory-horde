@@ -99,6 +99,8 @@ class Build:
     error: str | None = None
     # Only ever replaced, never changed in place, so a view taken under the lock stays as it was.
     progress: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
+    # The customer's Claude token, kept only in memory until the run ends; None: the runner's own pays.
+    token: str | None = field(default=None, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
@@ -315,10 +317,15 @@ class Builds:
                         log("build_not_saved", build=build.id, error=str(error))
 
     def put(self, build_id: str, body: object) -> tuple[int, dict[str, object]]:
-        """PUT /builds/{id}."""
-        specification = cast(dict[str, object], body).get("specification") if isinstance(body, dict) else None
+        """PUT /builds/{id}. An optional api_key, the customer's Claude token, pays for a new build; a repeated
+        request's key is ignored."""
+        fields = cast(dict[str, object], body) if isinstance(body, dict) else {}
+        specification, key = fields.get("specification"), fields.get("api_key")
         if not isinstance(specification, str) or not specification.strip():
             return 400, {"error": "expected an object with a non-empty specification"}
+        if key is not None and not isinstance(key, str):
+            return 400, {"error": "api_key must be a string"}
+        token = (key or "").strip() or None
         digest = hashlib.sha256(specification.encode("utf-8")).hexdigest()
         with self._guard:
             try:
@@ -333,9 +340,10 @@ class Builds:
             if self._stopping:
                 return 503, {"error": "the runner is stopping"}
             build = self._create(build_id, specification, digest)
+            build.token = token
             self._builds[build_id] = build
         threading.Thread(target=self._run, args=(build,), daemon=True).start()
-        log("build_started", build=build_id)
+        log("build_started", build=build_id, paid_by="runner" if token is None else "customer")
         with build.lock:
             return 202, build.view()
 
@@ -437,9 +445,11 @@ class Builds:
         return build
 
     def _run(self, build: Build) -> None:
-        """Wait for a slot, run the build command, then zip /output for the customer."""
+        """Wait for a slot, run the build command, then zip /output for the customer, dropping the build's token
+        once it is over."""
         while not self._slots.acquire(timeout=1):
             if build.stop.is_set():
+                build.token = None
                 return
         try:
             with build.lock:
@@ -456,7 +466,7 @@ class Builds:
             follower.start()
             try:
                 code, timed_out = self.sandbox.run(
-                    container, FACTORY, mounts, log_path, self.settings.build_seconds, build.stop
+                    container, FACTORY, mounts, log_path, self.settings.build_seconds, build.stop, build.token
                 )
             finally:
                 follower.finish()
@@ -474,4 +484,5 @@ class Builds:
         except Exception as error:  # noqa: BLE001 - a build thread must always leave a final status
             build.finish("failed", f"the runner could not run the build: {error}")
         finally:
+            build.token = None
             self._slots.release()
