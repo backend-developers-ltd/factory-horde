@@ -33,10 +33,9 @@ function renderHeader() {
   return { header: screen.getByRole("banner"), queryClient, user };
 }
 
-/** The chain as read when no factory took the interview, with no factory in use. */
+/** The chain as read when it lists no factory and none was ever chosen. */
 function chainWithoutFactoryInUse(): ChainStatus {
-  const chain = chainFixture();
-  return { ...chain, factories: chain.factories.map((factory) => ({ ...factory, state: null })) };
+  return chainFixture({ factories: [] });
 }
 
 /** The cells of each factory row of the panel, in the order shown. */
@@ -166,12 +165,12 @@ describe("the factories panel", () => {
       "Refinery · subnet 11 · block 1\u202f234\u202f567, 2 min ago",
     );
     expect(factoryRows(panel)).toEqual([
-      ["5Dq1…k2P", "fh-miner-oneshot@9f8e7d…", "90%", "no interview"],
-      ["★5F3x…9aB", "fh-miner-pipeline@1a2b3c…", "5%", "in use"],
+      ["★5F3x…9aB", "fh-miner-pipeline@1a2b3c…", "90%", "in use"],
+      ["5Dq1…k2P", "fh-miner-oneshot@9f8e7d…", "5%", ""],
       ["5Hm7…w4Z", "fh-miner-openhands@44aa0b…", "5%", ""],
     ]);
     const rows = within(panel).getAllByRole("row").slice(1);
-    expect(rows.map((row) => row.classList.contains("chain-factories__row--in-use"))).toEqual([false, true, false]);
+    expect(rows.map((row) => row.classList.contains("chain-factories__row--in-use"))).toEqual([true, false, false]);
     expect(within(panel).getByText("5F3x…9aB")).toHaveAttribute("title", PIPELINE_FACTORY.miner_hotkey);
     expect(within(panel).getByText("fh-miner-pipeline@1a2b3c…")).toHaveAttribute("title", PIPELINE_FACTORY.image);
 

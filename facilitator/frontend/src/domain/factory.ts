@@ -7,9 +7,6 @@ const THIN_SPACE = "\u202f";
 
 const STATE_TEXTS: Record<FactoryState, string> = {
   in_use: "in use",
-  no_interview: "no interview",
-  preparing: "preparing",
-  failed: "failed",
 };
 
 /** A miner hotkey shortened to its first 4 and last 3 characters: `5F3x…9aB`. */
@@ -34,7 +31,7 @@ export function formatIncentive(incentive: number): string {
   return `${Math.round(incentive * 100)}%`;
 }
 
-/** The state of a factory in words; empty for a factory the facilitator never asked about. */
+/** The state of a factory in words; empty for a factory not in use. */
 export function factoryStateText(state: FactoryState | null): string {
   return state === null ? "" : STATE_TEXTS[state];
 }

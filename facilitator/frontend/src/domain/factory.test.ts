@@ -37,9 +37,6 @@ describe("formatIncentive", () => {
 describe("factoryStateText", () => {
   test.each([
     ["in_use", "in use"],
-    ["no_interview", "no interview"],
-    ["preparing", "preparing"],
-    ["failed", "failed"],
     [null, ""],
   ] as const)("writes %s as %j", (state, expected) => {
     expect(factoryStateText(state)).toBe(expected);

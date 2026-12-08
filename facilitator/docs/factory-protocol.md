@@ -100,16 +100,16 @@ get the image ready (pull it, then look for its interview command) before custom
 ### The factory in use
 
 With `CHAIN` set, the chain sync (`app/src/facilitator/chain/sync.py`, every `CHAIN_SYNC_INTERVAL` seconds on the
-`worker` queue) reads the subnet through Pylon and calls `prepare_factory` for its candidates, best incentive first:
+`worker` queue) reads the subnet through Pylon and makes the best candidate by incentive the factory in use:
 
-- `READY` and `interviews` → it becomes the factory in use; the walk stops
-- `READY` without interview → skipped (`no_interview`)
-- `FAILED` → skipped this time (`failed`); the next sync asks again, which starts a new attempt
-- `PREPARING` → the walk stops and the factory in use stays (`preparing`); a later sync finds it ready
-- any `FactoryError` → logged as a warning; the walk stops and the factory in use stays
+- it calls `prepare_factory` for that one only, so the runner gets its image ready before a customer's first turn
+- the answer never changes the choice: a factory that is `PREPARING`, `FAILED` or `READY` without interview is in
+  use all the same; a turn to a factory without interview command fails as
+  [404](#factories-that-do-not-interview-404) describes
+- `FAILED` is logged at info with the runner's error; the next sync asks again, which starts a new attempt
+- any `FactoryError` is logged as a warning and counted as `runner_failed`; the choice is stored anyway
 
-Candidates below the one chosen are never asked. The factory in use is stored in the database and stays until
-another one is chosen, also when the chain lists it no more.
+Without candidates the factory in use stays as it is, also when the chain lists it no more.
 
 - An interview turn names the factory in use at the moment its Celery task sends it, so a retry after a change goes
   to the new factory with an empty `/state`; the conversation is sent whole, so it goes on.
@@ -187,8 +187,9 @@ conversation again, all within the same wait. The earlier turn's reply is never 
 
 The runner answers 404 to the POST when its factory image has no interview command
 (`/usr/local/bin/factory-horde-interview`), and suggests building straight from the brief. The facilitator has no
-such flow: every factory it uses must interview, so the 404 means that the runner's `RUNNER_IMAGE`, or the factory
-the turn names (which a chain sync only chooses once the runner said it interviews), is the wrong image, such as the demo miners `oneshot` or `openhands`. The facilitator logs it at error level as
+such flow, so the 404 means that the runner's `RUNNER_IMAGE`, or the factory the turn names (with a chain followed,
+the chain's best factory, whether it interviews or not), has no interview command, such as the demo miners
+`oneshot` or `openhands`. The facilitator logs it at error level as
 `Factory runner's image cannot hold interviews`, with the runner's `error` in the `runner_explanation` field, and
 the user sees "The factory can't hold interviews right now. Try again later."
 

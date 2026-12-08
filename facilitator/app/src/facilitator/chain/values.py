@@ -31,9 +31,6 @@ class SubnetRead:
 
 
 class FactoryState(StrEnum):
-    """What the last sync learned about a factory on the chain; a factory it did not ask about has none."""
+    """A listed factory's state: the factory in use has one, the others none."""
 
     IN_USE = "in_use"
-    NO_INTERVIEW = "no_interview"
-    PREPARING = "preparing"
-    FAILED = "failed"

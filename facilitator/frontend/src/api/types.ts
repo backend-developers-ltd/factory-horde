@@ -146,8 +146,8 @@ export interface BuildFactory {
   image: string;
 }
 
-/** Why a factory is or is not in use; null when the facilitator never asked the runner about it. */
-export type FactoryState = "in_use" | "no_interview" | "preparing" | "failed";
+/** A listed factory's state: "in_use" for the factory in use, null for the others. */
+export type FactoryState = "in_use";
 
 export interface ChainFactory extends BuildFactory {
   /** The miner's share of the mechanism's incentive, from 0 to 1. */

@@ -1,9 +1,8 @@
 """Following the chain: reading its factories and choosing the factory in use.
 
-A sync reads the subnet, then asks the runner to get the candidates' images ready, best first, until one is ready
-and interviews; that one becomes the factory in use. A candidate still being prepared, or a runner that cannot be
-asked, ends the walk with the factory in use unchanged. The factory in use stays until another one is chosen, even
-when the chain lists it no more.
+A sync reads the subnet and makes the best candidate the factory in use, whatever the runner says about it; it asks
+the runner to get that factory's image ready before a customer's first turn. Without candidates the factory in use
+stays, even when the chain lists it no more.
 """
 
 from dataclasses import asdict, dataclass
@@ -43,14 +42,17 @@ def sync_chain() -> None:
         return
     candidates = _candidates(subnet)
     previous = _stored_state().factory_in_use
-    chosen, states, runner_failed = _walk(candidates)
-    in_use = chosen or previous
+    if candidates:
+        in_use: Factory | None = candidates[0].factory
+        runner_failed = not _prepare(candidates[0].factory)
+    else:
+        in_use, runner_failed = previous, False
     listed = [
         ListedFactory(
             miner_hotkey=candidate.factory.miner_hotkey,
             image=candidate.factory.image,
             incentive=candidate.incentive,
-            state=FactoryState.IN_USE if candidate.factory == in_use else states.get(candidate.factory),
+            state=FactoryState.IN_USE if candidate.factory == in_use else None,
         )
         for candidate in candidates
     ]
@@ -92,40 +94,26 @@ def _candidates(subnet: SubnetRead) -> list[Candidate]:
     return sorted(candidates, key=lambda candidate: (-candidate.incentive, candidate.factory.miner_hotkey))
 
 
-def _walk(candidates: list[Candidate]) -> tuple[Factory | None, dict[Factory, FactoryState], bool]:
-    """Ask the runner about the candidates, best first: the chosen factory, the states of those skipped or still
-    being prepared, and whether the runner failed."""
-    states: dict[Factory, FactoryState] = {}
-    contact = factory_providers.factory_contact()
-    for candidate in candidates:
-        factory = candidate.factory
-        try:
-            readiness = contact.prepare_factory(factory.image)
-        except FactoryError as error:
-            logger.warning(
-                "Factory runner could not prepare a factory; the factory in use stays",
-                miner_hotkey=factory.miner_hotkey,
-                image=factory.image,
-                error=repr(error),
-            )
-            return None, states, True
-        match readiness.status:
-            case FactoryReadinessStatus.READY if readiness.interviews:
-                return factory, states, False
-            case FactoryReadinessStatus.READY:
-                states[factory] = FactoryState.NO_INTERVIEW
-            case FactoryReadinessStatus.FAILED:
-                states[factory] = FactoryState.FAILED
-                logger.info(
-                    "Factory runner failed to prepare a factory",
-                    miner_hotkey=factory.miner_hotkey,
-                    image=factory.image,
-                    error=readiness.error,
-                )
-            case FactoryReadinessStatus.PREPARING:
-                states[factory] = FactoryState.PREPARING
-                return None, states, False
-    return None, states, False
+def _prepare(factory: Factory) -> bool:
+    """Ask the runner to get the factory's image ready; False when the runner could not be asked."""
+    try:
+        readiness = factory_providers.factory_contact().prepare_factory(factory.image)
+    except FactoryError as error:
+        logger.warning(
+            "Factory runner could not prepare the factory in use",
+            miner_hotkey=factory.miner_hotkey,
+            image=factory.image,
+            error=repr(error),
+        )
+        return False
+    if readiness.status == FactoryReadinessStatus.FAILED:
+        logger.info(
+            "Factory runner failed to prepare a factory",
+            miner_hotkey=factory.miner_hotkey,
+            image=factory.image,
+            error=readiness.error,
+        )
+    return True
 
 
 def _stored_state() -> ChainState:

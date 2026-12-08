@@ -177,6 +177,5 @@ As a user, I can see which chain the facilitator follows and which factory it us
 
 - Next to the logo I see the chain, its subnet and the factory in use, or that no factory is in use.
 - I can open a list of the factories on that chain, best first, with each one's share of the incentive and how recent the list is.
-- A factory ranked above the one in use says why it is not used.
 - My build's page, and its link, say which factory built it.
 - When no factory is in use, I am told so when I write to the factory or pay, and nothing I wrote is lost.

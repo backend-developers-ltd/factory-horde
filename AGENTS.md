@@ -26,7 +26,7 @@ This is a monorepo with three **independent** uv projects plus shared local-deve
   customer through the factory runner (API in `runner/README.md`; its use in
   `facilitator/docs/factory-protocol.md`), takes payment and delivers the build; its own `AGENTS.md` holds its
   rules and checks. With `CHAIN` set it follows that chain through a wallet-less Pylon (Compose profile `chain`)
-  and names to the runner the best factory by incentive whose image the runner reports ready and interviewing.
+  and names to the runner the best factory by incentive.
   It type-checks with mypy and the django-stubs plugin, as its template does, instead of basedpyright
 - `localnet/` — Local subtensor + pylon + bootstrap + miner fixtures for end-to-end development
 - `installer/` — rendered validator installer scripts (`install.sh`, `update_compose.sh`, `README.md`)

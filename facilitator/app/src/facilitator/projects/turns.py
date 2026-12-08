@@ -136,8 +136,8 @@ def _pending_project(project_id: UUID, turn_number: int) -> Project | None:
 def _log_failure(project_id: UUID, turn_number: int, error: FactoryError) -> None:
     context = {"project_id": str(project_id), "turn": turn_number, "error": repr(error)}
     if isinstance(error, FactoryNoInterviewError):
-        # Every factory the facilitator uses must interview, so the runner's configuration needs fixing. The
-        # runner's explanation tells a factory without an interview command from a wrong FACTORY_RUNNER_URL path.
+        # The factory named has no interview command (with a chain followed, it can be the chain's winner), or
+        # FACTORY_RUNNER_URL has a wrong path; the runner's explanation tells the two apart.
         logger.error("Factory runner's image cannot hold interviews", runner_explanation=str(error), **context)
     else:
         logger.warning("Factory interview turn failed", **context)

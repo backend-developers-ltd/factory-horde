@@ -56,11 +56,10 @@ The main flows:
 **Following the chain.** With `CHAIN` set, a beat task on the `worker` queue reads the subnet through Pylon
 every `CHAIN_SYNC_INTERVAL` seconds: the latest neurons with the incentive of `CHAIN_MECHANISM_ID`, and the
 commitments. Registered miners with incentive and exactly one valid FactoryHorde envelope are the candidates,
-best incentive first (ties by hotkey). The sync asks the runner to get their images ready in that order; the
-first that is ready and interviews becomes the *factory in use*, stored in the database, and every interview
-turn and build start names it to the runner. A candidate still being prepared, a runner or chain that cannot be
-reached, or no usable candidate leaves the factory in use as it is; until one was ever chosen, the requests that
-need the factory answer 503. `GET /api/v0/chain/` serves the last read to the web client. With `CHAIN` empty
+best incentive first (ties by hotkey). The best one becomes the *factory in use*, stored in the database, and
+every interview turn and build start names it to the runner; the sync asks the runner to get its image ready, but
+the answer does not change the choice. A chain that cannot be read or no usable candidate leaves the factory in
+use as it is; until one was ever chosen, the requests that need the factory answer 503. `GET /api/v0/chain/` serves the last read to the web client. With `CHAIN` empty
 none of this runs and the runner's default factory answers. Details: [The factory in
 use](docs/factory-protocol.md#the-factory-in-use).
 
@@ -127,8 +126,9 @@ To read a real chain locally, set `CHAIN`, `CHAIN_NETUID`, `CHAIN_MECHANISM_ID`,
 secret) and `BITTENSOR_NETWORK` (and `BITTENSOR_ARCHIVE_NETWORK` for mainnet) in `.env` as its comments describe,
 keep `CHAIN_PYLON_URL=http://localhost:8750`, and start Pylon with `docker compose --profile chain up -d`; it reads
 the chain without a wallet and listens on `127.0.0.1:8750`. Restart `runserver` and the Celery worker with beat.
-Each sync asks the runner to get the chain's images ready, so use a [real runner](#using-a-real-factory-runner):
-it pulls and runs the miners' factories. The fake runner reports every image ready and interviewing.
+Each sync asks the runner to get the factory in use's image ready, so use a
+[real runner](#using-a-real-factory-runner): it pulls and runs the miners' factories. The fake runner reports
+every image ready.
 
 ## Shared Django cache
 

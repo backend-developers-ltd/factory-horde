@@ -76,8 +76,8 @@ def subnet(block: int, miners: dict[str, tuple[float, str]], unregistered: dict[
 THREE_FACTORIES = subnet(
     1_234_567,
     {
-        ALICE: (0.9, envelope(ONESHOT)),
-        BOB: (0.05, envelope(PIPELINE)),
+        BOB: (0.9, envelope(PIPELINE)),
+        ALICE: (0.05, envelope(ONESHOT)),
         CHARLIE: (0.05, envelope(OPENHANDS)),
     },
 )
@@ -110,22 +110,21 @@ def syncs(outcome: str) -> float:
 
 @pytest.fixture
 def pipeline_in_use(following_chain, chain: MockChainContact, factory: MockFactoryContact, db, clock) -> None:
-    """The last sync chose Bob's pipeline factory, since Alice's factory does not interview."""
+    """The last sync chose Bob's pipeline factory, the best on the chain."""
     chain.set_subnet(THREE_FACTORIES)
-    factory.set_factory_readiness(ONESHOT, NO_INTERVIEW)
     tasks.sync_chain()
     factory.calls.clear()
 
 
-def test_the_best_factory_that_interviews_is_used_and_the_chain_is_served(api, pipeline_in_use, factory):
+def test_the_best_factory_is_used_and_the_chain_is_served(api, pipeline_in_use, factory):
     chain_view(
         api,
         1_234_567,
         "2026-12-03T10:00:00Z",
         [
-            listed(ALICE, ONESHOT, 0.9, "no_interview"),
-            listed(BOB, PIPELINE, 0.05, "in_use"),
+            listed(BOB, PIPELINE, 0.9, "in_use"),
             listed(CHARLIE, OPENHANDS, 0.05, None),
+            listed(ALICE, ONESHOT, 0.05, None),
         ],
     )
 
@@ -146,8 +145,6 @@ def test_only_valid_factoryhorde_envelopes_are_candidates(api, following_chain, 
     commitments = [case["commitment"] for case in fixtures["valid"] + fixtures["invalid"]]
     hotkeys = [f"5Miner{number:02d}" for number in range(len(commitments))]
     chain.set_subnet(subnet(100, {hotkey: (0.1, text) for hotkey, text in zip(hotkeys, commitments, strict=True)}))
-    for case in fixtures["valid"]:
-        factory.set_factory_readiness(case["image"], NO_INTERVIEW)
 
     tasks.sync_chain()
 
@@ -155,7 +152,10 @@ def test_only_valid_factoryhorde_envelopes_are_candidates(api, following_chain, 
         api,
         100,
         "2026-12-03T10:00:00Z",
-        [listed(hotkey, case["image"], 0.1, "no_interview") for hotkey, case in zip(hotkeys, fixtures["valid"])],
+        [
+            listed(hotkey, case["image"], 0.1, "in_use" if number == 0 else None)
+            for number, (hotkey, case) in enumerate(zip(hotkeys, fixtures["valid"]))
+        ],
     )
 
 
@@ -177,8 +177,6 @@ def test_unusable_commitments_are_left_out_and_candidates_ranked_by_incentive_th
             unregistered={"5Unregistered": envelope(PIPELINE)},
         )
     )
-    for image in (ONESHOT, PIPELINE, OPENHANDS):
-        factory.set_factory_readiness(image, NO_INTERVIEW)
 
     tasks.sync_chain()
 
@@ -187,51 +185,32 @@ def test_unusable_commitments_are_left_out_and_candidates_ranked_by_incentive_th
         200,
         "2026-12-03T10:00:00Z",
         [
-            listed(EVE, ONESHOT, 0.5, "no_interview"),
-            listed(FERDIE, OPENHANDS, 0.2, "no_interview"),
-            listed(DAVE, PIPELINE, 0.2, "no_interview"),
-        ],
-    )
-    assert prepared_images(factory) == [ONESHOT, OPENHANDS, PIPELINE]
-
-
-def test_a_failed_factory_is_skipped(api, following_chain, chain, factory):
-    chain.set_subnet(THREE_FACTORIES)
-    factory.set_factory_readiness(ONESHOT, FAILED)
-
-    tasks.sync_chain()
-
-    chain_view(
-        api,
-        1_234_567,
-        "2026-12-03T10:00:00Z",
-        [
-            listed(ALICE, ONESHOT, 0.9, "failed"),
-            listed(BOB, PIPELINE, 0.05, "in_use"),
-            listed(CHARLIE, OPENHANDS, 0.05, None),
+            listed(EVE, ONESHOT, 0.5, "in_use"),
+            listed(FERDIE, OPENHANDS, 0.2, None),
+            listed(DAVE, PIPELINE, 0.2, None),
         ],
     )
 
 
-def test_a_better_factory_being_prepared_keeps_the_factory_in_use(api, pipeline_in_use, chain, factory, clock):
-    clock.tick(timedelta(minutes=2))
+@pytest.mark.parametrize(
+    ("readiness", "outcome"),
+    [
+        (None, "changed"),
+        (NO_INTERVIEW, "changed"),
+        (PREPARING, "changed"),
+        (FAILED, "changed"),
+        (FactoryUnreachableError("connection refused"), "runner_failed"),
+    ],
+    ids=["ready", "no-interview", "preparing", "failed", "runner-unreachable"],
+)
+def test_the_best_factory_is_used_whatever_the_runner_says(
+    api, pipeline_in_use, chain, factory, caplog, readiness, outcome
+):
+    """Only the factory in use is asked to get ready, and the answer does not change the choice."""
     chain.set_subnet(subnet(1_234_577, {DAVE: (0.95, envelope(NEWER_PIPELINE)), BOB: (0.05, envelope(PIPELINE))}))
-    factory.set_factory_readiness(NEWER_PIPELINE, PREPARING)
-
-    tasks.sync_chain()
-
-    chain_view(
-        api,
-        1_234_577,
-        "2026-12-03T10:02:00Z",
-        [listed(DAVE, NEWER_PIPELINE, 0.95, "preparing"), listed(BOB, PIPELINE, 0.05, "in_use")],
-    )
-    assert prepared_images(factory) == [NEWER_PIPELINE]
-
-
-def test_once_ready_the_better_factory_is_used(api, pipeline_in_use, chain, factory, caplog):
-    chain.set_subnet(subnet(1_234_577, {DAVE: (0.95, envelope(NEWER_PIPELINE)), BOB: (0.05, envelope(PIPELINE))}))
-    changed_before = syncs("changed")
+    if readiness is not None:
+        factory.set_factory_readiness(NEWER_PIPELINE, readiness)
+    outcome_before = syncs(outcome)
 
     with caplog.at_level(logging.INFO, logger="facilitator.chain.sync"):
         tasks.sync_chain()
@@ -242,27 +221,11 @@ def test_once_ready_the_better_factory_is_used(api, pipeline_in_use, chain, fact
         "2026-12-03T10:00:00Z",
         [listed(DAVE, NEWER_PIPELINE, 0.95, "in_use"), listed(BOB, PIPELINE, 0.05, None)],
     )
-    assert syncs("changed") == changed_before + 1
+    assert (prepared_images(factory), syncs(outcome)) == ([NEWER_PIPELINE], outcome_before + 1)
     changes = [record.msg for record in caplog.records if "Factory in use changed" in str(record.msg)]
     assert [(change["old_miner_hotkey"], change["new_miner_hotkey"], change["new_image"]) for change in changes] == [
         (BOB, DAVE, NEWER_PIPELINE)
     ]
-
-
-def test_a_runner_that_cannot_be_asked_changes_no_factory(api, pipeline_in_use, chain, factory):
-    chain.set_subnet(subnet(1_234_577, {DAVE: (0.95, envelope(NEWER_PIPELINE)), BOB: (0.05, envelope(PIPELINE))}))
-    factory.set_factory_readiness(NEWER_PIPELINE, FactoryUnreachableError("connection refused"))
-    failed_before = syncs("runner_failed")
-
-    tasks.sync_chain()
-
-    chain_view(
-        api,
-        1_234_577,
-        "2026-12-03T10:00:00Z",
-        [listed(DAVE, NEWER_PIPELINE, 0.95, None), listed(BOB, PIPELINE, 0.05, "in_use")],
-    )
-    assert syncs("runner_failed") == failed_before + 1
 
 
 def test_a_chain_that_cannot_be_read_keeps_the_last_read_and_the_factory_in_use(
@@ -279,30 +242,12 @@ def test_a_chain_that_cannot_be_read_keeps_the_last_read_and_the_factory_in_use(
         1_234_567,
         "2026-12-03T10:00:00Z",
         [
-            listed(ALICE, ONESHOT, 0.9, "no_interview"),
-            listed(BOB, PIPELINE, 0.05, "in_use"),
+            listed(BOB, PIPELINE, 0.9, "in_use"),
             listed(CHARLIE, OPENHANDS, 0.05, None),
+            listed(ALICE, ONESHOT, 0.05, None),
         ],
     )
     assert (factory.calls, syncs("read_failed")) == ([], failed_before + 1)
-
-
-def test_a_factory_in_use_that_left_the_chain_stays_in_use_and_is_listed_last(api, pipeline_in_use, chain, factory):
-    chain.set_subnet(subnet(1_234_600, {ALICE: (0.9, envelope(ONESHOT)), CHARLIE: (0.1, envelope(OPENHANDS))}))
-    factory.set_factory_readiness(OPENHANDS, FAILED)
-
-    tasks.sync_chain()
-
-    chain_view(
-        api,
-        1_234_600,
-        "2026-12-03T10:00:00Z",
-        [
-            listed(ALICE, ONESHOT, 0.9, "no_interview"),
-            listed(CHARLIE, OPENHANDS, 0.1, "failed"),
-            listed(BOB, PIPELINE, 0.0, "in_use"),
-        ],
-    )
 
 
 def test_the_same_miner_committing_another_image_is_another_factory(api, pipeline_in_use, chain, factory):
@@ -311,15 +256,10 @@ def test_the_same_miner_committing_another_image_is_another_factory(api, pipelin
 
     tasks.sync_chain()
 
-    chain_view(
-        api,
-        1_234_600,
-        "2026-12-03T10:00:00Z",
-        [listed(BOB, NEWER_PIPELINE, 0.9, "no_interview"), listed(BOB, PIPELINE, 0.0, "in_use")],
-    )
+    chain_view(api, 1_234_600, "2026-12-03T10:00:00Z", [listed(BOB, NEWER_PIPELINE, 0.9, "in_use")])
 
 
-def test_a_chain_without_candidates_keeps_the_factory_in_use(api, pipeline_in_use, chain, factory):
+def test_a_chain_without_candidates_keeps_the_factory_in_use_and_lists_it(api, pipeline_in_use, chain, factory):
     chain.set_subnet(subnet(1_234_600, {}))
 
     tasks.sync_chain()

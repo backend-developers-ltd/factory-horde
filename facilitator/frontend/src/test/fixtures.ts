@@ -30,11 +30,11 @@ const OPENHANDS_FACTORY: BuildFactory = {
   image: "ghcr.io/owner/fh-miner-openhands@sha256:44aa0b2b9955957178df98cc1a29dedcdc5cca96c1d79739660a378d27ccaddf",
 };
 
-/** Refinery as the facilitator last read it: the best factory gives no interview, so the second one is in use. */
+/** Refinery as the facilitator last read it: the best factory is in use. */
 export function chainFixture(overrides: Partial<ChainStatus> = {}): ChainStatus {
   const factories: ChainFactory[] = [
-    { ...ONESHOT_FACTORY, incentive: 0.9, state: "no_interview" },
-    { ...PIPELINE_FACTORY, incentive: 0.05, state: "in_use" },
+    { ...PIPELINE_FACTORY, incentive: 0.9, state: "in_use" },
+    { ...ONESHOT_FACTORY, incentive: 0.05, state: null },
     { ...OPENHANDS_FACTORY, incentive: 0.05, state: null },
   ];
   return {
