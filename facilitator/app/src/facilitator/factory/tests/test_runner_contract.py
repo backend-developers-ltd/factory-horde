@@ -45,8 +45,11 @@ from facilitator.factory.values import (
     ConversationEntry,
     ConversationId,
     CustomerMessage,
+    Factory,
     FactoryProposal,
     FactoryQuestion,
+    FactoryReadiness,
+    FactoryReadinessStatus,
     InterviewTurn,
     RunnerBuildStatus,
 )
@@ -79,6 +82,11 @@ PROPOSAL = FactoryProposal(
     estimated_cost=None,
 )
 SPECIFICATION = "# Maple Street Bakery\n\nOpening hours.\n"
+# an image besides the runner's default, which the fake `docker` knows as `OTHER_ID`
+OTHER_IMAGE = "ghcr.io/example/other-factory@sha256:" + "1" * 64
+OTHER_ID = "second"
+MINER = Factory(image=OTHER_IMAGE, miner_hotkey="5F3sa2TJAWMqDhXG6jhV4N8ko9SxwGy8TpaNS1repo5EYjQX")
+DIGEST = "@sha256:" + "0" * 64
 BUILD_SECONDS = 3_600
 TIMEOUTS = RunnerTimeouts(
     turn=timedelta(seconds=30),
@@ -139,6 +147,20 @@ class FakeDocker:
     def plan_build(self, **plan: object) -> None:
         self.monkeypatch.setenv("FAKE_BUILD", json.dumps(plan))
 
+    def know_images(self, **images: dict[str, object]) -> None:
+        """What the fake `docker` knows of each image reference: its `id`, whether it is `absent` until pulled and
+        whether it `interviews`."""
+        self.monkeypatch.setenv("FAKE_IMAGES", json.dumps(images))
+
+    def run_images(self) -> list[str]:
+        """The image ID each interview or build container ran, in order."""
+        commands = [json.loads(line) for line in (self.directory / "calls.jsonl").read_text().splitlines()]
+        return [_image_id(command) for command in commands if command[0] == "run" and "--entrypoint" in command]
+
+    def pulls(self) -> list[list[str]]:
+        commands = [json.loads(line) for line in (self.directory / "calls.jsonl").read_text().splitlines()]
+        return [command for command in commands if command[0] == "pull"]
+
     def release(self, hold: str) -> None:
         """Let the containers waiting for the file `hold` go on."""
         (self.directory / hold).touch()
@@ -159,6 +181,10 @@ class FakeDocker:
 
 def _runs_interview(command: list[str]) -> bool:
     return "--entrypoint" in command and command[command.index("--entrypoint") + 1].endswith("interview")
+
+
+def _image_id(command: list[str]) -> str:
+    return next(argument for argument in command if argument.startswith("sha256:"))
 
 
 @dataclass(frozen=True)
@@ -237,8 +263,10 @@ def contact_for(url: str) -> HttpFactoryContact:
     return HttpFactoryContact(url, "", TIMEOUTS, turn_poll_interval=timedelta(seconds=0.1))
 
 
-def turn(*conversation: ConversationEntry, finish: bool = False) -> InterviewTurn:
-    return InterviewTurn(experience_level="layman", app_type="static_website", finish=finish, conversation=conversation)
+def turn(*conversation: ConversationEntry, finish: bool = False, factory: Factory | None = None) -> InterviewTurn:
+    return InterviewTurn(
+        experience_level="layman", app_type="static_website", finish=finish, conversation=conversation, factory=factory
+    )
 
 
 def start_turn_directly(runner: RealRunner, conversation_id: ConversationId, text: str) -> None:
@@ -377,10 +405,10 @@ def test_a_build_reports_its_progress_and_deadline_and_delivers_its_archive(cont
         files={"/output/index.html": "<h1>Bakery</h1>", "/output/README.md": "Open index.html"},
     )
     started_at = datetime.now(UTC)
-    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS)
-    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS)
+    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS, None)
+    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS, None)
     with pytest.raises(FactoryRejectedError) as other_specification:
-        contact.start_build(BUILD, "# Another application\n", CREDENTIALS)
+        contact.start_build(BUILD, "# Another application\n", CREDENTIALS, None)
     wait_for(lambda: len(contact.get_build_status(BUILD).progress) == 2)
     running = contact.get_build_status(BUILD)
     with pytest.raises(FactoryRejectedError) as early_download:
@@ -422,6 +450,43 @@ def test_a_build_reports_its_progress_and_deadline_and_delivers_its_archive(cont
         }
 
 
+def test_a_factory_is_prepared_until_it_is_ready(contact: HttpFactoryContact, fake_docker: FakeDocker) -> None:
+    fake_docker.know_images(**{OTHER_IMAGE: {"id": OTHER_ID, "absent": True}})
+    answers = [contact.prepare_factory(OTHER_IMAGE)]
+
+    def settled() -> bool:
+        answers.append(contact.prepare_factory(OTHER_IMAGE))
+        return answers[-1].status != FactoryReadinessStatus.PREPARING
+
+    wait_for(settled)
+
+    assert (answers[0], answers[-1]) == (
+        FactoryReadiness(FactoryReadinessStatus.PREPARING, interviews=None, error=None),
+        FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None),
+    )
+    assert fake_docker.pulls() == [["pull", "--platform", "linux/amd64", OTHER_IMAGE]]
+
+
+def test_a_turn_and_a_build_run_on_the_factory_they_name(contact, real_runner, fake_docker):
+    fake_docker.know_images(**{OTHER_IMAGE: {"id": OTHER_ID, "absent": True}})
+
+    reply = contact.next_interview_reply(CONVERSATION, turn(BRIEF, factory=MINER))
+    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS, MINER)
+    wait_for(lambda: contact.get_build_status(BUILD).status == RunnerBuildStatus.COMPLETED)
+    build = requests.get(f"{real_runner.url}/builds/{BUILD}", timeout=10).json()
+
+    assert reply == QUESTION
+    assert real_runner.conversation_sent(CONVERSATION) == {
+        "protocol_version": 1,
+        "finish": False,
+        "app_type": "static_website",
+        "experience_level": "layman",
+        "messages": [{"role": "customer", "text": BRIEF.text}],
+    }
+    assert build["factory"] == {"miner_hotkey": MINER.miner_hotkey, "image": OTHER_IMAGE}
+    assert fake_docker.run_images() == [f"sha256:{OTHER_ID}"] * 2
+
+
 def test_an_unknown_build_is_not_found(contact):
     with pytest.raises(FactoryBuildNotFoundError):
         contact.get_build_status(BUILD)
@@ -439,6 +504,27 @@ def test_an_unknown_build_is_not_found(contact):
         ("POST", f"/conversations/{CONVERSATION}/turns", b"", True),
         ("PUT", f"/builds/{BUILD}", b"[1, 2", True),
         ("PUT", f"/builds/{BUILD}", b'{"specification": "# x", "api_key": 1}', True),
+        (
+            "PUT",
+            f"/builds/{BUILD}",
+            json.dumps(
+                {"specification": "# x", "factory": {"image": "ghcr.io/a/b" + DIGEST, "miner_hotkey": 5}}
+            ).encode(),
+            True,
+        ),
+        (
+            "POST",
+            f"/conversations/{CONVERSATION}/turns",
+            json.dumps({"protocol_version": 1, "messages": [], "factory": {"image": "fh-miner-pipeline:dev"}}).encode(),
+            True,
+        ),
+        ("POST", f"/conversations/{CONVERSATION}/turns", b'{"factory": null}', True),
+        ("POST", "/factories", None, False),
+        ("POST", "/factories", b"{not json", True),
+        ("POST", "/factories", b"[]", True),
+        ("POST", "/factories", json.dumps({"image": "ghcr.io/example/factory:latest"}).encode(), True),
+        ("POST", "/factories", json.dumps({"image": "ghcr.io/example/factory" + DIGEST + "\n"}).encode(), True),
+        ("GET", "/factories", None, False),
         ("POST", "/conversations/not-a-uuid/turns", b"{}", True),
         ("POST", f"/runner/conversations/{CONVERSATION}/turns", b"{}", True),
         ("GET", f"/builds/{BUILD}", None, False),
@@ -451,6 +537,15 @@ def test_an_unknown_build_is_not_found(contact):
         "empty-body",
         "build-not-json",
         "build-key-not-a-string",
+        "build-factory-hotkey-not-a-string",
+        "turn-factory-not-pinned",
+        "turn-factory-null",
+        "factories-no-content-length",
+        "factories-not-json",
+        "factories-not-an-object",
+        "factories-image-not-pinned",
+        "factories-image-with-newline",
+        "factories-get",
         "id-not-canonical",
         "unknown-path",
         "unknown-build",

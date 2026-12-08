@@ -4,7 +4,7 @@ from django.conf import settings
 from django.db import models
 
 from facilitator.core.identifiers import ShareToken
-from facilitator.factory.values import Money
+from facilitator.factory.values import Factory, Money
 from facilitator.projects.models import NAME_MAX_LENGTH, Project
 
 
@@ -45,6 +45,9 @@ class Build(models.Model):
     estimated_cost_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     estimated_cost_currency = models.CharField(max_length=3, blank=True)
     payment_method = models.CharField(max_length=32)
+    # the factory that builds it, named when it was paid; both empty when the build named none
+    miner_hotkey = models.CharField(max_length=64, blank=True)
+    image = models.CharField(max_length=1024, blank=True)
 
     status = models.CharField(max_length=16, choices=BuildStatus.choices, default=BuildStatus.STARTING)
     error = models.TextField(blank=True)
@@ -84,6 +87,12 @@ class Build(models.Model):
         if self.estimated_cost_amount is None:
             return None
         return Money(amount=self.estimated_cost_amount, currency=self.estimated_cost_currency)
+
+    @property
+    def factory(self) -> Factory | None:
+        if not self.image:
+            return None
+        return Factory(image=self.image, miner_hotkey=self.miner_hotkey)
 
     @property
     def has_archive(self) -> bool:

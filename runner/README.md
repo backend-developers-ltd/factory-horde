@@ -1,6 +1,6 @@
 # FactoryHorde runner
 
-The runner lets the facilitator use a factory over HTTP. It runs one factory image's two commands, one container per call, with the same Docker flags as the [executor](../executor/executor.py) and behind its own copy of the inference proxy, so a customer gets exactly the commands that rounds run. Interview turns, and builds that bring no key, run on the Claude subscription of the runner's `CLAUDE_CODE_OAUTH_TOKEN`; a build that brings a customer's Claude subscription token or Claude Console API key runs on that key. It keeps each conversation's state folder and each build's files. It runs next to the facilitator, not on the validator host. It needs Python 3.14 or newer and Docker, nothing else, and starts from the repository root:
+The runner lets the facilitator use factories over HTTP. It runs a factory image's two commands, one container per call, on the image each call names or else on its default `RUNNER_IMAGE`, with the same Docker flags as the [executor](../executor/executor.py) and behind its own copy of the inference proxy, so a customer gets exactly the commands that rounds run. Interview turns, and builds that bring no key, run on the Claude subscription of the runner's `CLAUDE_CODE_OAUTH_TOKEN`; a build that brings a customer's Claude subscription token or Claude Console API key runs on that key. It keeps each conversation's state folder and each build's files. It runs next to the facilitator, not on the validator host. It needs Python 3.14 or newer and Docker, nothing else, and starts from the repository root:
 
 ```sh
 export CLAUDE_CODE_OAUTH_TOKEN=...
@@ -9,8 +9,8 @@ RUNNER_IMAGE=ghcr.io/backend-developers-ltd/fh-miner-pipeline@sha256:... python3
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `RUNNER_IMAGE` | required | The winning factory image, set by hand for now. Pulled when it is not on the host. |
-| `RUNNER_MINER_HOTKEY` | none | Shown with every build and written into its `task.json`. |
+| `RUNNER_IMAGE` | none | The default factory image, for calls that name no factory. Any reference, local tags included; got ready at start, and the runner does not start when Docker cannot pull it or look inside it. Without it, every call must name its factory. |
+| `RUNNER_MINER_HOTKEY` | none | The default factory's miner: shown with the builds that run the default and written into their `task.json`. |
 | `RUNNER_DATA` | `runner/data` | Conversations and builds. One runner per folder: a second runner on the same folder stops at start without touching anything. |
 | `RUNNER_HOST`, `RUNNER_PORT` | `127.0.0.1`, `8080` | The runner has no authentication: only the facilitator's backend may reach it (see below). |
 | `RUNNER_TURN_SECONDS`, `RUNNER_BUILD_SECONDS` | `180`, `3600` | Time limits for a turn and a build. |
@@ -61,16 +61,19 @@ ReadWritePaths=/var/lib/factory-horde-runner
 WantedBy=multi-user.target
 ```
 
-To update the runner or switch the factory, check out another commit in `/opt/factory-horde-runner/src` or change `RUNNER_IMAGE`, then `systemctl restart factory-horde-runner`. The runner logs to the journal (`journalctl -u factory-horde-runner`). When the facilitator runs on another machine, it reaches the runner over a private network or WireGuard, as the facilitator's README describes in [Reaching the factory runner](../facilitator/README.md#reaching-the-factory-runner).
+To update the runner, check out another commit in `/opt/factory-horde-runner/src`, then `systemctl restart factory-horde-runner`. The factory needs no restart: each call names its own, which the facilitator picks. Changing `RUNNER_IMAGE` (and its restart) only switches the default for calls that name none. The runner logs to the journal (`journalctl -u factory-horde-runner`). When the facilitator runs on another machine, it reaches the runner over a private network or WireGuard, as the facilitator's README describes in [Reaching the factory runner](../facilitator/README.md#reaching-the-factory-runner).
 
 ## API
 
 The facilitator chooses every conversation and build ID, a canonical UUID. Errors come back as `{"error": "..."}`.
 
-- `POST /conversations/{id}/turns` takes `conversation.json`, exactly as in [the interview contract](https://github.com/backend-developers-ltd/factory-horde-demo-miners/blob/master/README.md#the-interview-contract), starts one run of the interview command and answers 202 with the turn's status. 400: the conversation breaks the contract. 404: the image has no interview command, so build straight from the brief. 409: another turn of this conversation is still running; once `turns/latest` shows it `completed` or `failed`, the next turn is accepted. 503: the runner is stopping, so nothing starts.
+A turn or a build may name its factory with `"factory": {"image": "ghcr.io/…@sha256:…", "miner_hotkey": "5F…"}`. `image` must be a `ghcr.io` reference pinned by its `sha256` digest, exactly as a miner commits it; `miner_hotkey` is optional and may be `null`. Without `factory` the call runs `RUNNER_IMAGE`; without either, it answers 400 `no factory named and the runner has no default`. An image the runner has not got ready since it started is got ready first, inside the call's time limit: pulled when it is not on the host, then looked into for the interview command.
+
+- `POST /factories` with `{"image": "ghcr.io/…@sha256:…"}` gets an image ready before customers reach it and answers where that stands: 202 `{"image": "…", "status": "preparing"}` while it pulls and looks inside, 200 `{"image": "…", "status": "ready", "interviews": true}` (or `false`) once ready, or 200 `{"image": "…", "status": "failed", "error": "…"}` when the last attempt failed, which also starts a new attempt; the next POST answers that one. The same POST again only answers; one attempt per image runs at a time, however many calls ask, and what is ready is kept in memory until the runner stops. 400: `image` is not a `ghcr.io` reference pinned by digest. 503: the runner is stopping.
+- `POST /conversations/{id}/turns` takes `conversation.json`, exactly as in [the interview contract](https://github.com/backend-developers-ltd/factory-horde-demo-miners/blob/master/README.md#the-interview-contract), plus the optional `factory`, starts one run of the interview command and answers 202 with the turn's status. The runner takes `factory` out first: the factory gets `conversation.json` without it, and it plays no part in the kept history. 400: `factory` is malformed, no factory is named and there is no default, or the conversation breaks the contract, checked in that order. 404, checked next: the image is already known to have no interview command, so build straight from the brief; when that only shows while the turn gets the image ready, the turn fails with that message instead. 409: another turn of this conversation is still running; once `turns/latest` shows it `completed` or `failed`, the next turn is accepted. 503: the runner is stopping, so nothing starts.
 - `GET /conversations/{id}/turns/latest` answers the status of the conversation's latest turn; poll it every second or two. 404: the conversation has no turn.
 - `DELETE /conversations/{id}` deletes the conversation's state folder and its latest turn: 204, or 409 while a turn runs. After the 204, `turns/latest` answers 404.
-- `PUT /builds/{id}` with `{"specification": "...", "api_key": "..."}` starts the build command, as the validator does: 202. `api_key` is optional: the customer's key, which pays for the build's inference. It may be a Claude subscription token from `claude setup-token` (`sk-ant-oat…`), which the build's proxy sends to Anthropic as `Authorization: Bearer`, or a Claude Console API key (any other key, such as `sk-ant-api03-…`), which it sends as `x-api-key`. Without it, or when it is `null` or blank, the runner's `CLAUDE_CODE_OAUTH_TOKEN` pays. The runner keeps the key only in memory until the build ends (see [Docker](#docker)); the `build_started` log line only says `paid_by` `customer` or `runner`. 400: `api_key` is not a string. The same request again answers 200 without a second build, whatever its key; another specification under the same ID answers 409. 500: the runner could not start the build, which is saved as `failed` with that error and without its key. 503: the runner is stopping, so no new build starts.
+- `PUT /builds/{id}` with `{"specification": "...", "api_key": "...", "factory": {...}}` starts the build command, as the validator does: 202. `factory` is optional; the build runs it, `GET` shows it and its `task.json` gets its `miner_hotkey` (the placeholder for a factory named without one). `api_key` is optional: the customer's key, which pays for the build's inference. It may be a Claude subscription token from `claude setup-token` (`sk-ant-oat…`), which the build's proxy sends to Anthropic as `Authorization: Bearer`, or a Claude Console API key (any other key, such as `sk-ant-api03-…`), which it sends as `x-api-key`. Without it, or when it is `null` or blank, the runner's `CLAUDE_CODE_OAUTH_TOKEN` pays. The runner keeps the key only in memory until the build ends (see [Docker](#docker)); the `build_started` log line only says `paid_by` `customer` or `runner`. 400: `api_key` is not a string, `factory` is malformed, or a new build names no factory and the runner has no default. The same request again answers 200 without a second build, whatever its key or factory; another specification under the same ID answers 409. 500: the runner could not start the build, which is saved as `failed` with that error and without its key. 503: the runner is stopping, so no new build starts.
 - `GET /builds/{id}` answers the build's status; poll it every few seconds.
 - `GET /builds/{id}/artifact` answers the project as a zip once the build is `completed`, otherwise 409.
 - `DELETE /builds/{id}` cancels a waiting or running build and answers its status.
@@ -81,8 +84,8 @@ A turn's status:
 { "status": "running", "deadline": "2026-12-03T11:15:00Z" }
 ```
 
-- `status` is `running`, `completed` or `failed`. `completed` adds `reply`, the factory's `reply.json` exactly as in the interview contract. `failed` adds `error`: the exit code, a missing or broken reply, a bad state folder, the time limit, the runner stopping, or a status that could not be saved. A failed turn, whatever the reason, leaves the kept state as it was, so it can simply be sent again.
-- `deadline` is fixed when the POST is accepted, and it is the one enforced: copying the kept state and setting up the container's network count against it. If it passes before the container starts, the turn fails with the usual time-limit error and no container runs.
+- `status` is `running`, `completed` or `failed`. `completed` adds `reply`, the factory's `reply.json` exactly as in the interview contract. `failed` adds `error`: the image that could not be got ready (`the factory image could not be prepared: …`) or turned out not to interview, the exit code, a missing or broken reply, a bad state folder, the time limit, the runner stopping, or a status that could not be saved. A failed turn, whatever the reason, leaves the kept state as it was, so it can simply be sent again.
+- `deadline` is fixed when the POST is accepted, and it is the one enforced: getting the image ready, copying the kept state and setting up the container's network count against it. If it passes before the container starts, the turn fails with the usual time-limit error and no container runs.
 
 A build's status:
 
@@ -98,7 +101,8 @@ A build's status:
 }
 ```
 
-- `status` is `waiting` (every build slot is busy), `running`, `completed`, `failed` or `cancelled`. `deadline` appears once the build runs, and the time limit counts from then, starting the build's own proxy and setting up the network included. `error` says why a build failed, including a status that could not be saved.
+- `factory` is the factory the build started with and runs on: the one its first `PUT` named, or `RUNNER_IMAGE` with `RUNNER_MINER_HOTKEY`.
+- `status` is `waiting` (every build slot is busy), `running`, `completed`, `failed` or `cancelled`. `deadline` appears once the build runs, and the time limit counts from then, getting the image ready, starting the build's own proxy and setting up the network included. `error` says why a build failed, including an image that could not be got ready (`the factory image could not be prepared: …`) and a status that could not be saved.
 - `progress` is what the factory reported while it ran, in the order it printed it, and `[]` when it reported nothing. A factory reports progress by printing a line that is exactly one JSON object, `{"event": "progress", "text": "Planning the project"}`, on stdout or stderr; any other line only goes to `factory.log`, and so does a line longer than 64 KiB. `text` is stripped of surrounding whitespace and cut to 500 characters, and must not be empty; `time` is when the runner saw the line, in UTC like `deadline`. A build keeps at most 500 entries and ignores later progress lines. The runner reads the log about twice a second and saves new entries in `status.json` before a `GET` shows them, so they stay with the finished build and after a restart. Only builds have progress; turns do not.
 - A build delivers when the command exits 0 and `/output` holds at least one file, and plain files and folders only.
 - Nothing limits the size of a request, a reply, a state folder or a project. Besides the two time limits, only the limits on `progress` apply.
@@ -111,7 +115,7 @@ Customer data stays in `RUNNER_DATA` until someone removes it, so count it in st
 
 - `conversations/<id>/` for each conversation. `DELETE /conversations/{id}` removes the whole folder.
   - `turn/` is the latest turn only; each new turn replaces it. It holds `input/conversation.json` (the whole conversation as last sent), `output/` (`reply.json` and anything else the factory wrote there), `status.json` (the turn's status, the reply included) and `factory.log` (the interview command's output). After a failed turn it also holds that turn's copy of `state/`.
-  - `state/` is whatever the factory kept, which may include the conversation or an agent session. `state.json` names the image and the history (who said what) that state belongs to.
+  - `state/` is whatever the factory kept, which may include the conversation or an agent session. `state.json` names the image (its ID) of the turn that kept it and the history (who said what) that state belongs to; a turn on another image starts from an empty folder and, when it completes, keeps its own.
 - `builds/<id>/` for each build: `input/specification.md`, `input/task.json`, `output/` (the project), `artifact.zip`, `factory.log` (the build command's output) and `status.json`. The runner never deletes a build: `DELETE /builds/{id}` only cancels it. Removing old builds is the operator's job.
 
 ## Docker
@@ -127,7 +131,7 @@ Everything the runner creates in Docker is named `fh-runner-<owner>-…` and lab
 
 ## Code and tests
 
-Each module of the package does one job: `sandbox` (Docker, the image and the proxies, configured by `Caddyfile` for the shared proxy and a build's own with a subscription token, and `api-key.Caddyfile` for a build's own with a Console API key), `conversations` (turns and `/state`), `builds`, `files` (checking and zipping what a container left), `server` (the HTTP API), `settings`, and `app`, which wires them together. The offline tests live in `runner/tests/`, with a fake `docker` standing in for the factory. `runner/conftest.py` keeps pytest and IDEs from collecting anything under `runner/data/`, where factories write code that must never be imported on the host. CI runs these tests together with ruff and basedpyright on the package. Run the tests from the repository root:
+Each module of the package does one job: `sandbox` (Docker: getting an image ready, the containers and the proxies, configured by `Caddyfile` for the shared proxy and a build's own with a subscription token, and `api-key.Caddyfile` for a build's own with a Console API key), `factories` (which image a call runs, and the images got ready since start, one attempt per image in the background), `conversations` (turns and `/state`), `builds`, `files` (checking and zipping what a container left), `server` (the HTTP API), `settings`, and `app`, which wires them together. The offline tests live in `runner/tests/`, with a fake `docker` standing in for the factories and their images. `runner/conftest.py` keeps pytest and IDEs from collecting anything under `runner/data/`, where factories write code that must never be imported on the host. CI runs these tests together with ruff and basedpyright on the package. Run the tests from the repository root:
 
 ```sh
 uv run --frozen --project validator pytest runner/tests -q
@@ -137,7 +141,7 @@ The facilitator's backend tests also start this package on the fake `docker` of 
 
 ## Running a factory locally
 
-Locally a factory runs through the same runner as on the server; only `RUNNER_IMAGE` differs. It needs Docker, `curl`, `jq` and a Claude subscription token from `claude setup-token`. Build a miner's image in a [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) checkout, then start the runner on it from this repository's root:
+Locally a factory runs through the same runner as on the server, as the default `RUNNER_IMAGE`: a local tag works there, while a call can only name a `ghcr.io` image pinned by digest. It needs Docker, `curl`, `jq` and a Claude subscription token from `claude setup-token`. Build a miner's image in a [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) checkout, then start the runner on it from this repository's root:
 
 ```sh
 docker build --provenance=false --platform linux/amd64 --tag fh-miner-pipeline:dev pipeline  # in factory-horde-demo-miners

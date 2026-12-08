@@ -1,0 +1,437 @@
+"""Following the chain: which factory the facilitator uses, what it tells the web client, and what it refuses."""
+
+import base64
+import json
+import logging
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from prometheus_client import REGISTRY
+
+from facilitator.builds.models import Build
+from facilitator.chain import tasks
+from facilitator.chain.contact import ChainReadError
+from facilitator.chain.testing.mock_contact import MockChainContact
+from facilitator.chain.values import SubnetRead
+from facilitator.factory.errors import FactoryTurnFailedError, FactoryUnreachableError
+from facilitator.factory.testing.mock_contact import (
+    InterviewTurnCall,
+    MockFactoryContact,
+    PrepareFactoryCall,
+    StartBuildCall,
+)
+from facilitator.factory.values import Factory, FactoryReadiness, FactoryReadinessStatus
+from facilitator.projects.models import InterviewStatus, Message, Project
+from facilitator.projects.tasks import request_factory_reply
+
+from .scenario import API_KEY, FIRST_QUESTION, SECOND_QUESTION, expected_build
+
+CHAIN_PATH = "/api/v0/chain/"
+NO_FACTORY = "No factory is available right now. Try again later."
+ENVELOPES = Path(__file__).resolve().parents[6] / "spec/fixtures/commitment-v2/envelopes.json"
+
+# development chain keys stand in for miners' hotkeys
+ALICE = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+BOB = "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"
+CHARLIE = "5FLSigC9HGRKVhB9FiEo4Y3koPsNmBmLJbpXg2mp1hXcS59Y"
+DAVE = "5DAAnrj7VHTznn2AWBemMuyBwZWs6FNFjdyVXUeYum3PTXFy"
+EVE = "5HGjWAeFDfFCWPsjFQdVV2Msvz2XtMktvgocEZcCj68kUMaw"
+FERDIE = "5CiPPseXPECbkjWCa6MnjNokrgYjMqmKndv2rSnekmSK2DjL"
+
+ONESHOT = "ghcr.io/owner/fh-miner-oneshot@sha256:" + "9f8e" * 16
+PIPELINE = "ghcr.io/owner/fh-miner-pipeline@sha256:" + "1a2b" * 16
+OPENHANDS = "ghcr.io/owner/fh-miner-openhands@sha256:" + "44aa" * 16
+NEWER_PIPELINE = "ghcr.io/owner/fh-miner-pipeline@sha256:" + "77cd" * 16
+
+NO_INTERVIEW = FactoryReadiness(status=FactoryReadinessStatus.READY, interviews=False, error=None)
+PREPARING = FactoryReadiness(status=FactoryReadinessStatus.PREPARING, interviews=None, error=None)
+FAILED = FactoryReadiness(status=FactoryReadinessStatus.FAILED, interviews=None, error="pull access denied")
+
+
+def envelope(image: str) -> str:
+    """The FactoryHorde envelope a miner commits for `image`."""
+    path, digest = image.split("@sha256:")
+    return f"<F:{path}@{base64.urlsafe_b64encode(bytes.fromhex(digest)).rstrip(b'=').decode()}>"
+
+
+def hexed(commitment: str) -> str:
+    """A commitment as Pylon returns it."""
+    return "0x" + commitment.encode().hex()
+
+
+def subnet(block: int, miners: dict[str, tuple[float, str]], unregistered: dict[str, str] | None = None) -> SubnetRead:
+    """A read of the subnet: registered miners with their incentive and commitment, and commitments of hotkeys
+    that are not registered."""
+    return SubnetRead(
+        block=block,
+        incentives={hotkey: incentive for hotkey, (incentive, _) in miners.items()},
+        commitments={
+            **{hotkey: hexed(commitment) for hotkey, (_, commitment) in miners.items() if commitment},
+            **{hotkey: hexed(commitment) for hotkey, commitment in (unregistered or {}).items()},
+        },
+    )
+
+
+THREE_FACTORIES = subnet(
+    1_234_567,
+    {
+        ALICE: (0.9, envelope(ONESHOT)),
+        BOB: (0.05, envelope(PIPELINE)),
+        CHARLIE: (0.05, envelope(OPENHANDS)),
+    },
+)
+
+
+def listed(hotkey: str, image: str, incentive: float, state: str | None) -> dict:
+    return {"miner_hotkey": hotkey, "image": image, "incentive": incentive, "state": state}
+
+
+def chain_view(api, block: int | None, read_at: str | None, factories: list[dict]) -> None:
+    response = api.get(CHAIN_PATH)
+    assert response.status_code == 200
+    assert response.json() == {
+        "chain": "refinery",
+        "netuid": 11,
+        "mechanism_id": 0,
+        "block": block,
+        "read_at": read_at,
+        "factories": factories,
+    }
+
+
+def prepared_images(factory: MockFactoryContact) -> list[str]:
+    return [call.image for call in factory.calls if isinstance(call, PrepareFactoryCall)]
+
+
+def syncs(outcome: str) -> float:
+    return REGISTRY.get_sample_value("facilitator_chain_syncs_total", {"outcome": outcome}) or 0.0
+
+
+@pytest.fixture
+def pipeline_in_use(following_chain, chain: MockChainContact, factory: MockFactoryContact, db, clock) -> None:
+    """The last sync chose Bob's pipeline factory, since Alice's factory does not interview."""
+    chain.set_subnet(THREE_FACTORIES)
+    factory.set_factory_readiness(ONESHOT, NO_INTERVIEW)
+    tasks.sync_chain()
+    factory.calls.clear()
+
+
+def test_the_best_factory_that_interviews_is_used_and_the_chain_is_served(api, pipeline_in_use, factory):
+    chain_view(
+        api,
+        1_234_567,
+        "2026-12-03T10:00:00Z",
+        [
+            listed(ALICE, ONESHOT, 0.9, "no_interview"),
+            listed(BOB, PIPELINE, 0.05, "in_use"),
+            listed(CHARLIE, OPENHANDS, 0.05, None),
+        ],
+    )
+
+
+def test_before_the_first_read_the_chain_is_served_without_factories(api, following_chain):
+    chain_view(api, None, None, [])
+
+
+def test_without_a_chain_there_is_no_chain_to_serve(api, chain):
+    response = api.get(CHAIN_PATH)
+
+    assert (response.status_code, response.json()) == (404, {"detail": "This facilitator follows no chain."})
+
+
+def test_only_valid_factoryhorde_envelopes_are_candidates(api, following_chain, chain, factory):
+    """Each fixture commitment is a registered miner's, with the same incentive, so they are ordered by hotkey."""
+    fixtures = json.loads(ENVELOPES.read_text())
+    commitments = [case["commitment"] for case in fixtures["valid"] + fixtures["invalid"]]
+    hotkeys = [f"5Miner{number:02d}" for number in range(len(commitments))]
+    chain.set_subnet(subnet(100, {hotkey: (0.1, text) for hotkey, text in zip(hotkeys, commitments, strict=True)}))
+    for case in fixtures["valid"]:
+        factory.set_factory_readiness(case["image"], NO_INTERVIEW)
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        100,
+        "2026-12-03T10:00:00Z",
+        [listed(hotkey, case["image"], 0.1, "no_interview") for hotkey, case in zip(hotkeys, fixtures["valid"])],
+    )
+
+
+def test_unusable_commitments_are_left_out_and_candidates_ranked_by_incentive_then_hotkey(
+    api, following_chain, chain, factory
+):
+    chain.set_subnet(
+        subnet(
+            200,
+            {
+                FERDIE: (0.2, envelope(OPENHANDS)),
+                EVE: (0.5, envelope(ONESHOT)),
+                DAVE: (0.2, envelope(PIPELINE)),
+                ALICE: (0.0, envelope(NEWER_PIPELINE)),  # no incentive
+                BOB: (0.3, ""),  # no commitment
+                CHARLIE: (0.3, "<F:ghcr.io/owner/broken@q6ur>"),  # malformed
+                "5Repeated": (0.3, envelope(ONESHOT) + envelope(PIPELINE)),
+            },
+            unregistered={"5Unregistered": envelope(PIPELINE)},
+        )
+    )
+    for image in (ONESHOT, PIPELINE, OPENHANDS):
+        factory.set_factory_readiness(image, NO_INTERVIEW)
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        200,
+        "2026-12-03T10:00:00Z",
+        [
+            listed(EVE, ONESHOT, 0.5, "no_interview"),
+            listed(FERDIE, OPENHANDS, 0.2, "no_interview"),
+            listed(DAVE, PIPELINE, 0.2, "no_interview"),
+        ],
+    )
+    assert prepared_images(factory) == [ONESHOT, OPENHANDS, PIPELINE]
+
+
+def test_a_failed_factory_is_skipped(api, following_chain, chain, factory):
+    chain.set_subnet(THREE_FACTORIES)
+    factory.set_factory_readiness(ONESHOT, FAILED)
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_567,
+        "2026-12-03T10:00:00Z",
+        [
+            listed(ALICE, ONESHOT, 0.9, "failed"),
+            listed(BOB, PIPELINE, 0.05, "in_use"),
+            listed(CHARLIE, OPENHANDS, 0.05, None),
+        ],
+    )
+
+
+def test_a_better_factory_being_prepared_keeps_the_factory_in_use(api, pipeline_in_use, chain, factory, clock):
+    clock.tick(timedelta(minutes=2))
+    chain.set_subnet(subnet(1_234_577, {DAVE: (0.95, envelope(NEWER_PIPELINE)), BOB: (0.05, envelope(PIPELINE))}))
+    factory.set_factory_readiness(NEWER_PIPELINE, PREPARING)
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_577,
+        "2026-12-03T10:02:00Z",
+        [listed(DAVE, NEWER_PIPELINE, 0.95, "preparing"), listed(BOB, PIPELINE, 0.05, "in_use")],
+    )
+    assert prepared_images(factory) == [NEWER_PIPELINE]
+
+
+def test_once_ready_the_better_factory_is_used(api, pipeline_in_use, chain, factory, caplog):
+    chain.set_subnet(subnet(1_234_577, {DAVE: (0.95, envelope(NEWER_PIPELINE)), BOB: (0.05, envelope(PIPELINE))}))
+    changed_before = syncs("changed")
+
+    with caplog.at_level(logging.INFO, logger="facilitator.chain.sync"):
+        tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_577,
+        "2026-12-03T10:00:00Z",
+        [listed(DAVE, NEWER_PIPELINE, 0.95, "in_use"), listed(BOB, PIPELINE, 0.05, None)],
+    )
+    assert syncs("changed") == changed_before + 1
+    changes = [record.msg for record in caplog.records if "Factory in use changed" in str(record.msg)]
+    assert [(change["old_miner_hotkey"], change["new_miner_hotkey"], change["new_image"]) for change in changes] == [
+        (BOB, DAVE, NEWER_PIPELINE)
+    ]
+
+
+def test_a_runner_that_cannot_be_asked_changes_no_factory(api, pipeline_in_use, chain, factory):
+    chain.set_subnet(subnet(1_234_577, {DAVE: (0.95, envelope(NEWER_PIPELINE)), BOB: (0.05, envelope(PIPELINE))}))
+    factory.set_factory_readiness(NEWER_PIPELINE, FactoryUnreachableError("connection refused"))
+    failed_before = syncs("runner_failed")
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_577,
+        "2026-12-03T10:00:00Z",
+        [listed(DAVE, NEWER_PIPELINE, 0.95, None), listed(BOB, PIPELINE, 0.05, "in_use")],
+    )
+    assert syncs("runner_failed") == failed_before + 1
+
+
+def test_a_chain_that_cannot_be_read_keeps_the_last_read_and_the_factory_in_use(
+    api, pipeline_in_use, chain, factory, clock
+):
+    clock.tick(timedelta(minutes=2))
+    chain.set_subnet(ChainReadError("Pylon did not answer"))
+    failed_before = syncs("read_failed")
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_567,
+        "2026-12-03T10:00:00Z",
+        [
+            listed(ALICE, ONESHOT, 0.9, "no_interview"),
+            listed(BOB, PIPELINE, 0.05, "in_use"),
+            listed(CHARLIE, OPENHANDS, 0.05, None),
+        ],
+    )
+    assert (factory.calls, syncs("read_failed")) == ([], failed_before + 1)
+
+
+def test_a_factory_in_use_that_left_the_chain_stays_in_use_and_is_listed_last(api, pipeline_in_use, chain, factory):
+    chain.set_subnet(subnet(1_234_600, {ALICE: (0.9, envelope(ONESHOT)), CHARLIE: (0.1, envelope(OPENHANDS))}))
+    factory.set_factory_readiness(OPENHANDS, FAILED)
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_600,
+        "2026-12-03T10:00:00Z",
+        [
+            listed(ALICE, ONESHOT, 0.9, "no_interview"),
+            listed(CHARLIE, OPENHANDS, 0.1, "failed"),
+            listed(BOB, PIPELINE, 0.0, "in_use"),
+        ],
+    )
+
+
+def test_the_same_miner_committing_another_image_is_another_factory(api, pipeline_in_use, chain, factory):
+    chain.set_subnet(subnet(1_234_600, {BOB: (0.9, envelope(NEWER_PIPELINE))}))
+    factory.set_factory_readiness(NEWER_PIPELINE, NO_INTERVIEW)
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_600,
+        "2026-12-03T10:00:00Z",
+        [listed(BOB, NEWER_PIPELINE, 0.9, "no_interview"), listed(BOB, PIPELINE, 0.0, "in_use")],
+    )
+
+
+def test_a_chain_without_candidates_keeps_the_factory_in_use(api, pipeline_in_use, chain, factory):
+    chain.set_subnet(subnet(1_234_600, {}))
+
+    tasks.sync_chain()
+
+    chain_view(api, 1_234_600, "2026-12-03T10:00:00Z", [listed(BOB, PIPELINE, 0.0, "in_use")])
+    assert factory.calls == []
+
+
+def test_a_turn_names_the_factory_in_use_when_it_is_sent(pipeline_in_use, briefed, chain, factory):
+    factory.queue_interview_replies(FIRST_QUESTION, FactoryTurnFailedError("exited with code 1"), SECOND_QUESTION)
+    briefed.post("/api/v0/project/interview/")
+    briefed.post("/api/v0/project/interview/messages/", {"text": "Check opening hours"})
+    chain.set_subnet(subnet(1_234_577, {DAVE: (0.95, envelope(NEWER_PIPELINE))}))
+    tasks.sync_chain()
+
+    briefed.post("/api/v0/project/interview/retry/")
+
+    turns = [call.turn for call in factory.calls if isinstance(call, InterviewTurnCall)]
+    assert [turn.factory for turn in turns] == [
+        Factory(image=PIPELINE, miner_hotkey=BOB),
+        Factory(image=PIPELINE, miner_hotkey=BOB),
+        Factory(image=NEWER_PIPELINE, miner_hotkey=DAVE),
+    ]
+    assert briefed.get("/api/v0/project/").json()["interview"]["status"] == "question"
+
+
+def test_a_build_is_built_by_the_factory_in_use_when_paid_and_keeps_it(pipeline_in_use, proposed, chain, factory, ids):
+    response = proposed.post("/api/v0/project/build/", {"payment_method": "byok", "api_key": API_KEY})
+    chain.set_subnet(subnet(1_234_577, {DAVE: (0.95, envelope(NEWER_PIPELINE))}))
+    tasks.sync_chain()
+
+    pipeline = {"miner_hotkey": BOB, "image": PIPELINE}
+    assert response.json()["build"] == expected_build(factory=pipeline)
+    assert proposed.get("/api/v0/builds/share-token-1/").json() == expected_build(factory=pipeline)
+    assert [call.factory for call in factory.calls if isinstance(call, StartBuildCall)] == [
+        Factory(image=PIPELINE, miner_hotkey=BOB)
+    ]
+
+
+def test_without_a_chain_turns_and_builds_name_no_factory(proposed, factory):
+    proposed.post("/api/v0/project/build/", {"payment_method": "byok", "api_key": API_KEY})
+
+    named = [call.turn.factory for call in factory.calls if isinstance(call, InterviewTurnCall)]
+    named += [call.factory for call in factory.calls if isinstance(call, StartBuildCall)]
+    assert named == [None, None, None]
+    assert Build.objects.get().factory is None
+
+
+class TestWithoutAnyFactoryChosen:
+    """The facilitator follows a chain but never found a factory there: requests for the factory are refused."""
+
+    @pytest.fixture(autouse=True)
+    def no_factory_yet(self, chain: MockChainContact) -> None:
+        chain.set_subnet(subnet(100, {}))
+
+    def test_the_interview_does_not_open(self, briefed, settings, factory):
+        settings.CHAIN = "refinery"
+        tasks.sync_chain()
+
+        response = briefed.post("/api/v0/project/interview/")
+
+        assert (response.status_code, response.json()) == (503, {"detail": NO_FACTORY})
+        assert (Message.objects.count(), Project.objects.get().interview_status, factory.calls) == (
+            0,
+            InterviewStatus.NOT_STARTED,
+            [],
+        )
+
+    def test_no_message_is_sent(self, questioned, settings, factory):
+        settings.CHAIN = "refinery"
+
+        response = questioned.post("/api/v0/project/interview/messages/", {"text": "Check opening hours"})
+
+        assert (response.status_code, response.json()) == (503, {"detail": NO_FACTORY})
+        assert (Message.objects.count(), Project.objects.get().interview_status, len(factory.calls)) == (
+            2,
+            InterviewStatus.QUESTION,
+            1,
+        )
+
+    def test_the_questions_do_not_stop(self, questioned, settings, factory):
+        settings.CHAIN = "refinery"
+
+        response = questioned.post("/api/v0/project/interview/finish/")
+
+        assert (response.status_code, response.json()) == (503, {"detail": NO_FACTORY})
+        assert (Message.objects.count(), Project.objects.get().interview_status) == (2, InterviewStatus.QUESTION)
+
+    def test_a_failed_turn_is_not_retried(self, questioned, settings, factory):
+        factory.queue_interview_replies(FactoryTurnFailedError("exited with code 1"))
+        questioned.post("/api/v0/project/interview/messages/", {"text": "Check opening hours"})
+        settings.CHAIN = "refinery"
+
+        response = questioned.post("/api/v0/project/interview/retry/")
+
+        assert (response.status_code, response.json()) == (503, {"detail": NO_FACTORY})
+        assert (Project.objects.get().interview_status, len(factory.calls)) == (InterviewStatus.FAILED, 2)
+
+    def test_no_build_starts(self, proposed, settings, factory):
+        settings.CHAIN = "refinery"
+
+        response = proposed.post("/api/v0/project/build/", {"payment_method": "byok", "api_key": API_KEY})
+
+        assert (response.status_code, response.json()) == (503, {"detail": NO_FACTORY})
+        assert (Build.objects.count(), Project.objects.get().step, len(factory.calls)) == (0, "interview", 2)
+
+    def test_a_queued_turn_fails_with_the_reason(self, questioned, settings, factory, ids):
+        """A turn requested before the facilitator followed the chain is sent once it does."""
+        Project.objects.filter(pk=ids.project).update(interview_status=InterviewStatus.AWAITING_REPLY, pending_turn=2)
+        settings.CHAIN = "refinery"
+
+        request_factory_reply(str(ids.project), 2)
+
+        interview = questioned.get("/api/v0/project/").json()["interview"]
+        assert (interview["status"], interview["error"], len(factory.calls)) == ("failed", NO_FACTORY, 1)

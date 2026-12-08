@@ -1,6 +1,9 @@
 import type {
   Build,
+  BuildFactory,
   Catalog,
+  ChainFactory,
+  ChainStatus,
   Interview,
   InterviewMessage,
   PaymentMethod,
@@ -10,6 +13,40 @@ import type {
 
 export const PROJECT_ID = "5b0c7a52-3f1e-4c55-9d3a-2a1f6f0e8c11";
 export const SHARE_TOKEN = "q3J8mXo2LrT5vYbN1sKdWfGh0aZcEuPi4lRjVnMwBxs";
+
+/** The factory that runs the session's interview and builds: a made-up miner with a made-up image. */
+export const PIPELINE_FACTORY: BuildFactory = {
+  miner_hotkey: "5F3xwqxpCpTNfLy9N9k96QcLM6zBJX1PFrArye9BScYKN9aB",
+  image: "ghcr.io/owner/fh-miner-pipeline@sha256:1a2b3c63f64a5cb7568a3322c8ad82692412a2012201f60a6cdcfc23aa8cda5b",
+};
+
+const ONESHOT_FACTORY: BuildFactory = {
+  miner_hotkey: "5Dq1wcYKn2XeweGCNHjksW5hth6cyZrG3QY3WJFwHczZZk2P",
+  image: "ghcr.io/owner/fh-miner-oneshot@sha256:9f8e7d98911dd7e1a00e78f07b8d1f0f15f7d64c7a5947856279939eb0a71470",
+};
+
+const OPENHANDS_FACTORY: BuildFactory = {
+  miner_hotkey: "5Hm7pJAstusgKTtws51mKsToKepRK4eNy4xWSoy1rB3Qcw4Z",
+  image: "ghcr.io/owner/fh-miner-openhands@sha256:44aa0b2b9955957178df98cc1a29dedcdc5cca96c1d79739660a378d27ccaddf",
+};
+
+/** Refinery as the facilitator last read it: the best factory gives no interview, so the second one is in use. */
+export function chainFixture(overrides: Partial<ChainStatus> = {}): ChainStatus {
+  const factories: ChainFactory[] = [
+    { ...ONESHOT_FACTORY, incentive: 0.9, state: "no_interview" },
+    { ...PIPELINE_FACTORY, incentive: 0.05, state: "in_use" },
+    { ...OPENHANDS_FACTORY, incentive: 0.05, state: null },
+  ];
+  return {
+    chain: "refinery",
+    netuid: 11,
+    mechanism_id: 0,
+    block: 1234567,
+    read_at: "2026-12-07T17:40:00Z",
+    factories,
+    ...overrides,
+  };
+}
 
 export const BYOK: PaymentMethod = {
   code: "byok",
@@ -154,6 +191,7 @@ export function buildFixture(overrides: Partial<Build> = {}): Build {
     deadline: null,
     archive: null,
     run_instructions: null,
+    factory: PIPELINE_FACTORY,
     ...overrides,
   };
 }

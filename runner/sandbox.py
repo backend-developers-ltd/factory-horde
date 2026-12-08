@@ -1,4 +1,4 @@
-"""Docker: the factory image, the inference proxies and one sandboxed container per call."""
+"""Docker: getting factory images ready, the inference proxies and one sandboxed container per call."""
 
 import math
 import os
@@ -53,6 +53,14 @@ SUBSCRIPTION_PROXY = ProxyKind(HERE / "Caddyfile", "CLAUDE_CODE_OAUTH_TOKEN")
 API_KEY_PROXY = ProxyKind(HERE / "api-key.Caddyfile", "ANTHROPIC_API_KEY")
 # Claude subscription tokens from `claude setup-token` start with this; any other key is a Claude Console API key.
 SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """A factory image on the host: its ID, which every container of it runs, and whether it interviews."""
+
+    image_id: str
+    interviews: bool
 
 
 def proxy_kind(api_key: str) -> ProxyKind:
@@ -192,7 +200,7 @@ class Proxy:
 
 
 class Sandbox:
-    """One factory image behind the runner's own copies of the validator's inference proxy.
+    """Factory images run behind the runner's own copies of the validator's inference proxy.
 
     Every workload gets an internal network of its own whose only other member is a proxy, so two
     customers' containers can never reach each other: the shared proxy with the runner's token, or one
@@ -206,20 +214,16 @@ class Sandbox:
 
     def __init__(
         self,
-        image: str,
         owner: str,
         removal_seconds: float = PROXY_REMOVAL_SECONDS,
         reader_type: type[threading.Thread] = threading.Thread,
     ):
-        self.image = image
         self.owner = owner
         self.removal_seconds = removal_seconds
         self.reader_type = reader_type
         self.label = f"{LABEL}={owner}"
         self.proxy = self.name("proxy")
         self.egress = self.name("egress")
-        self.image_id = ""
-        self.interviews = False
         self._shared: Proxy | None = None
 
     def name(self, *parts: str) -> str:
@@ -227,8 +231,8 @@ class Sandbox:
         return "-".join(("fh-runner", self.owner, *parts))
 
     def start(self) -> None:
-        """Remove what an earlier run left, get the image, look for its interview command, create the egress
-        network and start the shared proxy with the runner's CLAUDE_CODE_OAUTH_TOKEN.
+        """Remove what an earlier run left, create the egress network and start the shared proxy with the
+        runner's CLAUDE_CODE_OAUTH_TOKEN.
 
         Only call this while holding the runner's lock: it removes this owner's containers.
 
@@ -236,8 +240,6 @@ class Sandbox:
             DockerError: Docker cannot do what the runner needs.
         """
         self.stop()
-        self.image_id = self._prepare_image()
-        self.interviews = self._has_interview()
         docker("network", "create", "--label", self.label, "--opt", NO_ICC, self.egress)
         # Kept before it starts, so that stop() reaps it however its start ends.
         self._shared = Proxy(self.proxy, SUBSCRIPTION_PROXY, self.label, self.egress, self.reader_type)
@@ -261,6 +263,7 @@ class Sandbox:
     def run(
         self,
         name: str,
+        image_id: str,
         entrypoint: str,
         mounts: dict[str, Path],
         log_path: Path,
@@ -268,7 +271,7 @@ class Sandbox:
         stop: threading.Event | None = None,
         api_key: str | None = None,
     ) -> tuple[int, bool]:
-        """Run one container of the image to its end, keeping its output in log_path.
+        """Run one container of the image image_id to its end, keeping its output in log_path.
 
         With an api_key, a customer's Claude subscription token or Claude Console API key, the workload gets a
         proxy of its own, `<name>-proxy`, of the kind proxy_kind chooses, which sends that key instead of the
@@ -284,12 +287,12 @@ class Sandbox:
         ends = time.monotonic() + timeout
         stop = stop or threading.Event()
         if api_key is None:
-            return self._run_behind(self.proxy, name, entrypoint, mounts, log_path, ends, stop)
+            return self._run_behind(self.proxy, name, image_id, entrypoint, mounts, log_path, ends, stop)
         proxy = Proxy(f"{name}-proxy", proxy_kind(api_key), self.label, self.egress, self.reader_type)
         try:
             if not proxy.start(api_key, ends, stop):
                 return -1, not stop.is_set()
-            return self._run_behind(proxy.name, name, entrypoint, mounts, log_path, ends, stop)
+            return self._run_behind(proxy.name, name, image_id, entrypoint, mounts, log_path, ends, stop)
         finally:
             self._remove_proxy(proxy, ends, stop.is_set())
 
@@ -297,6 +300,7 @@ class Sandbox:
         self,
         proxy: str,
         name: str,
+        image_id: str,
         entrypoint: str,
         mounts: dict[str, Path],
         log_path: Path,
@@ -316,7 +320,7 @@ class Sandbox:
                 return -1, False
             if time.monotonic() >= ends:
                 return -1, True
-            command = self._command(name, network, entrypoint, mounts)
+            command = self._command(name, image_id, network, entrypoint, mounts)
             timed_out = False
             with (
                 log_path.open("wb") as output,
@@ -339,7 +343,7 @@ class Sandbox:
             self._close_network(network, proxy)
         return code, timed_out
 
-    def _command(self, name: str, network: str, entrypoint: str, mounts: dict[str, Path]) -> list[str]:
+    def _command(self, name: str, image_id: str, network: str, entrypoint: str, mounts: dict[str, Path]) -> list[str]:
         """The flags of executor/executor.py, with Refinery's resource settings."""
         command = ["docker", "run", "--rm", "--name", name, "--label", self.label, "--platform", "linux/amd64"]
         command += ["--network", network, "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g"]
@@ -357,7 +361,7 @@ class Sandbox:
         for target, source in mounts.items():
             readonly = ",readonly" if target == "/input" else ""
             command += ["--mount", f"type=bind,src={source},dst={target}{readonly}"]
-        return [*command, self.image_id]
+        return [*command, image_id]
 
     def _open_network(self, workload: str, proxy: str) -> str:
         """Create the workload's own internal network and connect its proxy to it.
@@ -429,14 +433,21 @@ class Sandbox:
         log("proxy_not_removed", proxy=proxy.name)
         return False
 
-    def _prepare_image(self) -> str:
-        found = docker("image", "inspect", "--format", "{{.Id}}", self.image, check=False)
-        if found.returncode != 0:
-            docker("pull", "--platform", "linux/amd64", self.image, timeout=1800)
-            found = docker("image", "inspect", "--format", "{{.Id}}", self.image)
-        return found.stdout.strip()
+    def prepare(self, image: str) -> Prepared:
+        """Get the image ready: pull it when it is not on the host, then look for its interview command.
 
-    def _has_interview(self) -> bool:
+        Raises:
+            DockerError: The image could not be pulled or looked into.
+            subprocess.TimeoutExpired: The pull took too long.
+        """
+        found = docker("image", "inspect", "--format", "{{.Id}}", image, check=False)
+        if found.returncode != 0:
+            docker("pull", "--platform", "linux/amd64", image, timeout=1800)
+            found = docker("image", "inspect", "--format", "{{.Id}}", image)
+        image_id = found.stdout.strip()
+        return Prepared(image_id, self._has_interview(image, image_id))
+
+    def _has_interview(self, image: str, image_id: str) -> bool:
         """Look for the interview command among the image's files without running anything from it.
 
         Raises:
@@ -452,7 +463,7 @@ class Sandbox:
             self.label,
             "--entrypoint",
             FACTORY,
-            self.image_id,
+            image_id,
         ).stdout.strip()
         try:
             found = subprocess.run(
@@ -471,4 +482,4 @@ class Sandbox:
         # Only a missing file means the factory does not interview; any other error stops here.
         if "Could not find the file" in found.stderr:
             return False
-        raise DockerError(f"could not look inside {self.image}: {found.stderr.strip()[:500]}")
+        raise DockerError(f"could not look inside {image}: {found.stderr.strip()[:500]}")

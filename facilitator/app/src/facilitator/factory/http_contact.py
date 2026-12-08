@@ -27,8 +27,23 @@ from .errors import (
 from .interview_turns import InterviewTurnRun, TurnTiming
 from .metrics import factory_request_duration, factory_requests
 from .transport import RunnerTransport, json_body, require_success, runner_clock_offset
-from .values import BuildCredentials, BuildId, BuildStatusReport, ConversationId, FactoryReply, InterviewTurn
-from .wire import decode_build_status, encode_build_request, encode_turn
+from .values import (
+    BuildCredentials,
+    BuildId,
+    BuildStatusReport,
+    ConversationId,
+    Factory,
+    FactoryReadiness,
+    FactoryReply,
+    InterviewTurn,
+)
+from .wire import (
+    decode_build_status,
+    decode_factory_readiness,
+    encode_build_request,
+    encode_factory_request,
+    encode_turn,
+)
 
 ARCHIVE_CHUNK_BYTES = 65_536
 
@@ -39,6 +54,7 @@ class Operation(StrEnum):
     START_BUILD = "start_build"
     BUILD_STATUS = "build_status"
     BUILD_ARCHIVE = "build_archive"
+    PREPARE_FACTORY = "prepare_factory"
 
 
 _OUTCOMES: dict[type[FactoryError], str] = {
@@ -108,15 +124,25 @@ class HttpFactoryContact(FactoryContact):
                 case _:
                     require_success(response)
 
-    def start_build(self, build_id: BuildId, specification: str, credentials: BuildCredentials) -> None:
+    def start_build(
+        self, build_id: BuildId, specification: str, credentials: BuildCredentials, factory: Factory | None
+    ) -> None:
         with _observe(Operation.START_BUILD):
             response = self._transport.send(
                 "PUT",
                 f"/builds/{build_id}",
                 self._timeouts.start_build,
-                json=encode_build_request(specification, credentials.api_key.secret),
+                json=encode_build_request(specification, credentials.api_key.secret, factory),
             )
             require_success(response)
+
+    def prepare_factory(self, image: str) -> FactoryReadiness:
+        with _observe(Operation.PREPARE_FACTORY):
+            response = self._transport.send(
+                "POST", "/factories", self._timeouts.other, json=encode_factory_request(image)
+            )
+            require_success(response)
+            return decode_factory_readiness(json_body(response))
 
     def get_build_status(self, build_id: BuildId) -> BuildStatusReport:
         """The build's state, with its progress times and deadline moved from the runner's clock to the

@@ -7,6 +7,9 @@ export const INTERVIEW_POLL_MS = 2_000;
 /** How often to refresh a build that may still change. */
 export const BUILD_POLL_MS = 5_000;
 
+/** How often to read which factories the chain offers; the facilitator itself reads the chain every 2 minutes. */
+export const CHAIN_POLL_MS = 60_000;
+
 export function buildPollInterval(build: Build | null | undefined): number | false {
   if (!build) {
     return false;

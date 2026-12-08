@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     CatalogView,
+    ChainView,
     InterviewFinishView,
     InterviewMessagesView,
     InterviewRetryView,
@@ -14,6 +15,7 @@ from .views import (
 
 urlpatterns = [
     path("catalog/", CatalogView.as_view(), name="api-catalog"),
+    path("chain/", ChainView.as_view(), name="api-chain"),
     path("project/", ProjectView.as_view(), name="api-project"),
     path("project/interview/", InterviewView.as_view(), name="api-interview"),
     path("project/interview/messages/", InterviewMessagesView.as_view(), name="api-interview-messages"),

@@ -16,9 +16,18 @@ CHAINS = ("mainnet", "refinery")
 
 
 def validate_chain_setting() -> None:
-    """Raise `ImproperlyConfigured` when the `CHAIN` setting names a chain the web client does not know."""
+    """Raise `ImproperlyConfigured` when the `CHAIN` setting names a chain the web client does not know, or a chain
+    without the settings needed to follow it."""
     if settings.CHAIN and settings.CHAIN not in CHAINS:
         raise ImproperlyConfigured(f"CHAIN must be empty or one of {', '.join(CHAINS)}; got {settings.CHAIN!r}")
+    if settings.CHAIN:
+        values = {
+            "CHAIN_NETUID": settings.CHAIN_NETUID,
+            "CHAIN_PYLON_URL": settings.CHAIN_PYLON_URL,
+            "CHAIN_PYLON_TOKEN": settings.CHAIN_PYLON_TOKEN,
+        }
+        if missing := [name for name, value in values.items() if value is None or value == ""]:
+            raise ImproperlyConfigured(f"CHAIN={settings.CHAIN} needs {', '.join(missing)} to be set")
 
 
 @require_safe

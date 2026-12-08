@@ -1,11 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { facilitatorApi } from "../api/facilitatorApi";
 import type { ShareToken } from "../api/types";
-import { buildPollInterval, projectPollInterval } from "./polling";
+import { servedChain } from "../layout/chain";
+import { buildPollInterval, CHAIN_POLL_MS, projectPollInterval } from "./polling";
 
 export const queryKeys = {
   catalog: ["catalog"],
   project: ["project"],
+  chain: ["chain"],
   build: (shareToken: ShareToken) => ["build", shareToken],
 } as const;
 
@@ -24,6 +26,17 @@ export function useProject() {
     queryKey: queryKeys.project,
     queryFn: facilitatorApi.getProject,
     refetchInterval: (query) => projectPollInterval(query.state.data),
+    refetchIntervalInBackground: false,
+  });
+}
+
+/** The factories on the chain the page names; never asked when it names none, as the API then answers 404. */
+export function useChain() {
+  return useQuery({
+    queryKey: queryKeys.chain,
+    queryFn: facilitatorApi.getChain,
+    enabled: servedChain() !== null,
+    refetchInterval: CHAIN_POLL_MS,
     refetchIntervalInBackground: false,
   });
 }

@@ -11,6 +11,8 @@ from freezegun.api import FrozenDateTimeFactory, StepTickTimeFactory
 # DRF throttles keep a reference to `time.time` taken at import; importing the API here, before any test
 # freezes time, keeps freezegun's replacement out of it.
 import facilitator.urls  # noqa: F401
+from facilitator.chain import providers as chain_providers
+from facilitator.chain.testing.mock_contact import MockChainContact
 from facilitator.core import identifiers
 from facilitator.core.identifiers import ShareToken
 from facilitator.core.testing import SessionApiClient
@@ -64,6 +66,25 @@ def factory() -> MockFactoryContact:
 @pytest.fixture(autouse=True)
 def patched_factory_contact(monkeypatch: pytest.MonkeyPatch, factory: MockFactoryContact) -> None:
     monkeypatch.setattr(providers, "factory_contact", lambda: factory)
+
+
+@pytest.fixture
+def chain() -> MockChainContact:
+    """The chain as the test configures it, in place of Pylon."""
+    return MockChainContact()
+
+
+@pytest.fixture(autouse=True)
+def patched_chain_contact(monkeypatch: pytest.MonkeyPatch, chain: MockChainContact) -> None:
+    monkeypatch.setattr(chain_providers, "chain_contact", lambda: chain)
+
+
+@pytest.fixture
+def following_chain(settings: Any) -> None:
+    """The facilitator follows Refinery's subnet 11, ranking its factories by the incentive of mechanism 0."""
+    settings.CHAIN = "refinery"
+    settings.CHAIN_NETUID = 11
+    settings.CHAIN_MECHANISM_ID = 0
 
 
 @pytest.fixture(autouse=True)

@@ -131,6 +131,35 @@ export interface Build {
   deadline: Timestamp | null;
   archive: BuildArchive | null;
   run_instructions: string | null;
+  /** The factory the build was started on; null for a build that named none. */
+  factory: BuildFactory | null;
+}
+
+/** A factory: a miner's hotkey (SS58) with the image it committed (`ghcr.io/…@sha256:<digest>`). */
+export interface BuildFactory {
+  miner_hotkey: string;
+  image: string;
+}
+
+/** Why a factory is or is not in use; null when the facilitator never asked the runner about it. */
+export type FactoryState = "in_use" | "no_interview" | "preparing" | "failed";
+
+export interface ChainFactory extends BuildFactory {
+  /** The miner's share of the mechanism's incentive, from 0 to 1. */
+  incentive: number;
+  state: FactoryState | null;
+}
+
+/** The last successful read of the chain the facilitator follows. */
+export interface ChainStatus {
+  chain: string;
+  netuid: number;
+  mechanism_id: number;
+  /** Null, like `read_at`, before the first successful read. */
+  block: number | null;
+  read_at: Timestamp | null;
+  /** Best first; empty before the first successful read. */
+  factories: ChainFactory[];
 }
 
 export interface Project {

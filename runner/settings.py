@@ -12,10 +12,11 @@ DEFAULT_DATA = Path(__file__).resolve().parent / "data"
 
 @dataclass(frozen=True)
 class Settings:
-    """Where the runner keeps its data, which image it runs, where it listens and its limits."""
+    """Where the runner keeps its data, the factory of calls that name none, where it listens and its limits."""
 
-    image: str
     data: Path
+    # The default factory: the image and its miner's hotkey, for calls that name no factory.
+    image: str | None = None
     miner_hotkey: str | None = None
     host: str = "127.0.0.1"
     port: int = 8080
@@ -35,12 +36,11 @@ class Settings:
         """Read the RUNNER_* variables.
 
         Raises:
-            KeyError: RUNNER_IMAGE is missing.
             ValueError: A number is malformed.
         """
         env = os.environ
         return cls(
-            image=env["RUNNER_IMAGE"],
+            image=env.get("RUNNER_IMAGE") or None,
             data=Path(env.get("RUNNER_DATA", DEFAULT_DATA)).resolve(),
             miner_hotkey=env.get("RUNNER_MINER_HOTKEY") or None,
             host=env.get("RUNNER_HOST", "127.0.0.1"),

@@ -56,6 +56,7 @@ def turn(*conversation: ConversationEntry, finish: bool = False, **brief: str) -
         app_type=brief.get("app_type", "static_website"),
         finish=finish,
         conversation=conversation,
+        factory=None,
     )
 
 

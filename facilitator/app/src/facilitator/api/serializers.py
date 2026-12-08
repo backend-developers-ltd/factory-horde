@@ -65,6 +65,11 @@ class ProgressEntrySerializer(serializers.Serializer):
     text = serializers.CharField()
 
 
+class FactorySerializer(serializers.Serializer):
+    miner_hotkey = serializers.CharField()
+    image = serializers.CharField()
+
+
 class BuildSerializer(serializers.Serializer):
     share_token = serializers.CharField()
     status = serializers.CharField(source="public_status")
@@ -76,6 +81,7 @@ class BuildSerializer(serializers.Serializer):
     specification = serializers.CharField()
     estimated_cost = MoneySerializer(allow_null=True)
     payment_method = serializers.CharField()
+    factory = FactorySerializer(allow_null=True)
     progress = ProgressEntrySerializer(many=True)
     created_at = serializers.DateTimeField()
     finished_at = serializers.DateTimeField(allow_null=True)
@@ -98,6 +104,20 @@ class BuildSerializer(serializers.Serializer):
             "size_bytes": build.archive_size,
             "download_url": reverse("api-build-archive", kwargs=url_kwargs),
         }
+
+
+class ListedFactorySerializer(FactorySerializer):
+    incentive = serializers.FloatField()
+    state = serializers.CharField(allow_null=True)
+
+
+class ChainSerializer(serializers.Serializer):
+    chain = serializers.CharField()
+    netuid = serializers.IntegerField()
+    mechanism_id = serializers.IntegerField()
+    block = serializers.IntegerField(allow_null=True)
+    read_at = serializers.DateTimeField(allow_null=True)
+    factories = ListedFactorySerializer(many=True)
 
 
 class ChatMessageSerializer(serializers.Serializer):

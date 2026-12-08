@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import BinaryIO, cast
 
 from . import files
+from .factories import NO_DEFAULT_ERROR, BadFactory, Factories, Factory, NotPrepared, named_factory
 from .log import log
 from .sandbox import FACTORY, Sandbox
 from .settings import Settings
@@ -94,6 +95,7 @@ class Build:
     id: str
     folder: Path
     specification_sha256: str
+    # The factory the build was started with, as its status shows it.
     factory: dict[str, object]
     status: str = "waiting"
     deadline: str | None = None
@@ -281,13 +283,19 @@ class ProgressFollower:
 
 class Builds:
     """Every build under one data folder, with at most settings.max_builds running at once, each in a thread of
-    worker_type."""
+    worker_type. Each build runs the factory its first request named, or the default of factories."""
 
     def __init__(
-        self, folder: Path, sandbox: Sandbox, settings: Settings, worker_type: type[threading.Thread] = threading.Thread
+        self,
+        folder: Path,
+        sandbox: Sandbox,
+        factories: Factories,
+        settings: Settings,
+        worker_type: type[threading.Thread] = threading.Thread,
     ):
         self.folder = folder
         self.sandbox = sandbox
+        self.factories = factories
         self.settings = settings
         self.worker_type = worker_type
         self._builds: dict[str, Build] = {}
@@ -324,13 +332,18 @@ class Builds:
 
     def put(self, build_id: str, body: object) -> tuple[int, dict[str, object]]:
         """PUT /builds/{id}. An optional api_key, the customer's Claude subscription token or Claude Console API
-        key, pays for a new build; a repeated request's key is ignored."""
+        key, pays for a new build, and an optional factory names what it runs; a repeated request's key and
+        factory are ignored."""
         fields = cast(dict[str, object], body) if isinstance(body, dict) else {}
         specification, key = fields.get("specification"), fields.get("api_key")
         if not isinstance(specification, str) or not specification.strip():
             return 400, {"error": "expected an object with a non-empty specification"}
         if key is not None and not isinstance(key, str):
             return 400, {"error": "api_key must be a string"}
+        try:
+            named = named_factory(fields)
+        except BadFactory as bad:
+            return 400, {"error": str(bad)}
         api_key = (key or "").strip() or None
         digest = hashlib.sha256(specification.encode("utf-8")).hexdigest()
         with self._guard:
@@ -343,13 +356,16 @@ class Builds:
                     return 409, {"error": "another specification was already built under this id"}
                 with build.lock:
                     return 200, build.view()
+            factory = self.factories.resolve(named)
+            if factory is None:
+                return 400, {"error": NO_DEFAULT_ERROR}
             if self._stopping:
                 return 503, {"error": "the runner is stopping"}
-            build = self._create(build_id, specification, digest)
+            build = self._create(build_id, specification, digest, factory)
             build.api_key = api_key
             self._builds[build_id] = build
         try:
-            self.worker_type(target=self._run, args=(build,), daemon=True).start()
+            self.worker_type(target=self._run, args=(build, factory.image), daemon=True).start()
         except RuntimeError as error:
             build.api_key = None
             log("build_not_started", build=build_id, error=str(error))
@@ -434,7 +450,7 @@ class Builds:
                 log("build_not_saved", build=build.id, error=str(error))
         return build
 
-    def _create(self, build_id: str, specification: str, digest: str) -> Build:
+    def _create(self, build_id: str, specification: str, digest: str, factory: Factory) -> Build:
         """Write the build's input the way the validator does, and its first status. Call with _guard held
         and only for an ID with no folder: an existing build's files are never replaced."""
         folder = self.folder / build_id
@@ -447,18 +463,17 @@ class Builds:
             "round_id": ROUND_ID,
             "factory_job_id": build_id,
             "judge_job_id": JUDGE_JOB_ID,
-            "miner_hotkey": self.settings.miner_hotkey or PLACEHOLDER_HOTKEY,
+            "miner_hotkey": factory.miner_hotkey or PLACEHOLDER_HOTKEY,
             "specification_sha256": digest,
         }
         (folder / "input" / "task.json").write_text(json.dumps(task), encoding="utf-8")
-        factory: dict[str, object] = {"miner_hotkey": self.settings.miner_hotkey, "image": self.settings.image}
-        build = Build(id=build_id, folder=folder, specification_sha256=digest, factory=factory)
+        build = Build(id=build_id, folder=folder, specification_sha256=digest, factory=factory.view())
         build.save()
         return build
 
-    def _run(self, build: Build) -> None:
-        """Wait for a slot, run the build command, then zip /output for the customer, dropping the build's key
-        once it is over."""
+    def _run(self, build: Build, image: str) -> None:
+        """Wait for a slot, get the factory's image ready, run the build command, then zip /output for the
+        customer, dropping the build's key once it is over. The time limit counts from the slot."""
         while not self._slots.acquire(timeout=1):
             if build.stop.is_set():
                 build.api_key = None
@@ -471,6 +486,15 @@ class Builds:
                 build.deadline = deadline_after(self.settings.build_seconds)
                 if not build.settle():
                     return
+            ends = time.monotonic() + self.settings.build_seconds
+            try:
+                prepared = self.factories.prepare(image, ends, build.stop)
+            except NotPrepared as error:
+                build.finish("failed", f"the factory image could not be prepared: {error}")
+                return
+            if prepared is None:
+                build.finish("failed", self._timed_out())
+                return
             mounts = {"/input": build.folder / "input", "/output": build.folder / "output"}
             log_path = build.folder / "factory.log"
             container = self.sandbox.name("build", build.id)
@@ -478,12 +502,19 @@ class Builds:
             follower.start()
             try:
                 code, timed_out = self.sandbox.run(
-                    container, FACTORY, mounts, log_path, self.settings.build_seconds, build.stop, build.api_key
+                    container,
+                    prepared.image_id,
+                    FACTORY,
+                    mounts,
+                    log_path,
+                    ends - time.monotonic(),
+                    build.stop,
+                    build.api_key,
                 )
             finally:
                 follower.finish()
             if timed_out:
-                build.finish("failed", f"no result within {self.settings.build_seconds / 60:g} min")
+                build.finish("failed", self._timed_out())
             elif code != 0:
                 build.finish("failed", f"the factory exited with code {code}")
             else:
@@ -498,3 +529,6 @@ class Builds:
         finally:
             build.api_key = None
             self._slots.release()
+
+    def _timed_out(self) -> str:
+        return f"no result within {self.settings.build_seconds / 60:g} min"

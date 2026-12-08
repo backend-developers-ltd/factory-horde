@@ -1,4 +1,4 @@
-"""The runner's pieces wired together: one sandbox, the conversations and the builds."""
+"""The runner's pieces wired together: one sandbox, the factories, the conversations and the builds."""
 
 import fcntl
 import threading
@@ -10,6 +10,7 @@ from typing import TextIO
 from . import files, server
 from .builds import Builds
 from .conversations import Conversations
+from .factories import Factories, Factory
 from .log import log
 from .sandbox import Sandbox
 from .settings import Settings
@@ -20,7 +21,7 @@ class RunnerBusy(RuntimeError):
 
 
 class Runner:
-    """One factory image served over HTTP, owning one data folder while started.
+    """Factories served over HTTP, owning one data folder while started.
 
     Its conversations remove folders with remove, builds_type keeps its builds, and its sandbox reads each proxy's
     output in a thread of reader_type.
@@ -34,13 +35,17 @@ class Runner:
         reader_type: type[threading.Thread] = threading.Thread,
     ):
         self.settings = settings
-        self.sandbox = Sandbox(settings.image, settings.owner, settings.proxy_removal_seconds, reader_type)
-        self.conversations = Conversations(settings.data / "conversations", self.sandbox, settings.turn_seconds, remove)
-        self.builds = builds_type(settings.data / "builds", self.sandbox, settings)
+        self.sandbox = Sandbox(settings.owner, settings.proxy_removal_seconds, reader_type)
+        default = None if settings.image is None else Factory(settings.image, settings.miner_hotkey)
+        self.factories = Factories(self.sandbox, default)
+        self.conversations = Conversations(
+            settings.data / "conversations", self.sandbox, self.factories, settings.turn_seconds, remove
+        )
+        self.builds = builds_type(settings.data / "builds", self.sandbox, self.factories, settings)
         self._lock: TextIO | None = None
 
     def start(self) -> None:
-        """Take the data folder, prepare the image and the proxy, then read earlier builds back.
+        """Take the data folder, start the proxy, get the default image ready, then read earlier builds back.
 
         The lock comes first: preparing removes this owner's containers, which must never be another
         live runner's.
@@ -52,23 +57,27 @@ class Runner:
         self._take_lock()
         try:
             self.sandbox.start()
+            prepared = self.factories.start()
             self.builds.load()
         except BaseException:
             self.stop()
             raise
-        log(
-            "runner_started",
-            image=self.sandbox.image,
-            image_id=self.sandbox.image_id,
-            interviews=self.sandbox.interviews,
-        )
+        if prepared is None:
+            log("runner_started", image=None)
+        else:
+            log("runner_started", image=self.settings.image, image_id=prepared.image_id, interviews=prepared.interviews)
 
     def stop(self) -> None:
         """Stop the turns and builds, remove this runner's containers and free the data folder. A step that
         fails is logged and the others still run. Does nothing without the lock."""
         if self._lock is None:
             return
-        steps = (("turns", self.conversations.stop), ("builds", self.builds.stop), ("sandbox", self.sandbox.stop))
+        steps = (
+            ("turns", self.conversations.stop),
+            ("builds", self.builds.stop),
+            ("factories", self.factories.stop),
+            ("sandbox", self.sandbox.stop),
+        )
         for name, step in steps:
             try:
                 step()
@@ -80,7 +89,7 @@ class Runner:
 
     def serve(self, host: str, port: int) -> ThreadingHTTPServer:
         """Bind the HTTP API to host and port; the caller runs serve_forever()."""
-        return server.serve(self.conversations, self.builds, host, port)
+        return server.serve(self.factories, self.conversations, self.builds, host, port)
 
     def _take_lock(self) -> None:
         self.settings.data.mkdir(parents=True, exist_ok=True)

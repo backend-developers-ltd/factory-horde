@@ -89,8 +89,10 @@
     font-size: 28px;
   }
 
+  /* The factory line moves under the logo when it does not fit beside it. */
   .site-header__identity {
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 0 10px;
   }
 
   .chain-badge {

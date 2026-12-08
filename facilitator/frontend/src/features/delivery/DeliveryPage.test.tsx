@@ -40,6 +40,17 @@ describe("delivery page", () => {
     expect(screen.getByText("Static website")).toBeInTheDocument();
   });
 
+  test("names the factory that built the app", async ({ api }) => {
+    api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(completedBuildFixture()));
+
+    renderApp(PATH);
+
+    const facts = await screen.findByRole("region", { name: "What was built" });
+    expect(within(facts).getByText("Built by").nextElementSibling).toHaveTextContent(
+      "5F3x…9aB · fh-miner-pipeline@1a2b3c…",
+    );
+  });
+
   test("opens the plan at its title rather than at its first link", async ({ api }) => {
     const build = completedBuildFixture({ specification: "Opening hours, and a [map](https://example.com/map)." });
     api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(build));

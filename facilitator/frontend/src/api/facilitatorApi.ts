@@ -1,6 +1,6 @@
 import type { ApiKey } from "./apiKey";
 import { requestJson, requestNoContent, type RequestOptions } from "./client";
-import type { Build, Catalog, Project, ProjectChanges, ShareToken } from "./types";
+import type { Build, Catalog, ChainStatus, Project, ProjectChanges, ShareToken } from "./types";
 
 export interface BuildOrder {
   paymentMethod: string;
@@ -39,4 +39,7 @@ export const facilitatorApi = {
 
   getBuild: (shareToken: ShareToken) =>
     requestJson<Build>("GET", `builds/${encodeURIComponent(shareToken)}/`),
+
+  /** Answers 404 when the facilitator follows no chain, so it is asked only when the page names one. */
+  getChain: () => requestJson<ChainStatus>("GET", "chain/"),
 };

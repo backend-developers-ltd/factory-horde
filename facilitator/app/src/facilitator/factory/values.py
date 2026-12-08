@@ -50,16 +50,41 @@ type ConversationEntry = CustomerMessage | FactoryReply
 
 
 @dataclass(frozen=True)
+class Factory:
+    """The factory a call goes to: the image to run and the miner that committed it."""
+
+    image: str
+    miner_hotkey: str
+
+
+class FactoryReadinessStatus(StrEnum):
+    PREPARING = "preparing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class FactoryReadiness:
+    """Whether the runner has a factory's image ready; `interviews` is set once it is ready, `error` when it failed."""
+
+    status: FactoryReadinessStatus
+    interviews: bool | None
+    error: str | None
+
+
+@dataclass(frozen=True)
 class InterviewTurn:
     """Everything the factory needs to produce its next interview reply.
 
-    `finish` asks the factory to stop asking questions and return a proposal.
+    `finish` asks the factory to stop asking questions and return a proposal. `factory` is the factory that
+    answers; with None the runner's default factory does.
     """
 
     experience_level: str
     app_type: str
     finish: bool
     conversation: tuple[ConversationEntry, ...]
+    factory: Factory | None
 
 
 @dataclass(frozen=True)

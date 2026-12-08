@@ -1,0 +1,102 @@
+.factory-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  min-height: var(--tap-target);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-muted);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.factory-line:hover {
+  color: var(--color-ink);
+}
+
+.factory-line__hotkey {
+  font-family: var(--font-mono);
+  color: var(--color-ink);
+}
+
+.factory-line__caret {
+  font-size: 12px;
+}
+
+.chain-factories__read {
+  color: var(--color-muted);
+}
+
+.chain-factories {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+.chain-factories th {
+  padding: 0 12px 8px 0;
+  font-size: 12px;
+  text-align: left;
+}
+
+.chain-factories td {
+  padding: 10px 12px 10px 0;
+  border-top: 1px solid var(--color-line);
+  vertical-align: top;
+}
+
+.chain-factories th:first-child,
+.chain-factories td:first-child {
+  padding-left: 8px;
+}
+
+.chain-factories th:last-child,
+.chain-factories td:last-child {
+  padding-right: 8px;
+}
+
+.chain-factories__hotkey,
+.chain-factories__image {
+  font-family: var(--font-mono);
+}
+
+.chain-factories__hotkey {
+  white-space: nowrap;
+}
+
+.chain-factories__image {
+  overflow-wrap: anywhere;
+}
+
+.chain-factories .chain-factories__number {
+  text-align: right;
+}
+
+.chain-factories__marker {
+  display: inline-block;
+  width: 1.5em;
+  color: var(--color-accent-text);
+}
+
+.chain-factories__row--in-use td {
+  background: var(--color-accent-soft);
+  font-weight: 600;
+}
+
+@media (max-width: 767px) {
+  /* Only the hotkey of the factory in use, or `no factory`, fits next to the logo on a phone. */
+  .factory-line__context {
+    display: none;
+  }
+
+  .factory-line {
+    font-size: 13px;
+  }
+
+  .chain-factories {
+    font-size: 14px;
+  }
+}

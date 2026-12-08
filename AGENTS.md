@@ -25,12 +25,14 @@ This is a monorepo with three **independent** uv projects plus shared local-deve
   `app/src/` rendered from cookiecutter-rt-django and a React web client in `frontend/`. It interviews a
   customer through the factory runner (API in `runner/README.md`; its use in
   `facilitator/docs/factory-protocol.md`), takes payment and delivers the build; its own `AGENTS.md` holds its
-  rules and checks. It type-checks with mypy and the django-stubs plugin, as its template does, instead of
-  basedpyright
+  rules and checks. With `CHAIN` set it follows that chain through a wallet-less Pylon (Compose profile `chain`)
+  and names to the runner the best factory by incentive whose image the runner reports ready and interviewing.
+  It type-checks with mypy and the django-stubs plugin, as its template does, instead of basedpyright
 - `localnet/` — Local subtensor + pylon + bootstrap + miner fixtures for end-to-end development
 - `installer/` — rendered validator installer scripts (`install.sh`, `update_compose.sh`, `README.md`)
-- `runner/` — standard-library HTTP service that runs one factory image's interview and build commands for the
-  facilitator (`runner/README.md`); it runs next to the facilitator, not on the validator host, so it is not part
+- `runner/` — standard-library HTTP service that runs factory images' interview and build commands for the
+  facilitator, on the image each call names or the default `RUNNER_IMAGE`, and gets images ready ahead of
+  customers (`POST /factories`) (`runner/README.md`); it runs next to the facilitator, not on the validator host, so it is not part
   of `installer/release-manifest.json`. Tests live in `runner/tests/`: `uv run --frozen --project validator pytest runner/tests -q`;
   `runner/conftest.py` keeps pytest from collecting factory-written code under `runner/data/`
 - `envs/deployed/` — rendered application `docker-compose.yml` (validator + pylon), with the opt-in `alloy` Compose profile and its `alloy/config.alloy`, which push metrics to the company monitoring stack; operator promotion uses `deploy-config-production`, which the mainnet deployment (subnet 12, mechanism 1) follows, and `deploy-config-refinery`, which the Refinery deployment follows, with this compose file and the installer scripts as the operator-critical files. As in the Nexus template, the validator image is selected only by this file's pin of `factory-horde-validator-${ENVIRONMENT}`; there is no `.env` image override outside localnet, whose overlay runs `VALIDATOR_IMAGE` and passes `JUDGE_IMAGE`. The review judge is not pinned: `publish-judge.yml` tags a judge `sha-<commit>` for every `deploy-config-*` push (built once per `judge/` tree), and the updater resolves that tag for the applied release into the installation's `judge.env`, which Compose passes to the validator

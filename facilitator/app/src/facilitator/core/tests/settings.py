@@ -36,3 +36,9 @@ FACTORY_RUNNER_TOKEN = ""
 PAYMENT_METHODS = ["byok"]
 FREE_BUILD_API_KEY = ""
 BUILD_ARCHIVE_ACCEL_REDIRECT_PREFIX = ""
+# tests that follow a chain set CHAIN; the Pylon they would read is the `chain` fixture's mock
+CHAIN = ""
+CHAIN_NETUID = 11
+CHAIN_MECHANISM_ID = 0
+CHAIN_PYLON_URL = "http://pylon.invalid"
+CHAIN_PYLON_TOKEN = "test-open-access-token"

@@ -10,6 +10,9 @@ from ..values import (
     BuildId,
     BuildStatusReport,
     ConversationId,
+    Factory,
+    FactoryReadiness,
+    FactoryReadinessStatus,
     FactoryReply,
     InterviewTurn,
     RunnerBuildStatus,
@@ -32,6 +35,12 @@ class StartBuildCall:
     build_id: BuildId
     specification: str
     credentials: BuildCredentials
+    factory: Factory | None
+
+
+@dataclass(frozen=True)
+class PrepareFactoryCall:
+    image: str
 
 
 @dataclass(frozen=True)
@@ -45,11 +54,19 @@ class ArchiveDownloadCall:
     max_bytes: int
 
 
-type ContactCall = InterviewTurnCall | ForgetConversationCall | StartBuildCall | BuildStatusCall | ArchiveDownloadCall
+type ContactCall = (
+    InterviewTurnCall
+    | ForgetConversationCall
+    | StartBuildCall
+    | PrepareFactoryCall
+    | BuildStatusCall
+    | ArchiveDownloadCall
+)
 
 WAITING = BuildStatusReport(
     status=RunnerBuildStatus.WAITING, progress=(), error=None, run_instructions=None, deadline=None
 )
+READY = FactoryReadiness(status=FactoryReadinessStatus.READY, interviews=True, error=None)
 
 
 @dataclass
@@ -62,6 +79,8 @@ class MockFactoryContact(FactoryContact):
     - `build_states`: what the runner reports for each build; builds it does not know raise
       `FactoryBuildNotFoundError`.
     - `archives`: archive contents (or errors) per build.
+    - `factory_readiness`: what `prepare_factory` answers (or raises) for each image; an image it does not name is
+      ready and interviews.
     """
 
     interview_replies: list[FactoryReply | FactoryError] = field(default_factory=list)
@@ -69,6 +88,7 @@ class MockFactoryContact(FactoryContact):
     start_build_error: FactoryError | None = None
     build_states: dict[BuildId, BuildStatusReport | FactoryError] = field(default_factory=dict)
     archives: dict[BuildId, bytes | FactoryError] = field(default_factory=dict)
+    factory_readiness: dict[str, FactoryReadiness | FactoryError] = field(default_factory=dict)
     calls: list[ContactCall] = field(default_factory=list)
 
     def queue_interview_replies(self, *outcomes: FactoryReply | FactoryError) -> None:
@@ -79,6 +99,9 @@ class MockFactoryContact(FactoryContact):
 
     def set_archive(self, build_id: BuildId, content: bytes | FactoryError) -> None:
         self.archives[build_id] = content
+
+    def set_factory_readiness(self, image: str, readiness: FactoryReadiness | FactoryError) -> None:
+        self.factory_readiness[image] = readiness
 
     def next_interview_reply(self, conversation_id: ConversationId, turn: InterviewTurn) -> FactoryReply:
         self.calls.append(InterviewTurnCall(conversation_id, turn))
@@ -94,11 +117,20 @@ class MockFactoryContact(FactoryContact):
         if self.forget_conversation_errors:
             raise self.forget_conversation_errors.pop(0)
 
-    def start_build(self, build_id: BuildId, specification: str, credentials: BuildCredentials) -> None:
-        self.calls.append(StartBuildCall(build_id, specification, credentials))
+    def start_build(
+        self, build_id: BuildId, specification: str, credentials: BuildCredentials, factory: Factory | None
+    ) -> None:
+        self.calls.append(StartBuildCall(build_id, specification, credentials, factory))
         if self.start_build_error is not None:
             raise self.start_build_error
         self.build_states.setdefault(build_id, WAITING)
+
+    def prepare_factory(self, image: str) -> FactoryReadiness:
+        self.calls.append(PrepareFactoryCall(image))
+        readiness = self.factory_readiness.get(image, READY)
+        if isinstance(readiness, FactoryError):
+            raise readiness
+        return readiness
 
     def get_build_status(self, build_id: BuildId) -> BuildStatusReport:
         self.calls.append(BuildStatusCall(build_id))

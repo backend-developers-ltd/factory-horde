@@ -19,8 +19,11 @@ from .values import (
     BuildStatusReport,
     ConversationEntry,
     CustomerMessage,
+    Factory,
     FactoryProposal,
     FactoryQuestion,
+    FactoryReadiness,
+    FactoryReadinessStatus,
     FactoryRefusal,
     FactoryReply,
     InterviewTurn,
@@ -58,17 +61,23 @@ _ELLIPSIS = "\u2026"
 
 
 def encode_turn(turn: InterviewTurn) -> dict[str, Any]:
-    return {
+    """The conversation, with the `factory` the runner takes out of it when the turn names one."""
+    document: dict[str, Any] = {
         "protocol_version": CONVERSATION_PROTOCOL_VERSION,
         "finish": turn.finish,
         "app_type": turn.app_type,
         "experience_level": turn.experience_level,
         "messages": [_encode_entry(entry) for entry in turn.conversation],
     }
+    return _with_factory(document, turn.factory)
 
 
-def encode_build_request(specification: str, api_key: str) -> dict[str, Any]:
-    return {"specification": specification, "api_key": api_key}
+def encode_build_request(specification: str, api_key: str, factory: Factory | None) -> dict[str, Any]:
+    return _with_factory({"specification": specification, "api_key": api_key}, factory)
+
+
+def encode_factory_request(image: str) -> dict[str, Any]:
+    return {"image": image}
 
 
 def decode_interview_reply(document: object) -> FactoryReply:
@@ -126,6 +135,27 @@ def decode_build_status(document: object) -> BuildStatusReport:
     )
 
 
+def decode_factory_readiness(document: object) -> FactoryReadiness:
+    """Where getting a factory image ready stands; raises `FactoryReplyError` for anything outside the protocol."""
+    fields = _Fields(document, "factory readiness")
+    match fields.get("status"):
+        case FactoryReadinessStatus.PREPARING:
+            return FactoryReadiness(status=FactoryReadinessStatus.PREPARING, interviews=None, error=None)
+        case FactoryReadinessStatus.READY:
+            interviews = fields.get("interviews")
+            if not isinstance(interviews, bool):
+                raise FactoryReplyError("factory readiness field 'interviews' must be true or false")
+            return FactoryReadiness(status=FactoryReadinessStatus.READY, interviews=interviews, error=None)
+        case FactoryReadinessStatus.FAILED:
+            return FactoryReadiness(
+                status=FactoryReadinessStatus.FAILED,
+                interviews=None,
+                error=fields.shortened_text("error", MAX_ERROR_LENGTH),
+            )
+        case status:
+            raise FactoryReplyError(f"factory readiness has unknown status {status!r}")
+
+
 def replace_disallowed_characters(text: str) -> str:
     """Replace control characters other than line breaks and tabs, and unpaired surrogates, with U+FFFD."""
     return _DISALLOWED_CHARACTERS.sub(_REPLACEMENT_CHARACTER, text)
@@ -136,6 +166,13 @@ def decode_runner_message(document: object) -> str | None:
     if not isinstance(document, dict) or not isinstance(message := document.get("error"), str):
         return None
     return replace_disallowed_characters(message[:MAX_RUNNER_MESSAGE_LENGTH])
+
+
+def _with_factory(document: dict[str, Any], factory: Factory | None) -> dict[str, Any]:
+    """The request naming `factory`; with None it names none, so the runner's default runs it."""
+    if factory is None:
+        return document
+    return {**document, "factory": {"image": factory.image, "miner_hotkey": factory.miner_hotkey}}
 
 
 def _encode_entry(entry: ConversationEntry) -> dict[str, Any]:

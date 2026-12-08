@@ -26,6 +26,7 @@ The backend's domain packages under `app/src/facilitator/`:
 | `factory` | The only code that talks to the factory: `FactoryContact` and its HTTP implementation, a mock contact and a fake runner for tests and development. |
 | `payments` | Payment methods: bring your own key (`byok`) and free of charge (`free`). |
 | `builds` | Paid builds: starting them, following their progress, fetching their files and serving downloads. |
+| `chain` | The chain the facilitator follows: the only code that talks to Pylon (`ChainContact`, its Pylon implementation and a mock for tests), the sync that chooses the factory in use, and `factory_to_use()`, which every call to the runner asks for its factory. |
 | `api` | Serializers, views, CSRF-enforcing session authentication and rate limits. |
 
 The main flows:
@@ -38,7 +39,8 @@ The main flows:
    runner until the factory's question or proposal arrives and stores it. The web client polls the project
    until the reply arrives. A turn that fails or does not arrive in time is marked failed and can be retried
    without retyping. Changes to the brief reach the factory as a message describing them.
-3. **Payment and build start.** Paying starts the build in the same request. The user's key, a Claude subscription
+3. **Payment and build start.** Paying starts the build in the same request, on the factory in use, which the
+   build keeps and shows. The user's key, a Claude subscription
    token from `claude setup-token` or an Anthropic API key from Claude Console, is sent to the runner and then
    discarded: it is never stored, logged or shown again. The runner spends it on that build; see
    [Who pays for builds](#who-pays-for-builds).
@@ -50,6 +52,17 @@ The main flows:
    as a zip archive fails the build at once.
 5. **Delivery.** Each build has an unguessable share token; `/b/<token>` shows its status, plan,
    download and run instructions to anyone holding the link, but never the interview.
+
+**Following the chain.** With `CHAIN` set, a beat task on the `worker` queue reads the subnet through Pylon
+every `CHAIN_SYNC_INTERVAL` seconds: the latest neurons with the incentive of `CHAIN_MECHANISM_ID`, and the
+commitments. Registered miners with incentive and exactly one valid FactoryHorde envelope are the candidates,
+best incentive first (ties by hotkey). The sync asks the runner to get their images ready in that order; the
+first that is ready and interviews becomes the *factory in use*, stored in the database, and every interview
+turn and build start names it to the runner. A candidate still being prepared, a runner or chain that cannot be
+reached, or no usable candidate leaves the factory in use as it is; until one was ever chosen, the requests that
+need the factory answer 503. `GET /api/v0/chain/` serves the last read to the web client. With `CHAIN` empty
+none of this runs and the runner's default factory answers. Details: [The factory in
+use](docs/factory-protocol.md#the-factory-in-use).
 
 [docs/factory-protocol.md](docs/factory-protocol.md) describes how the facilitator uses the factory runner's
 API and the extensions it supports beyond it.
@@ -107,6 +120,15 @@ Interview turns, and builds sent without a key, then run on that token's subscri
 subscription token or an Anthropic API key runs on that key. An image without an interview command fails every
 turn; see [Factories that do not interview](docs/factory-protocol.md#factories-that-do-not-interview-404).
 
+## Following a chain
+
+To read a real chain locally, set `CHAIN`, `CHAIN_NETUID`, `CHAIN_MECHANISM_ID`, `CHAIN_PYLON_TOKEN` (any random
+secret) and `BITTENSOR_NETWORK` (and `BITTENSOR_ARCHIVE_NETWORK` for mainnet) in `.env` as its comments describe,
+keep `CHAIN_PYLON_URL=http://localhost:8750`, and start Pylon with `docker compose --profile chain up -d`; it reads
+the chain without a wallet and listens on `127.0.0.1:8750`. Restart `runserver` and the Celery worker with beat.
+Each sync asks the runner to get the chain's images ready, so use a [real runner](#using-a-real-factory-runner):
+it pulls and runs the miners' factories. The fake runner reports every image ready and interviewing.
+
 ## Shared Django cache
 
 Django uses the bundled Redis or Valkey service as its default cache, so cached state is shared across workers, including Django REST Framework throttles. The cache defaults to database `/2` on `REDIS_HOST:REDIS_PORT`. Set `CACHE_URL` in `.env` to use another endpoint or database.
@@ -133,7 +155,13 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `BUILD_ARCHIVE_ACCEL_REDIRECT_PREFIX` | production: `/internal-build-archives/` | nginx internal location that serves `BUILD_ARCHIVE_ROOT`; empty streams archives through Django. |
 | `BUILD_SYNC_INTERVAL` | `10` | Seconds between syncs of unfinished builds with the runner. A sync asks about the builds it checked longest ago first and, after twice this time, leaves the rest to the next sync. |
 | `BUILD_STATUS_STALE_AFTER` | `60` | Seconds after the last successful status read when an active build's state is shown as unknown. A completed build whose files are still being fetched is never shown as unknown. |
-| `CHAIN` | empty | The chain this facilitator's factories run on, shown as a badge next to the logo in the web client's header: `mainnet` (green) or `refinery` (yellow); empty shows none. Django names it in the `index.html` it serves, so the Vite dev server shows no badge. |
+| `CHAIN` | empty | The chain this facilitator follows: `mainnet` or `refinery`. Set, it chooses the factory it uses from that chain (see [How it works](#how-it-works)) and the web client shows the chain as a badge next to the logo, green for `mainnet` and yellow for `refinery`, with the factory in use beside it; Django names it in the `index.html` it serves, so the Vite dev server shows no badge. Empty: calls to the runner name no factory, so its default `RUNNER_IMAGE` answers, and no badge is shown. |
+| `CHAIN_NETUID` | none | The subnet followed: 11 on Refinery, 12 on mainnet. |
+| `CHAIN_MECHANISM_ID` | `0` | The mechanism whose incentive ranks the factories: 0 on Refinery, 1 on mainnet. |
+| `CHAIN_PYLON_URL` | none; development: `http://localhost:8750`, production: `http://pylon:8000` | Address of the Pylon service that reads the chain, the `pylon` service of the `chain` Compose profile. |
+| `CHAIN_PYLON_TOKEN` | none | Pylon's open-access token; the `pylon` service gets the same value. |
+| `CHAIN_SYNC_INTERVAL` | `120` | Seconds between reads of the chain. |
+| `BITTENSOR_NETWORK`, `BITTENSOR_ARCHIVE_NETWORK` | empty | Read only by the `pylon` service: the chain's endpoint and its archive endpoint (empty: the same). Refinery: `ws://10.0.0.10:9944`, reachable only from Refinery's private network; mainnet: `finney` and `archive`. |
 | `FRONTEND_DIST_DIR` | development: `../../frontend/dist`, production: `/root/src/frontend-dist` | The web client's build; relative paths are resolved from `app/src`. |
 | `API_THROTTLE_BRIEF` | `120/minute` | Per-client limit on brief edits and starting over. |
 | `API_THROTTLE_PROJECT_CREATE` | `20/hour` | Per-client limit on creating projects. |
@@ -142,12 +170,13 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `CELERY_INTERVIEW_CONCURRENCY` | development: `8`, production: `32` | Threads of the production Celery worker that runs interview turns. |
 
 The application refuses to start when `PAYMENT_METHODS` names an unknown method, or includes `free`
-without `FREE_BUILD_API_KEY`, when `CHAIN` names an unknown chain, and when `FACTORY_TURN_POLL_INTERVAL` is not
+without `FREE_BUILD_API_KEY`, when `CHAIN` names an unknown chain or is set without `CHAIN_NETUID`,
+`CHAIN_PYLON_URL` or `CHAIN_PYLON_TOKEN`, and when `FACTORY_TURN_POLL_INTERVAL` is not
 greater than 0. `free` is offered and accepted only in sessions of staff users, who log in through `/admin/`; it is
 meant for internal testing, since the user pays nothing for such a build.
 
-Rate limits count requests per client IP address. Reading a project, the catalog or a build, and downloading
-build files, are not limited, so the web client can poll.
+Rate limits count requests per client IP address. Reading a project, the catalog, the chain or a build, and
+downloading build files, are not limited, so the web client can poll.
 
 # Operations
 
@@ -161,9 +190,14 @@ build files, are not limited, so the web client can poll.
   content-hashed files under `/static/assets/` for a year. Responses of the app stay uncompressed, and
   request bodies sent to `/api/` are limited to 1 MB.
 - **Celery queues**: `interview` (factory turns, a thread-pool worker with
-  `CELERY_INTERVIEW_CONCURRENCY` threads), `worker` (archive downloads and forgetting discarded
-  conversations) and `celery` (build syncs and housekeeping). `celery-beat` schedules the build sync, the
-  failing of stalled turns every minute and a daily cleanup.
+  `CELERY_INTERVIEW_CONCURRENCY` threads), `worker` (archive downloads, forgetting discarded
+  conversations and chain syncs) and `celery` (build syncs and housekeeping). `celery-beat` schedules the build
+  sync, the failing of stalled turns every minute, a daily cleanup and, with `CHAIN` set, the chain sync every
+  `CHAIN_SYNC_INTERVAL` seconds; the first read comes one interval after `celery-beat` starts.
+- **Chain**: set `COMPOSE_PROFILES=chain` in `.env` with `CHAIN` to run the `pylon` service (no wallet, no
+  identities, its database in the `pylon-data` volume, no port published on the host). The factory in use and the
+  last read live in the database; a failed read or runner logs a warning and changes nothing, and a change of the
+  factory in use is logged as `Factory in use changed` with the old and new hotkey and image.
 - **Retention**: the daily cleanup deletes unpaid projects nobody edited or opened for longer than the
   session lifetime (30 days), asks the runner to forget their conversations, and clears expired sessions.
   Projects with builds are kept so that share links keep working. A conversation with a turn still running
@@ -171,12 +205,13 @@ build files, are not limited, so the web client can poll.
   every conversation it has not forgotten, in its `RUNNER_DATA` until its operator removes them.
 - **Metrics** under the `facilitator_` prefix: `factory_requests_total` and
   `factory_request_duration_seconds` per runner operation, `interview_replies_total` by outcome,
-  `builds_started_total` by payment method and `builds_finished_total` by final status.
+  `builds_started_total` by payment method, `builds_finished_total` by final status, `chain_syncs_total` by
+  outcome (`changed`, `unchanged`, `read_failed`, `runner_failed`) and `chain_read_duration_seconds`.
 
 ## Reaching the factory runner
 
-The [runner](../runner/README.md) runs the winning factory's image through Docker on its own host and has no
-authentication: whoever reaches its port can run interview turns, and builds without a key, on its Claude
+The [runner](../runner/README.md) runs factory images through Docker on its own host, the one each call names or
+its default `RUNNER_IMAGE`, and has no authentication: whoever reaches its port can run interview turns, and builds without a key, on its Claude
 subscription and read or delete conversations and built projects. A private address alone is not enough, since
 every other host on that network can reach it too.
 Two containers call the runner: `app`, which starts a build when a user pays, and `celery-worker`, which runs
@@ -184,7 +219,9 @@ interview turns, build syncs and archive downloads and asks the runner to forget
 
 **On the facilitator's host:**
 
-1. Start the runner as its README describes, with `RUNNER_HOST` set to the address of the default Docker bridge
+1. Start the runner as its README describes; with `CHAIN` set the facilitator names the factory of every call and
+   `RUNNER_IMAGE` may stay unset, with `CHAIN` empty set it to the factory to use. Set `RUNNER_HOST` to the address of
+   the default Docker bridge
    `docker0`, usually `172.17.0.1` (`ip -4 addr show docker0`). In `app` and `celery-worker`,
    `host.docker.internal` resolves to that address (`extra_hosts` in `envs/prod/docker-compose.yml`).
 2. Set `FACTORY_RUNNER_URL=http://host.docker.internal:8080` in `.env`, with the runner's `RUNNER_PORT` (default
