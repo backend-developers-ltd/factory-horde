@@ -117,6 +117,7 @@ class PaidWith(StrEnum):
     # no key: the runner's own Claude subscription
     RUNNER = "runner"
     SUBSCRIPTION_TOKEN = "subscription_token"  # noqa: S105 - a kind of key, not a key
+    OPENROUTER_KEY = "openrouter_key"
     API_KEY = "api_key"
 
 

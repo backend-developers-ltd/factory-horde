@@ -27,7 +27,7 @@ export type BuildStatus =
   | "cancelled";
 
 /** What the factory says paid for a build: its own account (no key reached it), or the kind of key it was given. */
-export type PaidWith = "runner" | "subscription_token" | "api_key";
+export type PaidWith = "runner" | "subscription_token" | "openrouter_key" | "api_key";
 
 /** Unguessable token in a build's share link (`/b/<token>`). */
 export type ShareToken = string;

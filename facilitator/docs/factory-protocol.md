@@ -201,16 +201,18 @@ conversations stay on the runner.
 
 - The specification is the accepted proposal's, followed by `## Additional details from the customer` and the
   brief changes recorded after a refusal, if any.
-- `api_key` is the key that pays for the build, a Claude subscription token from `claude setup-token` or an
-  Anthropic API key from Claude Console (platform.claude.com), such as `sk-ant-api03-…`: the user's own (`byok`), or
-  `FREE_BUILD_API_KEY` for a staff user's `free` build. The facilitator never stores it. The runner gives it to an
-  inference proxy of the build's own, which sends it to Anthropic; the factory's container never receives it. The
-  runner tells the two apart by the `sk-ant-oat` prefix of a subscription token: the proxy sends a subscription
-  token as the `Authorization: Bearer` header and any other key as the `x-api-key` header. The runner keeps the key
-  only in memory, never on disk, in Docker's container configuration, in a status or in its log, and does not check
-  it in advance. A build without a key, or with a `null` or blank one, runs on the runner operator's Claude
-  subscription (`CLAUDE_CODE_OAUTH_TOKEN`), which every interview turn uses too. An `api_key` that is not a string
-  is answered with 400 `{"error": "api_key must be a string"}`.
+- `api_key` is the key that pays for the build, a Claude subscription token from `claude setup-token`, an Anthropic
+  API key from Claude Console (platform.claude.com), such as `sk-ant-api03-…`, or an OpenRouter API key, such as
+  `sk-or-v1-…`: the user's own (`byok`), or `FREE_BUILD_API_KEY` for a staff user's `free` build. The facilitator
+  never stores it. The runner gives it to an inference proxy of the build's own, which sends it upstream; the
+  factory's container never receives it. The runner tells the kinds apart by prefix: the proxy sends a subscription
+  token (`sk-ant-oat…`) to Anthropic as the `Authorization: Bearer` header, an OpenRouter key (`sk-or-…`) as the
+  `Authorization: Bearer` header to OpenRouter's Anthropic-compatible endpoint, and any other key to Anthropic as
+  the `x-api-key` header. The runner keeps the key only in memory, never on disk, in Docker's container
+  configuration, in a status or in its log, and does not check it in advance. A build without a key, or with a
+  `null` or blank one, runs on the runner operator's Claude subscription (`CLAUDE_CODE_OAUTH_TOKEN`), which every
+  interview turn uses too. An `api_key` that is not a string is answered with 400
+  `{"error": "api_key must be a string"}`.
 - Each payment starts a build under a new build ID. The runner answers 202, or 200 when the same request arrives
   again, so a repeated request never starts a second build; the repeated request's key is ignored.
 
@@ -243,8 +245,9 @@ The build sync, a task on the `celery` queue that runs every `BUILD_SYNC_INTERVA
 - `error`: why a failed build failed, cut to 2_000 characters. Without one, the user sees "The factory did not say
   why the build failed."
 - `paid_with`: what pays for the build's inference, as the runner decided it from the key it received: `runner` (no
-  key, so the runner operator's subscription), `subscription_token` or `api_key`. Only the runner knows what it used;
-  the facilitator only knows what it sent. A missing or unknown value counts as none and keeps the one last reported.
+  key, so the runner operator's subscription), `subscription_token`, `openrouter_key` or `api_key`. Only the runner
+  knows what it used; the facilitator only knows what it sent. A missing or unknown value counts as none and keeps
+  the one last reported.
   The facilitator returns it as the build's `paid_with` in its API, or `null` until the runner reports it. The build
   page shows it to everyone who can open the build, and a `free` build as free of charge whatever the runner reports.
 - `factory` (the miner's hotkey and image) and any other field are ignored.

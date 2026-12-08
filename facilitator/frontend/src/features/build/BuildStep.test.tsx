@@ -256,6 +256,7 @@ describe("step 6: build and download", () => {
 
   test.for<[string, Partial<Build>, string | null]>([
     ["a Claude subscription", { paid_with: "subscription_token" }, "A Claude subscription"],
+    ["an OpenRouter API key", { paid_with: "openrouter_key" }, "An OpenRouter API key"],
     ["an Anthropic API key", { paid_with: "api_key" }, "An Anthropic API key"],
     [
       "the factory's own account",
