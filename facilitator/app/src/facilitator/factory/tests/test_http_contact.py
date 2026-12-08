@@ -54,6 +54,7 @@ from facilitator.factory.values import (
     FactoryQuestion,
     FactoryRefusal,
     InterviewTurn,
+    PaidWith,
     ProgressEntry,
     RunnerBuildStatus,
 )
@@ -508,6 +509,7 @@ def test_a_build_runs_to_completion_and_its_archive_can_be_downloaded(contact, r
         error=None,
         run_instructions=None,
         deadline=datetime(2026, 12, 3, 11, 0, tzinfo=UTC),
+        paid_with=PaidWith.API_KEY,
     )
     with zipfile.ZipFile(archive) as files:
         assert {name: files.read(name).decode() for name in files.namelist()} == {
@@ -556,6 +558,7 @@ def test_an_unfinished_build_reports_its_state_and_deadline_and_has_no_archive(s
         error=None,
         run_instructions=None,
         deadline=datetime(2026, 12, 3, 11, 0, tzinfo=UTC),
+        paid_with=PaidWith.API_KEY,
     )
     assert str(rejected.value) == "the build is running"
 
@@ -587,6 +590,7 @@ def test_a_builds_times_are_moved_from_the_runners_clock_to_the_facilitators(ske
         error=None,
         run_instructions=None,
         deadline=START + timedelta(hours=1),
+        paid_with=PaidWith.API_KEY,
     )
 
 
@@ -602,6 +606,7 @@ def test_a_builds_times_without_the_runners_time_are_kept_as_the_runner_sent_the
         error=None,
         run_instructions=None,
         deadline=START + timedelta(hours=1) - timedelta(seconds=10),
+        paid_with=PaidWith.API_KEY,
     )
 
 

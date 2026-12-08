@@ -4,7 +4,7 @@ from django.conf import settings
 from django.db import models
 
 from facilitator.core.identifiers import ShareToken
-from facilitator.factory.values import Money
+from facilitator.factory.values import Money, PaidWith
 from facilitator.projects.models import NAME_MAX_LENGTH, Project
 
 
@@ -45,6 +45,10 @@ class Build(models.Model):
     estimated_cost_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     estimated_cost_currency = models.CharField(max_length=3, blank=True)
     payment_method = models.CharField(max_length=32)
+    # what the runner says paid for the build's inference, as it last reported it; blank until it says
+    paid_with = models.CharField(
+        max_length=32, choices=[(paid_with.value, paid_with.value) for paid_with in PaidWith], blank=True
+    )
 
     status = models.CharField(max_length=16, choices=BuildStatus.choices, default=BuildStatus.STARTING)
     error = models.TextField(blank=True)

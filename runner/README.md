@@ -90,6 +90,7 @@ A build's status:
 {
   "status": "running",
   "factory": { "miner_hotkey": "5F…", "image": "ghcr.io/…@sha256:…" },
+  "paid_with": "subscription_token",
   "deadline": "2026-12-03T11:15:00Z",
   "progress": [
     { "time": "2026-12-03T10:15:00Z", "text": "Planning the project" },
@@ -99,6 +100,7 @@ A build's status:
 ```
 
 - `status` is `waiting` (every build slot is busy), `running`, `completed`, `failed` or `cancelled`. `deadline` appears once the build runs, and the time limit counts from then, starting the build's own proxy and setting up the network included. `error` says why a build failed, including a status that could not be saved.
+- `paid_with` says what pays for the build's inference, decided from the `PUT` request's `api_key` when the build is created: `runner` without a key (the runner's `CLAUDE_CODE_OAUTH_TOKEN`), `subscription_token` for a key starting with `sk-ant-oat` and `api_key` for any other key. A repeated `PUT` never changes it, and it never holds the key itself. It is missing for a build whose saved `status.json` does not hold it.
 - `progress` is what the factory reported while it ran, in the order it printed it, and `[]` when it reported nothing. A factory reports progress by printing a line that is exactly one JSON object, `{"event": "progress", "text": "Planning the project"}`, on stdout or stderr; any other line only goes to `factory.log`, and so does a line longer than 64 KiB. `text` is stripped of surrounding whitespace and cut to 500 characters, and must not be empty; `time` is when the runner saw the line, in UTC like `deadline`. A build keeps at most 500 entries and ignores later progress lines. The runner reads the log about twice a second and saves new entries in `status.json` before a `GET` shows them, so they stay with the finished build and after a restart. Only builds have progress; turns do not.
 - A build delivers when the command exits 0 and `/output` holds at least one file, and plain files and folders only.
 - Nothing limits the size of a request, a reply, a state folder or a project. Besides the two time limits, only the limits on `progress` apply.

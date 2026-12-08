@@ -95,6 +95,7 @@ As a user, I can pay for the build with my own API key for the factory's LLM pro
 - I am told that the key is not checked in advance and that providing a correct key is my responsibility.
 - An empty key is rejected and no build starts.
 - When I confirm, the build starts with my key.
+- On the build page I can see whether the build ran on my key.
 - After I submit the key, the facilitator never shows it again, not even in error messages.
 
 ### Offering only the available payment methods

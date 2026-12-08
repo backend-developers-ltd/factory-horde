@@ -43,6 +43,7 @@ class _Observation:
     finished_at: datetime | None
     deadline: datetime | None
     run_instructions: str | None
+    paid_with: str
     last_status_ok_at: datetime
 
 
@@ -89,6 +90,7 @@ def _observed(build: Build, report: BuildStatusReport) -> _Observation:
         finished_at=(build.finished_at or now) if status in _FINISHED_STATUSES else None,
         deadline=report.deadline,
         run_instructions=redact_secrets(report.run_instructions) if report.run_instructions else None,
+        paid_with=build.paid_with if report.paid_with is None else report.paid_with.value,
         last_status_ok_at=now,
     )
 
@@ -102,6 +104,7 @@ def _missing(build: Build) -> _Observation:
         finished_at=now,
         deadline=build.deadline,
         run_instructions=None,
+        paid_with=build.paid_with,
         last_status_ok_at=now,
     )
 
