@@ -9,8 +9,11 @@ from facilitator.factory.errors import FactoryReplyError
 from facilitator.factory.values import (
     BuildStatusReport,
     CustomerMessage,
+    Factory,
     FactoryProposal,
     FactoryQuestion,
+    FactoryReadiness,
+    FactoryReadinessStatus,
     FactoryRefusal,
     InterviewTurn,
     Money,
@@ -23,12 +26,17 @@ from facilitator.factory.values import (
 )
 from facilitator.factory.wire import (
     decode_build_status,
+    decode_factory_readiness,
     decode_interview_reply,
     decode_turn_status,
+    encode_build_request,
+    encode_factory_request,
     encode_turn,
 )
 
 QUESTION = {"version": 1, "kind": "question", "text": "What do you sell?", "suggestions": ["Bread"]}
+IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
+FACTORY = Factory(image=IMAGE, miner_hotkey="5F3sa2TJAWMqDhXG6jhV4N8ko9SxwGy8TpaNS1repo5EYjQX")
 
 
 def test_a_turn_carries_each_factory_message_as_the_reply_it_was():
@@ -48,6 +56,7 @@ def test_a_turn_carries_each_factory_message_as_the_reply_it_was():
             CustomerMessage("Add cakes"),
             FactoryRefusal(text="No budget left."),
         ),
+        factory=None,
     )
 
     assert encode_turn(turn) == {
@@ -64,6 +73,99 @@ def test_a_turn_carries_each_factory_message_as_the_reply_it_was():
             {"role": "factory", "kind": "refusal", "text": "No budget left."},
         ],
     }
+
+
+def test_a_turn_that_names_a_factory_carries_it_beside_the_conversation():
+    turn = InterviewTurn(
+        experience_level="layman",
+        app_type="static_website",
+        finish=False,
+        conversation=(CustomerMessage("A shop"),),
+        factory=FACTORY,
+    )
+
+    assert encode_turn(turn) == {
+        "protocol_version": 1,
+        "finish": False,
+        "app_type": "static_website",
+        "experience_level": "layman",
+        "messages": [{"role": "customer", "text": "A shop"}],
+        "factory": {"image": IMAGE, "miner_hotkey": FACTORY.miner_hotkey},
+    }
+
+
+@pytest.mark.parametrize(
+    ("factory", "request_body"),
+    [
+        (None, {"specification": "# Shop\n", "api_key": "sk-ant-api03-key"}),
+        (
+            FACTORY,
+            {
+                "specification": "# Shop\n",
+                "api_key": "sk-ant-api03-key",
+                "factory": {"image": IMAGE, "miner_hotkey": FACTORY.miner_hotkey},
+            },
+        ),
+    ],
+    ids=["default-factory", "named-factory"],
+)
+def test_a_build_request_names_its_factory_only_when_it_has_one(factory, request_body):
+    assert encode_build_request("# Shop\n", "sk-ant-api03-key", factory) == request_body
+
+
+def test_a_factory_is_prepared_by_its_image():
+    assert encode_factory_request(IMAGE) == {"image": IMAGE}
+
+
+@pytest.mark.parametrize(
+    ("document", "readiness"),
+    [
+        (
+            {"image": IMAGE, "status": "preparing"},
+            FactoryReadiness(FactoryReadinessStatus.PREPARING, interviews=None, error=None),
+        ),
+        (
+            {"image": IMAGE, "status": "ready", "interviews": True},
+            FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None),
+        ),
+        (
+            {"image": IMAGE, "status": "ready", "interviews": False},
+            FactoryReadiness(FactoryReadinessStatus.READY, interviews=False, error=None),
+        ),
+        (
+            {"image": IMAGE, "status": "failed", "error": "manifest\x00 unknown"},
+            FactoryReadiness(FactoryReadinessStatus.FAILED, interviews=None, error="manifest\ufffd unknown"),
+        ),
+        (
+            {"image": IMAGE, "status": "failed", "error": "x" * 2_001},
+            FactoryReadiness(FactoryReadinessStatus.FAILED, interviews=None, error="x" * 1_999 + "\u2026"),
+        ),
+        (
+            {"image": IMAGE, "status": "failed"},
+            FactoryReadiness(FactoryReadinessStatus.FAILED, interviews=None, error=None),
+        ),
+    ],
+    ids=["preparing", "ready", "ready-without-interview", "failed", "long-error", "failed-without-error"],
+)
+def test_a_factory_readiness_is_decoded(document, readiness):
+    assert decode_factory_readiness(document) == readiness
+
+
+@pytest.mark.parametrize(
+    ("document", "message"),
+    [
+        ([], "factory readiness is not a JSON object"),
+        ({"status": "pulling"}, "factory readiness has unknown status 'pulling'"),
+        ({"status": "ready"}, "factory readiness field 'interviews' must be true or false"),
+        ({"status": "ready", "interviews": 1}, "factory readiness field 'interviews' must be true or false"),
+        ({"status": "failed", "error": 3}, "factory readiness field 'error' is not a string"),
+    ],
+)
+def test_a_factory_readiness_outside_the_protocol_is_refused(document, message):
+    with pytest.raises(FactoryReplyError) as refused:
+        decode_factory_readiness(document)
+
+    assert str(refused.value) == message
 
 
 @pytest.mark.parametrize("version", [True, 1.0, "1", 2, None])

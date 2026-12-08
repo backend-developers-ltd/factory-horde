@@ -16,6 +16,7 @@ from rest_framework.views import APIView
 from facilitator.builds import starting
 from facilitator.builds.downloads import archive_response
 from facilitator.builds.models import Build
+from facilitator.chain.selection import chain_overview
 from facilitator.core.identifiers import ShareToken
 from facilitator.projects import editing, interview, lifecycle
 from facilitator.projects.models import Project
@@ -27,6 +28,7 @@ from .serializers import (
     BuildRequestSerializer,
     BuildSerializer,
     CatalogSerializer,
+    ChainSerializer,
     MessageInputSerializer,
     ProjectEditSerializer,
     ProjectSerializer,
@@ -36,6 +38,7 @@ from .throttles import BriefEditThrottle, BuildStartThrottle, FactoryTurnThrottl
 
 ARCHIVE_NOT_AVAILABLE = "The application files are not available."
 UNKNOWN_SHARE_LINK = "No build has this link."
+NO_CHAIN = "This facilitator follows no chain."
 
 
 class PublicView(APIView):
@@ -55,6 +58,16 @@ def project_response(request: Request, project_id: UUID, status_code: int = stat
 class CatalogView(PublicView):
     def get(self, request: Request, version: str) -> Response:
         return Response(CatalogSerializer(visitor_catalog(staff=request.user.is_staff)).data)
+
+
+class ChainView(PublicView):
+    """The chain the facilitator follows and its factories, for anyone; not found when it follows none."""
+
+    def get(self, request: Request, version: str) -> Response:
+        overview = chain_overview()
+        if overview is None:
+            raise NotFound(NO_CHAIN)
+        return Response(ChainSerializer(overview).data)
 
 
 class ProjectView(PublicView):

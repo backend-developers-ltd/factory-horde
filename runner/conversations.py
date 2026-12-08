@@ -13,8 +13,11 @@ from typing import cast
 
 from . import files
 from .builds import deadline_after
+from .factories import NO_DEFAULT_ERROR, BadFactory, Factories, NotPrepared, named_factory
 from .log import log
 from .sandbox import INTERVIEW, DockerError, Sandbox
+
+NO_INTERVIEW = "this factory does not interview, so build straight from the brief"
 
 
 class TurnFailed(Exception):
@@ -166,8 +169,9 @@ class Turn:
 class Conversations:
     """Every conversation's kept /state folder and latest turn, one subfolder per conversation.
 
-    A conversation's folder holds `state/` (what the factory kept), `state.json` (the image and history
-    that state belongs to) and `turn/` (the latest turn's input, output, log and status.json).
+    A conversation's folder holds `state/` (what the factory kept), `state.json` (the ID of the image the
+    turn that kept it ran on, and the history that state belongs to) and `turn/` (the latest turn's input,
+    output, log and status.json). Each turn runs the factory its body names, or the runner's default.
 
     Locks, always taken in this order: a conversation's lock (only ever tried, never waited for; held from a
     turn's admission until its end is recorded, and by DELETE), then `_guard` (the maps and `_stopping`), then
@@ -179,10 +183,16 @@ class Conversations:
     """
 
     def __init__(
-        self, folder: Path, sandbox: Sandbox, turn_seconds: float, remove: Callable[[Path], None] = files.remove
+        self,
+        folder: Path,
+        sandbox: Sandbox,
+        factories: Factories,
+        turn_seconds: float,
+        remove: Callable[[Path], None] = files.remove,
     ):
         self.folder = folder
         self.sandbox = sandbox
+        self.factories = factories
         self.turn_seconds = turn_seconds
         self.remove = remove
         self._locks: dict[str, threading.Lock] = {}
@@ -206,9 +216,19 @@ class Conversations:
                         log("turn_not_saved", folder=str(turn.folder), error=str(error))
 
     def turn(self, conversation_id: str, body: object) -> tuple[int, dict[str, object]]:
-        """POST /conversations/{id}/turns: start the turn in the background."""
-        if not self.sandbox.interviews:
-            return 404, {"error": "this factory does not interview, so build straight from the brief"}
+        """POST /conversations/{id}/turns: start the turn in the background, on the factory the body names
+        or the default. The factory is taken out of the body before the conversation is checked and kept."""
+        try:
+            factory = self.factories.resolve(named_factory(body))
+        except BadFactory as bad:
+            return 400, {"error": str(bad)}
+        if factory is None:
+            return 400, {"error": NO_DEFAULT_ERROR}
+        prepared = self.factories.ready(factory.image)
+        if prepared is not None and not prepared.interviews:
+            return 404, {"error": NO_INTERVIEW}
+        if isinstance(body, dict):
+            body = {key: value for key, value in cast(dict[str, object], body).items() if key != "factory"}
         error = conversation_error(body)
         if error is not None:
             return 400, {"error": error}
@@ -233,7 +253,7 @@ class Conversations:
             turn.save()
             view = turn.view()
             thread = threading.Thread(
-                target=self._run, args=(conversation_id, conversation, turn, lock, ends), daemon=True
+                target=self._run, args=(conversation_id, factory.image, conversation, turn, lock, ends), daemon=True
             )
             thread.start()
         except BaseException:
@@ -291,15 +311,22 @@ class Conversations:
             return self._locks.setdefault(conversation_id, threading.Lock())
 
     def _run(
-        self, conversation_id: str, conversation: dict[str, object], turn: Turn, lock: threading.Lock, ends: float
+        self,
+        conversation_id: str,
+        image: str,
+        conversation: dict[str, object],
+        turn: Turn,
+        lock: threading.Lock,
+        ends: float,
     ) -> None:
         """Run the turn and end it under its lock: unless stop() failed it first, save how it ended, keep the
         state of a completed turn, and free the conversation before anyone can see the end."""
         started = time.monotonic()
         reply: dict[str, object] | None = None
+        image_id = ""
         error: str | None = None
         try:
-            reply = self._run_turn(conversation_id, conversation, turn, ends)
+            reply, image_id = self._run_turn(conversation_id, image, conversation, turn, ends)
         except Exception as failure:  # noqa: BLE001 - a turn thread must always leave a final status
             error = str(failure) if isinstance(failure, TurnFailed) else f"the runner could not run the turn: {failure}"
         with turn.lock:
@@ -307,7 +334,7 @@ class Conversations:
                 if turn.status == "running":
                     status = "completed" if reply is not None else "failed"
                     if turn.finish(status, reply, error) and reply is not None:
-                        self._keep_state(conversation_id, turn.folder / "state", conversation, reply)
+                        self._keep_state(conversation_id, image_id, turn.folder / "state", conversation, reply)
             finally:
                 lock.release()
             status, error = turn.status, turn.error
@@ -318,14 +345,23 @@ class Conversations:
             log("turn_failed", conversation=conversation_id, seconds=seconds, error=error)
 
     def _run_turn(
-        self, conversation_id: str, conversation: dict[str, object], turn: Turn, ends: float
-    ) -> dict[str, object]:
-        """One run of the interview command, ending at ends (time.monotonic()); returns the checked reply.
+        self, conversation_id: str, image: str, conversation: dict[str, object], turn: Turn, ends: float
+    ) -> tuple[dict[str, object], str]:
+        """Get the image ready, then one run of its interview command, all ending at ends (time.monotonic());
+        returns the checked reply and the ID of the image it ran on.
 
         Raises:
             TurnFailed: The turn produced no usable reply.
         """
-        self._prepare(self.folder / conversation_id, turn.folder, conversation)
+        try:
+            prepared = self.factories.prepare(image, ends, turn.stop)
+        except NotPrepared as error:
+            raise TurnFailed(f"the factory image could not be prepared: {error}") from error
+        if prepared is None:
+            raise TurnFailed(f"no reply within {self.turn_seconds:g} s")
+        if not prepared.interviews:
+            raise TurnFailed(NO_INTERVIEW)
+        self._prepare(self.folder / conversation_id, prepared.image_id, turn.folder, conversation)
         mounts = {"/input": turn.folder / "input", "/output": turn.folder / "output", "/state": turn.folder / "state"}
         name = self.sandbox.name("turn", conversation_id)
         remaining = ends - time.monotonic()
@@ -333,7 +369,7 @@ class Conversations:
             raise TurnFailed(f"no reply within {self.turn_seconds:g} s")
         try:
             code, timed_out = self.sandbox.run(
-                name, INTERVIEW, mounts, turn.folder / "factory.log", remaining, turn.stop
+                name, prepared.image_id, INTERVIEW, mounts, turn.folder / "factory.log", remaining, turn.stop
             )
         except DockerError as error:
             raise TurnFailed(str(error)) from error
@@ -347,10 +383,10 @@ class Conversations:
             files.plain_entries(turn.folder / "state")
         except files.NotPlainFiles:
             raise TurnFailed("the state folder holds something other than plain files and folders") from None
-        return reply
+        return reply, prepared.image_id
 
-    def _prepare(self, folder: Path, turn: Path, conversation: dict[str, object]) -> None:
-        """Give the turn its input and a copy of the kept state, when that state still fits.
+    def _prepare(self, folder: Path, image_id: str, turn: Path, conversation: dict[str, object]) -> None:
+        """Give the turn its input and a copy of the kept state, when that state still fits the image image_id.
 
         Raises:
             TurnFailed: The kept state could not be copied.
@@ -359,14 +395,14 @@ class Conversations:
             (turn / name).mkdir()
         (turn / "input" / "conversation.json").write_text(json.dumps(conversation), encoding="utf-8")
         try:
-            if self._state_fits(folder, conversation) and (folder / "state").is_dir():
+            if self._state_fits(folder, image_id, conversation) and (folder / "state").is_dir():
                 shutil.copytree(folder / "state", turn / "state", symlinks=True)
             else:
                 (turn / "state").mkdir()
         except OSError as error:
             raise TurnFailed(f"the state folder could not be copied for the turn: {error}") from error
 
-    def _state_fits(self, folder: Path, conversation: dict[str, object]) -> bool:
+    def _state_fits(self, folder: Path, image_id: str, conversation: dict[str, object]) -> bool:
         """Kept state belongs to one image and one history: another image, or a changed brief or earlier
         answer, starts from an empty folder. So does a factory message after that history: the state was kept
         before the latest reply (a turn's completion is saved before its state is kept)."""
@@ -378,16 +414,22 @@ class Conversations:
             return False
         fields = cast(dict[str, object], record)
         saved = fields.get("history")
-        if not isinstance(saved, list) or fields.get("image") != self.sandbox.image_id:
+        if not isinstance(saved, list) or fields.get("image") != image_id:
             return False
         messages = history(conversation)
         kept = len(cast(list[object], saved))
         return messages[:kept] == saved and all(role != "factory" for role, _ in messages[kept:])
 
     def _keep_state(
-        self, conversation_id: str, state: Path, conversation: dict[str, object], reply: dict[str, object]
+        self,
+        conversation_id: str,
+        image_id: str,
+        state: Path,
+        conversation: dict[str, object],
+        reply: dict[str, object],
     ) -> None:
-        """The turn completed, so its copy becomes the kept state. Call with the turn's lock held.
+        """The turn completed on the image image_id, so its copy becomes the kept state, belonging to that image.
+        Call with the turn's lock held.
 
         Without state.json the folder is never used, so a failure halfway leaves an empty folder for the
         next turn, never a mix of two.
@@ -399,6 +441,6 @@ class Conversations:
             self.remove(folder / "state")
             state.rename(folder / "state")
             saved = history(conversation) + [["factory", str(reply["text"])]]
-            record_path.write_text(json.dumps({"image": self.sandbox.image_id, "history": saved}), encoding="utf-8")
+            record_path.write_text(json.dumps({"image": image_id, "history": saved}), encoding="utf-8")
         except OSError as error:
             log("state_not_kept", conversation=conversation_id, error=str(error))

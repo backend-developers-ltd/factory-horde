@@ -213,3 +213,46 @@ def test__settings__structlog_exceptions_reach_sentry_with_stacktrace(sentry_eve
         for event in sentry_events
         for value in event["exception"]["values"]
     ] == [("ValueError", "boom", True)]
+
+
+CHAIN_SETTINGS = {
+    "CHAIN": "refinery",
+    "CHAIN_NETUID": "11",
+    "CHAIN_PYLON_URL": "http://pylon:8000",
+    "CHAIN_PYLON_TOKEN": "test-open-access-token",
+}
+
+
+def test_a_chain_without_its_pylon_token_stops_the_application():
+    result = django_setup(**{**CHAIN_SETTINGS, "CHAIN_PYLON_TOKEN": ""})
+
+    refusal = "CHAIN=refinery needs CHAIN_PYLON_TOKEN to be set"
+    assert (result.returncode != 0, refusal in result.stderr) == (True, True)
+
+
+def beat_schedule(**environment: str) -> dict:
+    """The Celery beat schedule of an application started with the given environment variables added."""
+    script = "import json, django; django.setup(); from django.conf import settings; " + (
+        "print(json.dumps({name: [entry['task'], str(entry['schedule']), entry.get('options')] "
+        "for name, entry in settings.CELERY_BEAT_SCHEDULE.items() if name == 'sync_chain'}))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[3],
+        env={**os.environ, "DJANGO_SETTINGS_MODULE": "facilitator.settings", **environment},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_the_chain_is_read_every_sync_interval_when_the_facilitator_follows_one():
+    assert beat_schedule(**CHAIN_SETTINGS, CHAIN_SYNC_INTERVAL="90") == {
+        "sync_chain": ["facilitator.chain.tasks.sync_chain", "0:01:30", {"expires": 90.0}]
+    }
+
+
+def test_without_a_chain_nothing_reads_it():
+    assert beat_schedule(CHAIN="") == {}

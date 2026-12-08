@@ -1,4 +1,4 @@
-"""The HTTP API: each route hands a request to the conversations or the builds."""
+"""The HTTP API: each route hands a request to the factories, the conversations or the builds."""
 
 import json
 import re
@@ -13,13 +13,14 @@ from .log import log
 if TYPE_CHECKING:
     from .builds import Builds
     from .conversations import Conversations
+    from .factories import Factories
 
 # A JSON body, a file to send (the zip) or no body at all.
 Answer = tuple[int, dict[str, object] | Path | None]
 
 
 class Route(NamedTuple):
-    """One endpoint: the method, the path with its ID and what answers it."""
+    """One endpoint: the method, the path with its IDs, if any, and what answers it."""
 
     method: str
     pattern: re.Pattern[str]
@@ -27,9 +28,10 @@ class Route(NamedTuple):
     takes_body: bool
 
 
-def routes(conversations: Conversations, builds: Builds) -> list[Route]:
-    """The whole API; every path carries one ID."""
+def routes(factories: Factories, conversations: Conversations, builds: Builds) -> list[Route]:
+    """The whole API; each group of a pattern is an ID."""
     return [
+        Route("POST", re.compile(r"/factories"), factories.post, True),
         Route("POST", re.compile(r"/conversations/([^/]+)/turns"), conversations.turn, True),
         Route("GET", re.compile(r"/conversations/([^/]+)/turns/latest"), conversations.latest, False),
         Route("DELETE", re.compile(r"/conversations/([^/]+)"), conversations.forget, False),
@@ -66,20 +68,20 @@ class Handler(BaseHTTPRequestHandler):
         self.dispatch("DELETE")
 
     def dispatch(self, method: str) -> None:
-        """Hand the request to the route matching method and path, after checking its ID."""
+        """Hand the request to the route matching method and path, after checking its IDs."""
         path = self.path.split("?", 1)[0]
         for route in self.routes:
             match = route.pattern.fullmatch(path)
             if match is None or route.method != method:
                 continue
-            identity = match.group(1)
-            if not canonical_id(identity):
+            ids = match.groups()
+            if not all(canonical_id(identity) for identity in ids):
                 return self.answer(400, {"error": "ids must be canonical UUIDs"})
             if not route.takes_body:
-                return self.answer(*route.action(identity))
+                return self.answer(*route.action(*ids))
             body = self.body()
             if body is not None:
-                self.answer(*route.action(identity, body))
+                self.answer(*route.action(*ids, body))
             return None
         return self.answer(404, {"error": "no such endpoint"})
 
@@ -116,7 +118,9 @@ class Handler(BaseHTTPRequestHandler):
         log("request", line=format % args)
 
 
-def serve(conversations: Conversations, builds: Builds, host: str, port: int) -> ThreadingHTTPServer:
+def serve(
+    factories: Factories, conversations: Conversations, builds: Builds, host: str, port: int
+) -> ThreadingHTTPServer:
     """Bind the API to host and port."""
-    handler = type("RunnerHandler", (Handler,), {"routes": routes(conversations, builds)})
+    handler = type("RunnerHandler", (Handler,), {"routes": routes(factories, conversations, builds)})
     return ThreadingHTTPServer((host, port), handler)

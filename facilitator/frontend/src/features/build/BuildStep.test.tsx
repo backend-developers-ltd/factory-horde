@@ -11,6 +11,7 @@ import {
   catalogFixture,
   completedBuildFixture,
   interviewFixture,
+  PIPELINE_FACTORY,
   planFixture,
   proposal,
   question,
@@ -252,6 +253,42 @@ describe("step 6: build and download", () => {
     expect(within(dialog).getByText("Opening hours for every day of the week")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  test("names the factory that built the app, with its full hotkey and image on hover", async ({ api }) => {
+    api.serveWizard(catalogFixture(), buildProject(completedBuildFixture()));
+    renderApp();
+
+    const facts = await screen.findByRole("region", { name: "What was built" });
+    const factory = within(facts).getByText("Built by").nextElementSibling;
+    expect(factory).toHaveTextContent("5F3x…9aB · fh-miner-pipeline@1a2b3c…");
+    expect(within(facts).getByText("5F3x…9aB")).toHaveAttribute("title", PIPELINE_FACTORY.miner_hotkey);
+    expect(within(facts).getByText("fh-miner-pipeline@1a2b3c…")).toHaveAttribute("title", PIPELINE_FACTORY.image);
+    expect(within(facts).queryByText("Factory")).not.toBeInTheDocument();
+  });
+
+  test("names the factory of a running build", async ({ api }) => {
+    api.serveWizard(catalogFixture(), buildProject(buildFixture()));
+    renderApp();
+
+    const facts = await screen.findByRole("region", { name: "What is being built" });
+    expect(within(facts).getByText("Factory").nextElementSibling).toHaveTextContent(
+      "5F3x…9aB · fh-miner-pipeline@1a2b3c…",
+    );
+    expect(within(facts).queryByText("Built by")).not.toBeInTheDocument();
+  });
+
+  test("names no factory for a build that named none", async ({ api }) => {
+    api.serveWizard(catalogFixture(), buildProject(completedBuildFixture({ factory: null })));
+    renderApp();
+
+    const facts = await screen.findByRole("region", { name: "What was built" });
+    expect(within(facts).getAllByRole("term").map((term) => term.textContent)).toEqual([
+      "Project",
+      "App type",
+      "Plan",
+      "Interview",
+    ]);
   });
 
   test.for<[string, Partial<Build>, string | null]>([

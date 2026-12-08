@@ -1,0 +1,28 @@
+from django.db import models
+
+from facilitator.factory.values import Factory
+
+# the primary key of the only row
+STATE_ID = 1
+
+
+class ChainState(models.Model):
+    """What the facilitator knows of the chain it follows, in one row: its last successful read and the factory in
+    use, which outlives reads that list it no more."""
+
+    block = models.PositiveBigIntegerField(null=True, blank=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+    # [{"miner_hotkey": str, "image": str, "incentive": float, "state": str | None}], best first
+    factories = models.JSONField(default=list, blank=True)
+    # the factory in use; both empty while none was ever chosen
+    miner_hotkey = models.CharField(max_length=64, blank=True)
+    image = models.CharField(max_length=1024, blank=True)
+
+    def __str__(self) -> str:
+        return f"block {self.block}, factory {self.miner_hotkey or 'none'}"
+
+    @property
+    def factory_in_use(self) -> Factory | None:
+        if not self.image:
+            return None
+        return Factory(image=self.image, miner_hotkey=self.miner_hotkey)

@@ -36,6 +36,7 @@ dependencies = [
     "opentelemetry-instrumentation-urllib3~=0.66b2",
     "opentelemetry-instrumentation-logging~=0.66b2",
     "requests~=2.34.2",
+    "bittensor-pylon-client==2.5.0",
 ]
 
 [build-system]
@@ -97,8 +98,8 @@ ignore-words-list = 'datas'
 [tool.uv]
 required-version = ">=0.13.4"
 exclude-newer = "14 days"
-# certifi carries a CA bundle: take its fixes without the cooldown
-exclude-newer-package = { django = false, cryptography = false, certifi = false }
+# certifi carries a CA bundle: take its fixes without the cooldown; we control Pylon releases
+exclude-newer-package = { django = false, cryptography = false, certifi = false, bittensor-pylon-client = false }
 constraint-dependencies = [
     "urllib3>=2.7.0",
     "idna>=3.15",

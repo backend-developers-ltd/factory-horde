@@ -7,6 +7,7 @@ from django.db.models import Max
 from facilitator.factory.values import (
     ConversationEntry,
     CustomerMessage,
+    Factory,
     FactoryProposal,
     FactoryQuestion,
     FactoryRefusal,
@@ -60,14 +61,15 @@ def append_factory_reply(project: Project, reply: FactoryReply) -> Message:
             return append_message(project, MessageKind.REFUSAL, text)
 
 
-def interview_turn(project: Project, messages: Iterable[Message]) -> InterviewTurn:
-    """The pending turn as the factory receives it: the current brief choices and the whole conversation."""
+def interview_turn(project: Project, messages: Iterable[Message], factory: Factory | None) -> InterviewTurn:
+    """The pending turn as `factory` receives it: the current brief choices and the whole conversation."""
     choices = Brief.of(project).choices()
     return InterviewTurn(
         experience_level=choices.experience_level,
         app_type=choices.app_type,
         finish=project.pending_turn_finish,
         conversation=tuple(conversation_entry(message) for message in messages),
+        factory=factory,
     )
 
 

@@ -1,10 +1,14 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { FactoryMark } from "../ui/FactoryMark";
+import { ChainFactories } from "./ChainFactories";
 import { CHAIN_LABELS, servedChain } from "./chain";
 import "./SiteHeader.css";
 
-/** The page header with the FactoryHorde logo and the served chain; `children` are placed on the right. */
+/**
+ * The page header with the FactoryHorde logo, the served chain and the factory serving it; `children` are placed on
+ * the right.
+ */
 export function SiteHeader({ children }: { children?: ReactNode }) {
   const chain = servedChain();
   return (
@@ -16,6 +20,7 @@ export function SiteHeader({ children }: { children?: ReactNode }) {
             <span className="site-header__wordmark">FactoryHorde</span>
           </Link>
           {chain && <span className={`chain-badge chain-badge--${chain}`}>{CHAIN_LABELS[chain]}</span>}
+          {chain && <ChainFactories chain={chain} />}
         </div>
         {children && <div className="site-header__actions">{children}</div>}
       </div>

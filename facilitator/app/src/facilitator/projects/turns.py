@@ -9,6 +9,8 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from facilitator.chain.selection import factory_to_use
+from facilitator.core.errors import ServiceBusyError
 from facilitator.factory import providers
 from facilitator.factory.errors import (
     FactoryError,
@@ -17,7 +19,7 @@ from facilitator.factory.errors import (
     FactoryReplyError,
     FactoryTurnFailedError,
 )
-from facilitator.factory.values import ConversationId, FactoryQuestion, FactoryReply, InterviewTurn
+from facilitator.factory.values import ConversationId, Factory, FactoryQuestion, FactoryReply, InterviewTurn
 
 from .conversation import STATUS_AFTER_REPLY, append_factory_reply, interview_turn
 from .metrics import interview_replies
@@ -38,8 +40,14 @@ STALL_MARGIN = timedelta(seconds=120)
 
 
 def run_turn(project_id: UUID, turn_number: int) -> None:
-    """Ask the factory for the reply to a requested turn and store it, unless the turn is no longer pending."""
-    turn = _start_turn(project_id, turn_number)
+    """Ask the factory in use for the reply to a requested turn and store it, unless the turn is no longer pending."""
+    try:
+        factory = factory_to_use()
+    except ServiceBusyError as error:
+        logger.warning("No factory available for an interview turn", project_id=str(project_id), turn=turn_number)
+        _record_failure(project_id, turn_number, error.message)
+        return
+    turn = _start_turn(project_id, turn_number, factory)
     if turn is None:
         return
     try:
@@ -74,14 +82,14 @@ def fail_stalled_turns() -> int:
     return count
 
 
-def _start_turn(project_id: UUID, turn_number: int) -> InterviewTurn | None:
+def _start_turn(project_id: UUID, turn_number: int, factory: Factory | None) -> InterviewTurn | None:
     with transaction.atomic():
         project = _pending_project(project_id, turn_number)
         if project is None:
             return None
         project.turn_started_at = timezone.now()
         project.save(update_fields=["turn_started_at", "updated_at"])
-        return interview_turn(project, project.messages.all())
+        return interview_turn(project, project.messages.all(), factory)
 
 
 def _record_reply(project_id: UUID, turn_number: int, reply: FactoryReply) -> None:
@@ -128,8 +136,8 @@ def _pending_project(project_id: UUID, turn_number: int) -> Project | None:
 def _log_failure(project_id: UUID, turn_number: int, error: FactoryError) -> None:
     context = {"project_id": str(project_id), "turn": turn_number, "error": repr(error)}
     if isinstance(error, FactoryNoInterviewError):
-        # Every factory the facilitator uses must interview, so the runner's configuration needs fixing. The
-        # runner's explanation tells a factory without an interview command from a wrong FACTORY_RUNNER_URL path.
+        # The factory named has no interview command (with a chain followed, it can be the chain's winner), or
+        # FACTORY_RUNNER_URL has a wrong path; the runner's explanation tells the two apart.
         logger.error("Factory runner's image cannot hold interviews", runner_explanation=str(error), **context)
     else:
         logger.warning("Factory interview turn failed", **context)

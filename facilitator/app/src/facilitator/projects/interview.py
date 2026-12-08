@@ -7,6 +7,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from facilitator.chain.selection import factory_to_use
 from facilitator.core.errors import ConflictError, InvalidInputError, ServiceBusyError
 
 from . import tasks
@@ -124,7 +125,11 @@ def _submission_requests_turn(state: ProjectState) -> bool:
 
 
 def _request_turn(state: ProjectState, *, finish: bool) -> None:
-    """Mark a new factory turn as pending and queue it once the caller's transaction commits."""
+    """Mark a new factory turn as pending and queue it once the caller's transaction commits.
+
+    Raises `ServiceBusyError` while no factory is available, so the caller's transaction records nothing.
+    """
+    factory_to_use()
     if state.factory_reply_count >= MAX_FACTORY_REPLIES:
         raise ConflictError(REPLY_LIMIT_REACHED)
     if _pending_turn_count() >= settings.FACTORY_MAX_PENDING_TURNS:

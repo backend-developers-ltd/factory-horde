@@ -54,12 +54,69 @@ read, the times are used as the runner sent them. `runner_clock_offset` in `tran
 |---|---|
 | `next_interview_reply` | `POST /conversations/{project id}/turns`, then `GET /conversations/{project id}/turns/latest` until the turn ends |
 | `forget_conversation` | `DELETE /conversations/{project id}` |
-| `start_build` | `PUT /builds/{build id}` with `{"specification", "api_key"}` |
+| `prepare_factory` | `POST /factories` with `{"image"}` |
+| `start_build` | `PUT /builds/{build id}` with `{"specification", "api_key", "factory"}` |
 | `get_build_status` | `GET /builds/{build id}` |
 | `download_build_archive` | `GET /builds/{build id}/artifact` |
 
 `DELETE /builds/{id}` (cancel) is not used: users cannot cancel builds. A build the runner's operator cancels is
 shown as cancelled.
+
+### Naming the factory
+
+A turn and a build may name the factory that runs them, a `Factory` with the image a miner committed and the
+miner's hotkey. The request then carries
+
+```json
+"factory": {"image": "ghcr.io/…@sha256:…", "miner_hotkey": "5F…"}
+```
+
+beside its other fields. Without a factory the request has no `factory` key, and the runner runs its default
+`RUNNER_IMAGE`. The facilitator names the factory in use when it [follows a chain](#the-factory-in-use) and none
+when `CHAIN` is empty. The runner answers 400 to a `factory` whose `image` is not a
+`ghcr.io` reference pinned by its `sha256` digest (`factory must be an object with a ghcr.io image pinned by sha256
+digest`), and to a request that names none when it has no default (`no factory named and the runner has no
+default`); both are `FactoryRejectedError`.
+
+## Preparing a factory
+
+`prepare_factory(image)` sends `POST /factories` with `{"image": "ghcr.io/…@sha256:…"}`, which asks the runner to
+get the image ready (pull it, then look for its interview command) before customers reach it, and returns a
+`FactoryReadiness` saying where that stands:
+
+| Runner answer | `FactoryReadiness` |
+|---|---|
+| 202 `{"image": "…", "status": "preparing"}` | `PREPARING`; the runner is still getting it ready |
+| 200 `{"image": "…", "status": "ready", "interviews": true}` (or `false`) | `READY`, with `interviews` |
+| 200 `{"image": "…", "status": "failed", "error": "…"}` | `FAILED`, with the runner's `error` cut to 2_000 characters, or none when it gave none; the runner starts a new attempt, which the next call reports |
+
+- The same call again only answers; the runner runs one attempt per image at a time and keeps what is ready in
+  memory until it stops.
+- `interviews` must be `true` or `false`, and any other `status` is a reply outside the protocol
+  (`FactoryReplyError`). The `image` the runner echoes is not checked.
+- 400 `image must be a ghcr.io reference pinned by sha256 digest` is `FactoryRejectedError`; the request waits up
+  to `FACTORY_REQUEST_TIMEOUT`, and the other failures are those of [Errors](#errors).
+
+### The factory in use
+
+With `CHAIN` set, the chain sync (`app/src/facilitator/chain/sync.py`, every `CHAIN_SYNC_INTERVAL` seconds on the
+`worker` queue) reads the subnet through Pylon and makes the best candidate by incentive the factory in use:
+
+- it calls `prepare_factory` for that one only, so the runner gets its image ready before a customer's first turn
+- the answer never changes the choice: a factory that is `PREPARING`, `FAILED` or `READY` without interview is in
+  use all the same; a turn to a factory without interview command fails as
+  [404](#factories-that-do-not-interview-404) describes
+- `FAILED` is logged at info with the runner's error; the next sync asks again, which starts a new attempt
+- any `FactoryError` is logged as a warning and counted as `runner_failed`; the choice is stored anyway
+
+Without candidates the factory in use stays as it is, also when the chain lists it no more.
+
+- An interview turn names the factory in use at the moment its Celery task sends it, so a retry after a change goes
+  to the new factory with an empty `/state`; the conversation is sent whole, so it goes on.
+- A build names the factory in use when the user pays, stores it and keeps it: `start_build` and the build's API
+  answer carry the stored one.
+- Before any factory was chosen, requests that would ask the factory for a reply and build starts are refused with
+  503 "No factory is available right now. Try again later.", and a queued turn fails with that message.
 
 ## Interview turns
 
@@ -90,6 +147,8 @@ Every turn sends the whole stored conversation as `conversation.json`:
   `Application type: Full-stack web app (was: Static website)`; a changed description is quoted in full. Earlier
   messages never change.
 - `finish: true` means the user asked to stop the questions; their message reads `That's enough, show me the plan.`
+- A turn that [names its factory](#naming-the-factory) also carries `factory`. The runner takes it out before the
+  factory gets `conversation.json`, and it is no part of the kept history.
 - A factory message is the factory's earlier reply as the facilitator stored it, with `role` added and without the
   reply's `version`: `kind` and `text`, plus `suggestions` for a question or `specification` for a proposal. A
   proposal's `estimated_cost` is not sent back.
@@ -128,8 +187,9 @@ conversation again, all within the same wait. The earlier turn's reply is never 
 
 The runner answers 404 to the POST when its factory image has no interview command
 (`/usr/local/bin/factory-horde-interview`), and suggests building straight from the brief. The facilitator has no
-such flow: every factory it uses must interview, so the 404 means that the runner's `RUNNER_IMAGE` names the
-wrong image, such as the demo miners `oneshot` or `openhands`. The facilitator logs it at error level as
+such flow, so the 404 means that the runner's `RUNNER_IMAGE`, or the factory the turn names (with a chain followed,
+the chain's best factory, whether it interviews or not), has no interview command, such as the demo miners
+`oneshot` or `openhands`. The facilitator logs it at error level as
 `Factory runner's image cannot hold interviews`, with the runner's `error` in the `runner_explanation` field, and
 the user sees "The factory can't hold interviews right now. Try again later."
 
@@ -168,7 +228,7 @@ Every failed turn keeps the conversation, and the user can retry without retypin
 |---|---|---|
 | Turn `completed` | The question or proposal is added to the conversation | The question with its suggestions, or the plan |
 | Turn `failed`: the command's exit code, a missing or broken reply, the turn's time limit, a runner restart | `FactoryTurnFailedError` | "The factory couldn't answer this time. Your conversation is saved, so you can try again." |
-| POST 400: the conversation breaks the contract | `FactoryRejectedError` | "The factory could not process your message. Try again." |
+| POST 400: the conversation breaks the contract, the `factory` is malformed, or none is named and the runner has no default | `FactoryRejectedError` | "The factory could not process your message. Try again." |
 | POST 404: the image does not interview | `FactoryNoInterviewError`, logged at error level | "The factory can't hold interviews right now. Try again later." |
 | POST 409 | The earlier turn is awaited and the conversation sent again | Nothing; the wait goes on |
 | POST 503 (the runner is stopping) or another 5xx, no connection, a timeout, a broken connection; no outcome before the wait ends; `turns/latest` 404 after the POST | `FactoryUnreachableError` or `FactoryOutcomeUnknownError` | "We couldn't reach the factory. Your conversation is saved, so you can try again." |
@@ -199,6 +259,9 @@ conversations stay on the runner.
 {"specification": "# Bakery website\n…", "api_key": "sk-…"}
 ```
 
+A build that [names its factory](#naming-the-factory) also carries `factory`; the runner runs that factory and
+reports it in the build's status.
+
 - The specification is the accepted proposal's, followed by `## Additional details from the customer` and the
   brief changes recorded after a refusal, if any.
 - `api_key` is the key that pays for the build, a Claude subscription token from `claude setup-token`, an Anthropic
@@ -214,7 +277,7 @@ conversations stay on the runner.
   interview turn uses too. An `api_key` that is not a string is answered with 400
   `{"error": "api_key must be a string"}`.
 - Each payment starts a build under a new build ID. The runner answers 202, or 200 when the same request arrives
-  again, so a repeated request never starts a second build; the repeated request's key is ignored.
+  again, so a repeated request never starts a second build; the repeated request's key and factory are ignored.
 
 | Runner answer | Facilitator reading | What the user sees |
 |---|---|---|
@@ -372,13 +435,18 @@ contact tests need neither Docker nor a Claude subscription:
   `factory/tests/test_runner_contract.py` sends such requests to the fake and to the real runner and compares the
   answers.
 - Like the runner, it answers 400 to a build whose `api_key` is not a string, reports each build's `paid_with` by
-  the runner's rule for its key, and ignores the `Authorization` header. It never stores or uses the key and never
-  produces the extensions; tests cover those in `factory/tests/test_wire.py`
+  the runner's rule for its key, and ignores the `Authorization` header.
+- Turns and builds may name a `factory`, which it checks like the runner, with the same 400. A turn's factory is no
+  part of its conversation; whichever factory is named, the scripted factory answers. A build's status reports the
+  factory the build named, or the fake's default, `fake-factory:dev` without a miner's hotkey. `POST /factories`
+  answers 400 to a malformed image like the runner, and `ready` at once for any other, with `interviews: true`, or
+  `false` under `--no-interview`. It never stores or uses the key and never produces the extensions; tests cover
+  those in `factory/tests/test_wire.py`
   and through `MockFactoryContact`.
 
 Options: `--host` (default `127.0.0.1`), `--port` (8700), `--reply-seconds` (how long a turn takes, 2),
 `--build-seconds` (30) and `--no-interview`, which answers every turn with 404 like a runner whose image does not
-interview.
+interview, whichever factory it names.
 
 The development Compose file runs it as the `factory-runner` service on port 8700; without Docker, run
 `uv run manage.py run_fake_factory_runner --port 8700`. `factory/tests/test_http_contact.py` starts its own

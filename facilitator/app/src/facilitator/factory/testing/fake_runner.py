@@ -8,7 +8,10 @@ Like the real runner, it runs each interview turn in the background and reports 
 conversation at a time, answers 404 to turns when its factory cannot interview, answers 400 to a build
 request whose `api_key` is neither missing, null nor a string, reports in each build's `paid_with` what pays
 for it by the runner's rule for that key, and ignores the `Authorization` header. It never stores or uses the
-key. Its factory is scripted:
+key. Turns and builds may name a `factory`, checked like the real runner checks it; a turn's factory is no
+part of its conversation, and a build's status shows the factory it named, else the fake's default `FACTORY`.
+`POST /factories` answers that any well-formed image is ready at once. Whatever factory a call names, the
+scripted factory answers it:
 
 - Interview: each turn takes `reply_duration`; the factory asks three generic questions with suggested
   answers, then proposes a plan, at once after `finish`. Tests can queue other outcomes of the factory's
@@ -24,6 +27,7 @@ import argparse
 import email.utils
 import io
 import json
+import re
 import threading
 import time
 import uuid
@@ -50,6 +54,13 @@ APP_TYPE_NAMES = {"static_website": "a static website", "full_stack_web_app": "a
 TURN_SECONDS = 180
 BUILD_SECONDS = 3_600
 FACTORY = {"miner_hotkey": None, "image": "fake-factory:dev"}
+# the image references a request may name, and the real runner's answers to a malformed one
+IMAGE_REFERENCE = re.compile(
+    r"^ghcr\.io/[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+@sha256:[0-9a-f]{64}\Z"
+)
+IMAGE_REFERENCE_LENGTH = 1024
+FACTORY_ERROR = "factory must be an object with a ghcr.io image pinned by sha256 digest"
+IMAGE_ERROR = "image must be a ghcr.io reference pinned by sha256 digest"
 # what the scripted factory prints while it builds: each line with the share of the build's duration after which
 # it prints it
 PROGRESS_STEPS = (
@@ -76,6 +87,7 @@ type Document = dict[str, Any]
 
 
 class Endpoint(StrEnum):
+    PREPARE_FACTORY = "prepare_factory"
     START_TURN = "start_turn"
     LATEST_TURN = "latest_turn"
     FORGET_CONVERSATION = "forget_conversation"
@@ -132,6 +144,8 @@ class FakeTurn:
 class FakeBuild:
     specification: str
     started_at: datetime
+    # the factory as the build's status shows it
+    factory: Document
     paid_with: str
     cancelled_at: datetime | None = None
 
@@ -187,9 +201,23 @@ class FakeRunner:
             queued = self.interruptions.get(endpoint)
             return queued.pop(0) if queued else None
 
-    def start_turn(self, conversation_id: str, conversation: object) -> tuple[HTTPStatus, Document]:
+    def prepare_factory(self, request: object) -> tuple[HTTPStatus, Document]:
+        """Any well-formed image is ready at once, interviewing when the fake's factory does."""
+        image = _image_reference(request.get("image")) if isinstance(request, dict) else None
+        if image is None:
+            return HTTPStatus.BAD_REQUEST, {"error": IMAGE_ERROR}
+        return HTTPStatus.OK, {"image": image, "status": "ready", "interviews": self.interviews}
+
+    def start_turn(self, conversation_id: str, request: object) -> tuple[HTTPStatus, Document]:
+        try:
+            _named_factory(request)
+        except _BadFactory:
+            return HTTPStatus.BAD_REQUEST, {"error": FACTORY_ERROR}
         if not self.interviews:
             return HTTPStatus.NOT_FOUND, {"error": "this factory does not interview, so build straight from the brief"}
+        conversation = (
+            {key: value for key, value in request.items() if key != "factory"} if isinstance(request, dict) else request
+        )
         error = _conversation_error(conversation)
         if error is not None:
             return HTTPStatus.BAD_REQUEST, {"error": error}
@@ -225,13 +253,17 @@ class FakeRunner:
         api_key = request.get("api_key") if isinstance(request, dict) else None
         if api_key is not None and not isinstance(api_key, str):
             return HTTPStatus.BAD_REQUEST, {"error": "api_key must be a string"}
+        try:
+            factory = _named_factory(request) or FACTORY
+        except _BadFactory:
+            return HTTPStatus.BAD_REQUEST, {"error": FACTORY_ERROR}
         with self.lock:
             build = self.builds.get(build_id)
             if build is not None:
                 if build.specification != specification:
                     return HTTPStatus.CONFLICT, {"error": "another specification was already built under this id"}
                 return HTTPStatus.OK, self._build_view(build)
-            build = self.builds[build_id] = FakeBuild(specification, self.clock(), _paid_with(api_key))
+            build = self.builds[build_id] = FakeBuild(specification, self.clock(), factory, _paid_with(api_key))
             return HTTPStatus.ACCEPTED, self._build_view(build)
 
     def build_status(self, build_id: str) -> tuple[HTTPStatus, Document]:
@@ -284,7 +316,7 @@ class FakeRunner:
         deadline = build.started_at + timedelta(seconds=self.build_seconds)
         view: Document = {
             "status": "running",
-            "factory": FACTORY,
+            "factory": build.factory,
             "paid_with": build.paid_with,
             "deadline": _iso(deadline),
         }
@@ -351,7 +383,7 @@ class _Handler(BaseHTTPRequestHandler):
         if route is None:
             return self._respond_json(HTTPStatus.NOT_FOUND, {"error": "no such endpoint"})
         endpoint, identifier = route
-        if not _is_canonical_id(identifier):
+        if identifier is not None and not _is_canonical_id(identifier):
             return self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "ids must be canonical UUIDs"})
         match runner.next_interruption(endpoint):
             case CannedResponse() as canned:
@@ -365,8 +397,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "the body is not JSON"})
         return self._answer(runner, endpoint, identifier, body)
 
-    def _route(self) -> tuple[Endpoint, str] | None:
+    def _route(self) -> tuple[Endpoint, str | None] | None:
+        """The endpoint of the request and the ID in its path, if it has one."""
         match self.command, self.path.split("?", 1)[0].strip("/").split("/"):
+            case "POST", ["factories"]:
+                return Endpoint.PREPARE_FACTORY, None
             case "POST", ["conversations", identifier, "turns"]:
                 return Endpoint.START_TURN, identifier
             case "GET", ["conversations", identifier, "turns", "latest"]:
@@ -383,7 +418,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return Endpoint.CANCEL_BUILD, identifier
         return None
 
-    def _answer(self, runner: FakeRunner, endpoint: Endpoint, identifier: str, body: object) -> None:
+    def _answer(self, runner: FakeRunner, endpoint: Endpoint, identifier: str | None, body: object) -> None:
+        if endpoint == Endpoint.PREPARE_FACTORY:
+            return self._respond_json(*runner.prepare_factory(body))
+        assert identifier is not None
         match endpoint:
             case Endpoint.START_TURN:
                 self._respond_json(*runner.start_turn(identifier, body))
@@ -462,6 +500,34 @@ def _is_canonical_id(value: str) -> bool:
         return str(uuid.UUID(value)) == value
     except ValueError:
         return False
+
+
+class _BadFactory(ValueError):
+    pass
+
+
+def _image_reference(value: object) -> str | None:
+    """`value` when it is an image reference a request may name, otherwise None."""
+    if not isinstance(value, str) or len(value) > IMAGE_REFERENCE_LENGTH or not IMAGE_REFERENCE.match(value):
+        return None
+    return value
+
+
+def _named_factory(request: object) -> Document | None:
+    """The factory a turn or a build names, as a build's status shows it; None when it names none.
+
+    Raises:
+        _BadFactory: The factory is malformed.
+    """
+    if not isinstance(request, dict) or "factory" not in request:
+        return None
+    factory = request["factory"]
+    if not isinstance(factory, dict):
+        raise _BadFactory
+    image, hotkey = _image_reference(factory.get("image")), factory.get("miner_hotkey")
+    if image is None or (hotkey is not None and not isinstance(hotkey, str)):
+        raise _BadFactory
+    return {"miner_hotkey": hotkey, "image": image}
 
 
 def _paid_with(api_key: str | None) -> str:

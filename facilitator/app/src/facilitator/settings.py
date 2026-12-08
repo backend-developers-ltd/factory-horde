@@ -87,6 +87,7 @@ INSTALLED_APPS = [
     "facilitator.payments",
     "facilitator.projects",
     "facilitator.builds",
+    "facilitator.chain",
 ]
 
 PROMETHEUS_EXPORT_MIGRATIONS = env.bool("PROMETHEUS_EXPORT_MIGRATIONS")
@@ -300,9 +301,17 @@ MEDIA_ROOT = env("MEDIA_ROOT")
 # published as static files and its index.html is served for the client's routes.
 FRONTEND_DIST_DIR = Path(root(env.str("FRONTEND_DIST_DIR", default="../../frontend/dist")))
 STATICFILES_DIRS = [FRONTEND_DIST_DIR]
-# the chain this facilitator's factories run on, shown as a badge in the web client's header: mainnet, refinery or
-# empty for no badge
+# the chain this facilitator follows: mainnet, refinery or empty. Set, the facilitator reads the chain through Pylon,
+# chooses the factory it uses from it and shows it in the web client's header; empty, it names no factory to the
+# runner and shows no badge.
 CHAIN = env.str("CHAIN", default="")
+# the subnet and the mechanism whose incentive ranks its factories
+CHAIN_NETUID = env.int("CHAIN_NETUID") if env.str("CHAIN_NETUID", default="") else None
+CHAIN_MECHANISM_ID = env.int("CHAIN_MECHANISM_ID", default=0)
+# the Pylon service that reads the chain, and its open-access token
+CHAIN_PYLON_URL = env.str("CHAIN_PYLON_URL", default="")
+CHAIN_PYLON_TOKEN = env.str("CHAIN_PYLON_TOKEN", default="")
+CHAIN_SYNC_INTERVAL = timedelta(seconds=env.int("CHAIN_SYNC_INTERVAL", default=120))
 
 # Projects live in the visitor's session, so the cookie age is how long an unpaid draft is kept after the
 # visitor last used it.
@@ -397,9 +406,16 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": crontab(minute=30, hour=3),
     },
 }
+if CHAIN:
+    CELERY_BEAT_SCHEDULE["sync_chain"] = {
+        "task": "facilitator.chain.tasks.sync_chain",
+        "schedule": CHAIN_SYNC_INTERVAL,
+        "options": {"expires": CHAIN_SYNC_INTERVAL.total_seconds()},
+    }
 CELERY_TASK_CREATE_MISSING_QUEUES = False
 # `interview` holds the long factory turns and is consumed by a thread-pool worker; `worker` holds the
-# other slow factory requests (archive downloads, forgotten conversations); `celery` holds quick housekeeping.
+# other slow factory requests (archive downloads, forgotten conversations, chain syncs, which get factory images
+# ready); `celery` holds quick housekeeping.
 CELERY_TASK_QUEUES = (Queue("celery"), Queue("worker"), Queue("interview"), Queue("dead_letter"))
 CELERY_TASK_DEFAULT_EXCHANGE = "celery"
 CELERY_TASK_DEFAULT_ROUTING_KEY = "celery"
@@ -408,6 +424,7 @@ CELERY_TASK_ROUTES = {
     "facilitator.projects.tasks.request_factory_reply": {"queue": "interview"},
     "facilitator.projects.tasks.forget_factory_conversation": {"queue": "worker"},
     "facilitator.builds.tasks.fetch_build_archive": {"queue": "worker"},
+    "facilitator.chain.tasks.sync_chain": {"queue": "worker"},
     "*": {"queue": "celery"},
 }
 CELERY_TASK_TIME_LIMIT = int(timedelta(minutes=5).total_seconds())

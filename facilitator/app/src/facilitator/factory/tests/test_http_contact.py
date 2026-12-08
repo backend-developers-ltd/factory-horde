@@ -31,6 +31,8 @@ from facilitator.factory.http_contact import HttpFactoryContact, RunnerTimeouts
 from facilitator.factory.testing.clock import ManualClock
 from facilitator.factory.testing.fake_runner import (
     FACTORY,
+    FACTORY_ERROR,
+    IMAGE_ERROR,
     PROGRESS_STEPS,
     QUESTIONS,
     README,
@@ -50,8 +52,11 @@ from facilitator.factory.values import (
     ConversationEntry,
     ConversationId,
     CustomerMessage,
+    Factory,
     FactoryProposal,
     FactoryQuestion,
+    FactoryReadiness,
+    FactoryReadinessStatus,
     FactoryRefusal,
     InterviewTurn,
     PaidWith,
@@ -65,6 +70,11 @@ BUILD = BuildId(UUID("00000000-0000-4000-8000-0000000000b1"))
 BRIEF = "Application name: Maple Street Bakery\n\nA website for my bakery."
 SPECIFICATION = "# Maple Street Bakery\n\nOpening hours and today's offer."
 API_KEY = "sk-ant-api03-runner-test-key"
+IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
+MINER = Factory(image=IMAGE, miner_hotkey="5F3sa2TJAWMqDhXG6jhV4N8ko9SxwGy8TpaNS1repo5EYjQX")
+MINER_VIEW = {"miner_hotkey": MINER.miner_hotkey, "image": IMAGE}
+# well-formed but not pinned by digest, so the runner refuses it
+UNPINNED = Factory(image="ghcr.io/example/factory:latest", miner_hotkey=MINER.miner_hotkey)
 START = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
 TIMEOUTS = RunnerTimeouts(
     turn=timedelta(seconds=200),
@@ -92,13 +102,15 @@ class RunnerEnvironment:
     clock: ManualClock
 
 
-def turn(*conversation: ConversationEntry | str, finish: bool = False) -> InterviewTurn:
-    """A turn of the given messages; a string is a customer message."""
+def turn(*conversation: ConversationEntry | str, finish: bool = False, factory: Factory | None = None) -> InterviewTurn:
+    """A turn of the given messages on the runner's default factory, unless it names one; a string is a customer
+    message."""
     return InterviewTurn(
         experience_level="layman",
         app_type="static_website",
         finish=finish,
         conversation=tuple(CustomerMessage(entry) if isinstance(entry, str) else entry for entry in conversation),
+        factory=factory,
     )
 
 
@@ -248,6 +260,33 @@ def test_a_turn_is_started_then_polled_until_the_factorys_reply_is_ready(contact
         *[RecordedRequest("GET", LATEST_TURN, f"Bearer {TOKEN}", None)] * 3,
     ]
     assert clock.sleeps == [2.0, 2.0, 2.0]
+
+
+def test_a_turn_names_its_factory_beside_the_conversation(contact, runner):
+    reply = contact.next_interview_reply(CONVERSATION, turn(BRIEF, factory=MINER))
+
+    conversation = {
+        "protocol_version": 1,
+        "finish": False,
+        "app_type": "static_website",
+        "experience_level": "layman",
+        "messages": [{"role": "customer", "text": BRIEF}],
+    }
+    assert reply == FIRST_QUESTION
+    assert runner.requests[0] == RecordedRequest(
+        "POST", f"/conversations/{CONVERSATION}/turns", f"Bearer {TOKEN}", {**conversation, "factory": MINER_VIEW}
+    )
+    assert runner.turns[str(CONVERSATION)].conversation == conversation
+
+
+def test_a_malformed_factory_is_rejected_with_the_runners_explanation(contact, runner):
+    with pytest.raises(FactoryRejectedError) as rejected_turn:
+        contact.next_interview_reply(CONVERSATION, turn(BRIEF, factory=UNPINNED))
+    with pytest.raises(FactoryRejectedError) as rejected_build:
+        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), UNPINNED)
+
+    assert [str(rejected_turn.value), str(rejected_build.value)] == [FACTORY_ERROR] * 2
+    assert (runner.turns, runner.builds) == ({}, {})
 
 
 def test_factory_messages_go_back_to_the_factory_as_the_replies_they_were(contact, runner):
@@ -495,7 +534,7 @@ def test_a_conversation_cannot_be_forgotten_while_a_turn_runs(contact, runner):
 
 
 def test_a_build_runs_to_completion_and_its_archive_can_be_downloaded(contact, runner):
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
     status = contact.get_build_status(BUILD)
     archive = io.BytesIO()
     contact.download_build_archive(BUILD, archive, max_bytes=100_000)
@@ -518,26 +557,110 @@ def test_a_build_runs_to_completion_and_its_archive_can_be_downloaded(contact, r
         }
 
 
+def test_a_build_runs_on_the_factory_its_first_request_names(contact, runner):
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), MINER)
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
+
+    assert runner.requests[0] == RecordedRequest(
+        "PUT",
+        f"/builds/{BUILD}",
+        f"Bearer {TOKEN}",
+        {"specification": SPECIFICATION, "api_key": API_KEY, "factory": MINER_VIEW},
+    )
+    assert runner.build_status(str(BUILD))[1]["factory"] == MINER_VIEW
+
+
+def test_a_build_that_names_no_factory_runs_on_the_runners_default(contact, runner):
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
+
+    assert runner.build_status(str(BUILD))[1]["factory"] == FACTORY
+
+
+def test_preparing_a_factory_answers_where_its_image_stands(contact, runner):
+    runner.interrupt(
+        Endpoint.PREPARE_FACTORY,
+        CannedResponse(202, json.dumps({"image": IMAGE, "status": "preparing"}).encode()),
+        json_response({"image": IMAGE, "status": "failed", "error": "manifest unknown"}),
+    )
+
+    answers = [contact.prepare_factory(IMAGE) for _ in range(3)]
+
+    assert answers == [
+        FactoryReadiness(FactoryReadinessStatus.PREPARING, interviews=None, error=None),
+        FactoryReadiness(FactoryReadinessStatus.FAILED, interviews=None, error="manifest unknown"),
+        FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None),
+    ]
+    assert runner.requests == [RecordedRequest("POST", "/factories", f"Bearer {TOKEN}", {"image": IMAGE})] * 3
+
+
+def test_a_factory_that_cannot_interview_is_ready_without_interviews(silent_environment):
+    contact = contact_for(silent_environment)
+
+    assert contact.prepare_factory(IMAGE) == FactoryReadiness(
+        FactoryReadinessStatus.READY, interviews=False, error=None
+    )
+
+
+def test_an_image_the_runner_refuses_to_prepare_is_rejected_with_its_explanation(contact):
+    rejected_before = requests_total("prepare_factory", "rejected")
+
+    with pytest.raises(FactoryRejectedError) as rejected:
+        contact.prepare_factory(UNPINNED.image)
+
+    assert (str(rejected.value), requests_total("prepare_factory", "rejected")) == (IMAGE_ERROR, rejected_before + 1)
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (CannedResponse(200, b"<html>"), "The factory runner answered with invalid JSON"),
+        (json_response({"image": IMAGE, "status": "pulling"}), "factory readiness has unknown status 'pulling'"),
+        (
+            json_response({"image": IMAGE, "status": "ready"}),
+            "factory readiness field 'interviews' must be true or false",
+        ),
+    ],
+    ids=["not-json", "unknown-status", "ready-without-interviews"],
+)
+def test_a_factory_readiness_outside_the_protocol_is_an_invalid_reply(contact, runner, answer, message):
+    invalid_before = requests_total("prepare_factory", "invalid_reply")
+    runner.interrupt(Endpoint.PREPARE_FACTORY, answer)
+
+    with pytest.raises(FactoryReplyError) as invalid:
+        contact.prepare_factory(IMAGE)
+
+    assert (str(invalid.value), requests_total("prepare_factory", "invalid_reply")) == (message, invalid_before + 1)
+
+
+def test_a_runner_that_cannot_be_reached_prepares_no_factory(unreachable_contact):
+    unreachable_before = requests_total("prepare_factory", "unreachable")
+
+    with pytest.raises(FactoryUnreachableError):
+        unreachable_contact.prepare_factory(IMAGE)
+
+    assert requests_total("prepare_factory", "unreachable") == unreachable_before + 1
+
+
 def test_starting_the_same_build_again_starts_nothing_new(contact, runner):
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
     first_start = runner.builds[str(BUILD)]
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     assert runner.builds == {str(BUILD): first_start}
 
 
 def test_another_specification_under_a_started_build_is_refused(contact):
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     with pytest.raises(FactoryRejectedError) as rejected:
-        contact.start_build(BUILD, "# Another plan\n", BuildCredentials(ApiKey(API_KEY)))
+        contact.start_build(BUILD, "# Another plan\n", BuildCredentials(ApiKey(API_KEY)), None)
 
     assert str(rejected.value) == "another specification was already built under this id"
 
 
 def test_a_failed_build_reports_the_runners_error(contact, runner):
     runner.build_error = "the factory exited with code 1"
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     status = contact.get_build_status(BUILD)
 
@@ -546,7 +669,7 @@ def test_a_failed_build_reports_the_runners_error(contact, runner):
 
 def test_an_unfinished_build_reports_its_state_and_deadline_and_has_no_archive(slow_environment):
     contact = contact_for(slow_environment)
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     status = contact.get_build_status(BUILD)
     with pytest.raises(FactoryRejectedError) as rejected:
@@ -565,7 +688,7 @@ def test_an_unfinished_build_reports_its_state_and_deadline_and_has_no_archive(s
 
 def test_a_running_build_reports_the_progress_its_factory_has_printed_so_far(slow_environment, clock):
     contact = contact_for(slow_environment)
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
     clock.advance(timedelta(minutes=30))
 
     assert contact.get_build_status(BUILD).progress == (
@@ -577,7 +700,7 @@ def test_a_running_build_reports_the_progress_its_factory_has_printed_so_far(slo
 
 def test_a_builds_times_are_moved_from_the_runners_clock_to_the_facilitators(skewed_slow_environment, clock):
     contact = contact_for(skewed_slow_environment)
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
     clock.advance(timedelta(minutes=30))
 
     assert contact.get_build_status(BUILD) == BuildStatusReport(
@@ -598,7 +721,7 @@ def test_a_builds_times_without_the_runners_time_are_kept_as_the_runner_sent_the
     undated_lagging_slow_environment,
 ):
     contact = contact_for(undated_lagging_slow_environment)
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     assert contact.get_build_status(BUILD) == BuildStatusReport(
         RunnerBuildStatus.RUNNING,
@@ -627,7 +750,7 @@ def test_build_progress_is_kept_within_the_runners_limits(contact, runner):
         (0.0, "x" * 499 + "\U0001f44d\U0001f3fd and more"),
         *[(1.0, f"Step {number}") for number in range(600)],
     )
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     assert contact.get_build_status(BUILD).progress == (
         ProgressEntry(START, "Drawing the logo"),
@@ -658,7 +781,7 @@ def test_an_unknown_build_is_reported_as_not_found(contact):
 
 
 def test_an_archive_over_the_limit_is_refused(contact):
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
     refused_before = requests_total("build_archive", "archive_too_large")
 
     with pytest.raises(FactoryArchiveTooLargeError) as refused:
@@ -672,7 +795,7 @@ def test_an_archive_over_the_limit_is_refused(contact):
 
 def test_a_refused_request_carries_the_runners_explanation(contact):
     with pytest.raises(FactoryRejectedError) as rejected:
-        contact.start_build(BUILD, "", BuildCredentials(ApiKey(API_KEY)))
+        contact.start_build(BUILD, "", BuildCredentials(ApiKey(API_KEY)), None)
 
     assert str(rejected.value) == "expected an object with a non-empty specification"
 
@@ -681,7 +804,7 @@ def test_the_runners_explanation_is_read_without_control_characters_or_unpaired_
     runner.canned_response = CannedResponse(409, json.dumps({"error": "Key\x00 rejected \ud83d"}).encode())
 
     with pytest.raises(FactoryRejectedError) as rejected:
-        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     assert str(rejected.value) == "Key� rejected �"
 
@@ -691,14 +814,14 @@ def test_a_refusal_whose_json_cannot_be_parsed_gets_a_general_explanation(contac
     runner.canned_response = CannedResponse(409, body)
 
     with pytest.raises(FactoryRejectedError) as rejected:
-        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     assert str(rejected.value) == "The factory runner answered HTTP 409"
 
 
 def test_a_runner_that_cannot_be_reached_never_received_the_request(unreachable_contact):
     with pytest.raises(FactoryUnreachableError):
-        unreachable_contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+        unreachable_contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
     with pytest.raises(FactoryUnreachableError):
         unreachable_contact.next_interview_reply(CONVERSATION, turn(BRIEF))
 
@@ -708,12 +831,12 @@ def test_a_reply_that_comes_too_late_has_an_unknown_outcome(environment, runner)
     contact = contact_for(environment, RunnerTimeouts(*[timedelta(seconds=0.1)] * 4))
 
     with pytest.raises(FactoryOutcomeUnknownError):
-        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
 
 def test_an_archive_download_over_its_time_limit_has_an_unknown_outcome(environment, runner):
     contact = contact_for(environment, replace(TIMEOUTS, archive=timedelta(seconds=0.2)))
-    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
     runner.response_delay = timedelta(seconds=0.5)
 
     with pytest.raises(FactoryOutcomeUnknownError) as unknown:
@@ -726,7 +849,7 @@ def test_a_redirect_is_not_followed_so_the_key_reaches_no_other_host(contact, ru
     runner.canned_response = CannedResponse(307, b"", headers={"Location": f"{other_host.url}/builds/{BUILD}"})
 
     with pytest.raises(FactoryReplyError) as refused:
-        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     assert str(refused.value) == "The factory runner answered with a redirect (HTTP 307)"
     assert other_host.runner.requests == []
@@ -736,7 +859,7 @@ def test_a_server_error_has_an_unknown_outcome(contact, runner):
     runner.canned_response = CannedResponse(503, b"Service Unavailable", "text/plain")
 
     with pytest.raises(FactoryOutcomeUnknownError) as unknown:
-        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)))
+        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
 
     assert str(unknown.value) == "The factory runner answered HTTP 503"
 

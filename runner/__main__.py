@@ -16,8 +16,8 @@ def main() -> int:
     """Run the runner until SIGTERM or SIGINT; returns the exit status."""
     try:
         settings = Settings.from_env()
-    except (KeyError, ValueError) as error:
-        print(f"Set RUNNER_IMAGE and check the RUNNER_* numbers: {error}", file=sys.stderr)
+    except ValueError as error:
+        print(f"Check the RUNNER_* numbers: {error}", file=sys.stderr)
         return 2
     # Temporary, to match our demo miners: their factories run on a Claude subscription token, which the
     # runner's inference proxy holds.

@@ -42,6 +42,10 @@ QUESTION = {
 # Records each call, and touches token-variable-seen when its environment holds CLAUDE_CODE_OAUTH_TOKEN. A call is
 # slow while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its first two arguments joined by "-"
 # (like hold-network-create); it leaves held-<command> to show that it waits.
+# Images follow FAKE_IMAGES, which maps an image reference to {"id", "absent", "interviews"}; an image it does not
+# list, or a field it leaves out, has the ID FAKE_IMAGE_ID (default "first"), is on the host, and interviews
+# unless FAKE_NO_INTERVIEW is set. An absent image is on the host once pulled; `docker pull` fails while
+# FAKE_DOCKER_DIR holds the file pull-fails. A probe container is named after the image ID it was created from.
 # A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines, writes each [piece, times]
 # of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan names one, prints its
 # `after` lines, writes its files into the mounted folders, then sleeps until its time is up or `docker rm`
@@ -63,23 +67,37 @@ with (home / "calls.jsonl").open("a") as out:
 if "CLAUDE_CODE_OAUTH_TOKEN" in os.environ:
     (home / "token-variable-seen").touch()
 proxy_plan = json.loads(os.environ.get("FAKE_PROXY", "{{}}"))
+images = json.loads(os.environ.get("FAKE_IMAGES", "{{}}"))
+default_id = os.environ.get("FAKE_IMAGE_ID", "first")
 command = "-".join(args[:2])
 if (home / ("hold-" + command)).exists():
     (home / ("held-" + command)).touch()
     while (home / ("hold-" + command)).exists():
         time.sleep(0.05)
-if args[0] == "image":
-    print("sha256:" + os.environ.get("FAKE_IMAGE_ID", "first"))
+if args[:2] == ["image", "inspect"]:
+    image = images.get(args[-1], {{}})
+    image_id = image.get("id", default_id)
+    if image.get("absent") and not (home / ("pulled-" + image_id)).exists():
+        sys.exit("Error: No such image: " + args[-1])
+    print("sha256:" + image_id)
+elif args[0] == "pull":
+    if (home / "pull-fails").exists():
+        sys.exit("Error response from daemon: manifest unknown")
+    (home / ("pulled-" + images.get(args[-1], {{}}).get("id", default_id))).touch()
 elif args[0] == "create" and "--interactive" in args:
     name = args[args.index("--name") + 1]
     time.sleep(proxy_plan.get("create_seconds", 0))
     (home / ("container-" + name)).touch()
     print(name)
 elif args[0] == "create":
-    print("probe")
-elif args[0] == "cp" and os.environ.get("FAKE_NO_INTERVIEW"):
-    message = "Could not find the file /usr/local/bin/factory-horde-interview in container probe"
-    sys.exit("Error response from daemon: " + message)
+    print("probe-" + args[-1].removeprefix("sha256:"))
+elif args[0] == "cp":
+    probe = args[1].split(":")[0]
+    image_id = probe.removeprefix("probe-")
+    listed = [image for image in images.values() if image.get("id", default_id) == image_id]
+    if os.environ.get("FAKE_NO_INTERVIEW") or not all(image.get("interviews", True) for image in listed):
+        message = "Could not find the file /usr/local/bin/factory-horde-interview in container " + probe
+        sys.exit("Error response from daemon: " + message)
 elif args[0] == "rm":
     for name in args[1:]:
         failures = home / ("rm-failures-" + name)
@@ -290,10 +308,9 @@ class RunnerCase(unittest.TestCase):
         **settings: Any,
     ) -> None:
         """Start a runner on the fake docker with these Settings fields, remove, builds_type and reader_type, and
-        serve its API on a free port."""
-        self.runner = Runner(
-            Settings(image=IMAGE, data=self.root / "data", **settings), remove, builds_type, reader_type
-        )
+        serve its API on a free port. Its default image is IMAGE unless image says otherwise."""
+        settings.setdefault("image", IMAGE)
+        self.runner = Runner(Settings(data=self.root / "data", **settings), remove, builds_type, reader_type)
         self.runner.start()
         server = self.runner.serve("127.0.0.1", 0)
         threading.Thread(target=server.serve_forever, daemon=True).start()

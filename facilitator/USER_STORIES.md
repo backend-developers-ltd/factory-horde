@@ -168,3 +168,14 @@ As a user, I can discard my current work and begin with an empty wizard, so that
 - I am asked to confirm and told what will be discarded.
 - Afterwards the wizard starts empty, the earlier conversation is gone, and the factory starts a fresh interview.
 - Starting over after paying keeps the paid build reachable through its link.
+
+## Chain and factory
+
+### Seeing which chain and factory serve me
+
+As a user, I can see which chain the facilitator follows and which factory it uses, so that I know who answers my questions and builds my application.
+
+- Next to the logo I see the chain, its subnet and the factory in use, or that no factory is in use.
+- I can open a list of the factories on that chain, best first, with each one's share of the incentive and how recent the list is.
+- My build's page, and its link, say which factory built it.
+- When no factory is in use, I am told so when I write to the factory or pay, and nothing I wrote is lost.

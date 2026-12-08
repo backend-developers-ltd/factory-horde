@@ -10,6 +10,7 @@ from io import BytesIO
 from pathlib import Path
 
 from ..builds import Build, Builds
+from ..factories import Factories
 from ..sandbox import Sandbox
 from ..settings import Settings
 from .harness import IMAGE, RunnerCase, wait_for
@@ -93,7 +94,7 @@ class BuildTests(RunnerCase):
         class UnstartableWorker(threading.Thread):
             """A build's worker that cannot start, as when the system has no threads left."""
 
-            def __init__(self, *, target: Callable[[Build], None], args: tuple[Build], daemon: bool):
+            def __init__(self, *, target: Callable[[Build, str], None], args: tuple[Build, str], daemon: bool):
                 super().__init__(target=target, args=args, daemon=daemon)
                 refused.append(args[0])
 
@@ -101,8 +102,8 @@ class BuildTests(RunnerCase):
                 raise RuntimeError("can't start new thread")
 
         class UnstartableBuilds(Builds):
-            def __init__(self, folder: Path, sandbox: Sandbox, settings: Settings):
-                super().__init__(folder, sandbox, settings, UnstartableWorker)
+            def __init__(self, folder: Path, sandbox: Sandbox, factories: Factories, settings: Settings):
+                super().__init__(folder, sandbox, factories, settings, UnstartableWorker)
 
         self.start(builds_type=UnstartableBuilds)
         build_id = str(uuid.uuid4())

@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import type { Build } from "../../api/types";
 import { buildStopped } from "../../domain/build";
+import { shortHotkey, shortImage } from "../../domain/factory";
 import { Dialog } from "../../ui/Dialog";
 import { Markdown } from "../../ui/Markdown";
 
@@ -44,6 +45,16 @@ export function BuildFacts({ build, appTypeLabel, conversation }: BuildFactsProp
             </button>
           </dd>
         </div>
+        {build.factory && (
+          <div className="build-facts__item">
+            <dt className="label">{build.status === "completed" ? "Built by" : "Factory"}</dt>
+            <dd className="build-facts__factory">
+              <span title={build.factory.miner_hotkey}>{shortHotkey(build.factory.miner_hotkey)}</span>
+              {" · "}
+              <span title={build.factory.image}>{shortImage(build.factory.image)}</span>
+            </dd>
+          </div>
+        )}
         {paidWith && (
           <div className="build-facts__item">
             <dt className="label">Paid with</dt>

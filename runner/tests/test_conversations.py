@@ -115,7 +115,7 @@ class ConversationTests(RunnerCase):
         self.runner.stop()
         self.environment.setenv("FAKE_IMAGE_ID", "second")
         self.start()
-        self.assertEqual(self.runner.sandbox.image_id, "sha256:second")
+        self.assertEqual(self.log.named("runner_started")[-1]["image_id"], "sha256:second")
         # The history still fits, so only the other image empties the state.
         answered = {"protocol_version": 1, "messages": [brief, {**QUESTION, "role": "factory"}, BRIEF]}
         self.take_turn(path, answered)

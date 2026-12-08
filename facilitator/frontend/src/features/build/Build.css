@@ -198,6 +198,12 @@
   font-weight: 500;
 }
 
+.build-facts__item .build-facts__factory {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
 .build-facts__link {
   min-height: 32px;
   font-size: 18px;

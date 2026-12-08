@@ -13,6 +13,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.text import slugify
 
+from facilitator.chain.selection import factory_to_use
 from facilitator.core import identifiers
 from facilitator.core.errors import UpstreamFailureError
 from facilitator.core.redaction import redact_secrets, redacted_repr
@@ -39,12 +40,14 @@ DEFAULT_ARCHIVE_NAME = "application"
 def start_build(project_id: UUID, payment_method: str, api_key: ApiKey | None, *, staff: bool) -> None:
     """Start building the project's current plan, paid with the chosen method.
 
-    Raises `UpstreamFailureError` when the runner certainly did not start the build.
+    The build goes to the factory in use when it is paid, and keeps it. Raises `ServiceBusyError`, recording
+    nothing, while no factory is available, and `UpstreamFailureError` when the runner certainly did not start the
+    build.
     """
     build, credentials = _record_build(project_id, payment_method, api_key, staff=staff)
     key_forms = _key_forms(credentials)
     try:
-        providers.factory_contact().start_build(BuildId(build.id), build.specification, credentials)
+        providers.factory_contact().start_build(BuildId(build.id), build.specification, credentials, build.factory)
     except (FactoryRejectedError, FactoryUnreachableError) as error:
         logger.warning("Factory did not start a build", build_id=str(build.id), error=redacted_repr(error, *key_forms))
         _discard(build)
@@ -59,7 +62,9 @@ def start_build(project_id: UUID, payment_method: str, api_key: ApiKey | None, *
         Build.objects.filter(pk=build.id, status=BuildStatus.STARTING).update(
             status=BuildStatus.WAITING, last_status_ok_at=timezone.now()
         )
-        logger.info("Build started", build_id=str(build.id), payment_method=build.payment_method)
+        logger.info(
+            "Build started", build_id=str(build.id), payment_method=build.payment_method, image=build.image or None
+        )
     builds_started.labels(build.payment_method).inc()
 
 
@@ -71,6 +76,7 @@ def _record_build(
         plan = state.payable_plan()
         method = offered_payment_method(payment_method, staff=staff)
         credentials = method.authorize(api_key)
+        factory = factory_to_use()
         # the plan already holds a brief change made after the factory closed the interview; recording
         # it as a message keeps the conversation a complete account of what was paid for
         record_brief_change(state)
@@ -86,6 +92,8 @@ def _record_build(
             estimated_cost_amount=plan.proposal.estimated_cost_amount,
             estimated_cost_currency=plan.proposal.estimated_cost_currency,
             payment_method=method.code,
+            miner_hotkey=factory.miner_hotkey if factory else "",
+            image=factory.image if factory else "",
             archive_filename=f"{slugify(project.name) or DEFAULT_ARCHIVE_NAME}.zip",
         )
         project.step = Step.BUILD

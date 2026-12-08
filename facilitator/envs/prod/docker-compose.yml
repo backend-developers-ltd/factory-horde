@@ -171,6 +171,37 @@ services:
       <<: *logging
 
 
+  # reads the chain the facilitator follows (CHAIN); started only with the `chain` profile. No wallet and no
+  # identities: the facilitator uses its open-access API, at http://pylon:8000 from app and the Celery services
+  pylon:
+    # bittensor-pylon:2.5.0, same digest as miner/docker-compose.yml
+    image: docker.io/backenddevelopersltd/bittensor-pylon@sha256:5c1996a329ce4361a52dcae2fd04903cc2a9b86547f915e8ce284715c1bb6488
+    platform: linux/amd64
+    profiles: [chain]
+    restart: unless-stopped
+    environment:
+      # empty defaults keep `docker compose` working without the profile; with it, both must be set (.env.template)
+      PYLON_BITTENSOR_NETWORK: "${BITTENSOR_NETWORK:-}"
+      PYLON_BITTENSOR_ARCHIVE_NETWORK: "${BITTENSOR_ARCHIVE_NETWORK:-${BITTENSOR_NETWORK:-}}"
+      PYLON_OPEN_ACCESS_TOKEN: "${CHAIN_PYLON_TOKEN:-}"
+      PYLON_DATABASE_PATH: /data/pylon.db
+      PYLON_ENVIRONMENT: production
+      OTEL_SDK_DISABLED: "true"
+    volumes:
+      - pylon-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - /app/pylon_service/.venv/bin/python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 8000), timeout=3).close()"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    logging:
+      <<: *logging
+
   nginx:
     image: 'ghcr.io/reef-technologies/nginx-rt:v1.4.1'
     restart: unless-stopped
@@ -304,3 +335,4 @@ volumes:
   gunicorn-socket:
   nodeexporter_collectors:
   alloy-data:
+  pylon-data:

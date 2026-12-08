@@ -7,7 +7,16 @@ implementations know the runner protocol. Every method raises a `FactoryError` s
 from abc import ABC, abstractmethod
 from typing import IO
 
-from .values import BuildCredentials, BuildId, BuildStatusReport, ConversationId, FactoryReply, InterviewTurn
+from .values import (
+    BuildCredentials,
+    BuildId,
+    BuildStatusReport,
+    ConversationId,
+    Factory,
+    FactoryReadiness,
+    FactoryReply,
+    InterviewTurn,
+)
 
 
 class FactoryContact(ABC):
@@ -20,8 +29,15 @@ class FactoryContact(ABC):
         """Let the factory drop the state it keeps for a conversation; an unknown conversation is not an error."""
 
     @abstractmethod
-    def start_build(self, build_id: BuildId, specification: str, credentials: BuildCredentials) -> None:
-        """Start building the specification; repeating the call for the same build ID starts nothing new."""
+    def start_build(
+        self, build_id: BuildId, specification: str, credentials: BuildCredentials, factory: Factory | None
+    ) -> None:
+        """Start building the specification on `factory`, or on the runner's default factory with None; repeating
+        the call for the same build ID starts nothing new."""
+
+    @abstractmethod
+    def prepare_factory(self, image: str) -> FactoryReadiness:
+        """Ask the runner to get the factory image ready, and say where that stands."""
 
     @abstractmethod
     def get_build_status(self, build_id: BuildId) -> BuildStatusReport:
