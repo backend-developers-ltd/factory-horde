@@ -4,7 +4,7 @@ from django.conf import settings
 from django.db import models
 
 from facilitator.core.identifiers import ShareToken
-from facilitator.factory.values import Factory, Money
+from facilitator.factory.values import Factory, Money, PaidWith
 from facilitator.projects.models import NAME_MAX_LENGTH, Project
 
 
@@ -48,6 +48,10 @@ class Build(models.Model):
     # the factory that builds it, named when it was paid; both empty when the build named none
     miner_hotkey = models.CharField(max_length=64, blank=True)
     image = models.CharField(max_length=1024, blank=True)
+    # what the runner says paid for the build's inference, as it last reported it; blank until it says
+    paid_with = models.CharField(
+        max_length=32, choices=[(paid_with.value, paid_with.value) for paid_with in PaidWith], blank=True
+    )
 
     status = models.CharField(max_length=16, choices=BuildStatus.choices, default=BuildStatus.STARTING)
     error = models.TextField(blank=True)

@@ -82,6 +82,7 @@ class BuildSerializer(serializers.Serializer):
     estimated_cost = MoneySerializer(allow_null=True)
     payment_method = serializers.CharField()
     factory = FactorySerializer(allow_null=True)
+    paid_with = serializers.SerializerMethodField()
     progress = ProgressEntrySerializer(many=True)
     created_at = serializers.DateTimeField()
     finished_at = serializers.DateTimeField(allow_null=True)
@@ -94,6 +95,9 @@ class BuildSerializer(serializers.Serializer):
 
     def get_error(self, build: Build) -> str | None:
         return build.error or None
+
+    def get_paid_with(self, build: Build) -> str | None:
+        return build.paid_with or None
 
     def get_archive(self, build: Build) -> dict[str, Any] | None:
         if not build.has_archive:

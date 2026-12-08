@@ -136,6 +136,16 @@ class RunnerBuildStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class PaidWith(StrEnum):
+    """What the runner used to pay for a build's inference, decided from the key it received."""
+
+    # no key: the runner's own Claude subscription
+    RUNNER = "runner"
+    SUBSCRIPTION_TOKEN = "subscription_token"  # noqa: S105 - a kind of key, not a key
+    OPENROUTER_KEY = "openrouter_key"
+    API_KEY = "api_key"
+
+
 @dataclass(frozen=True)
 class ProgressEntry:
     time: datetime
@@ -150,6 +160,8 @@ class BuildStatusReport:
     run_instructions: str | None
     # the runner's time limit for the running build; None when it reported none or an unreadable one
     deadline: datetime | None
+    # None when the runner did not say, or said something outside the protocol
+    paid_with: PaidWith | None = None
 
     def shifted(self, offset: timedelta) -> BuildStatusReport:
         """The report with its progress times and deadline moved by `offset`, such as onto another clock."""

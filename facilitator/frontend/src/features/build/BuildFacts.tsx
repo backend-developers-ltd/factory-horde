@@ -16,6 +16,7 @@ interface BuildFactsProps {
 export function BuildFacts({ build, appTypeLabel, conversation }: BuildFactsProps) {
   const titleId = useId();
   const [planOpen, setPlanOpen] = useState(false);
+  const paidWith = paidWithLabel(build);
   return (
     <section className="card build-facts" aria-labelledby={titleId}>
       <h2 id={titleId} className="card__title build-facts__title">
@@ -54,6 +55,12 @@ export function BuildFacts({ build, appTypeLabel, conversation }: BuildFactsProp
             </dd>
           </div>
         )}
+        {paidWith && (
+          <div className="build-facts__item">
+            <dt className="label">Paid with</dt>
+            <dd>{paidWith}</dd>
+          </div>
+        )}
         {conversation && (
           <div className="build-facts__item">
             <dt className="label">Interview</dt>
@@ -88,6 +95,25 @@ export function BuildFacts({ build, appTypeLabel, conversation }: BuildFactsProp
       </Dialog>
     </section>
   );
+}
+
+/** What paid for the build, in words fit for anyone with the share link; null until the factory reports it. */
+function paidWithLabel(build: Build): string | null {
+  if (build.payment_method === "free") {
+    return "Free of charge";
+  }
+  switch (build.paid_with) {
+    case "subscription_token":
+      return "A Claude subscription";
+    case "openrouter_key":
+      return "An OpenRouter API key";
+    case "api_key":
+      return "An Anthropic API key";
+    case "runner":
+      return "The factory’s own account (the key given was not used)";
+    case null:
+      return null;
+  }
 }
 
 function factsTitle(build: Build): string {

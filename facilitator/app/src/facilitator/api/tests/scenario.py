@@ -204,6 +204,7 @@ def expected_build(**fields: Any) -> dict[str, Any]:
         "estimated_cost": {"amount": "5.00", "currency": "USD"},
         "payment_method": "byok",
         "factory": None,
+        "paid_with": None,
         "progress": [],
         "created_at": CREATED_AT,
         "finished_at": None,

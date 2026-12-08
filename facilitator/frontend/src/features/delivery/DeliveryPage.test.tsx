@@ -51,6 +51,16 @@ describe("delivery page", () => {
     );
   });
 
+  test("tells anyone with the link what paid for the build", async ({ api }) => {
+    const build = completedBuildFixture({ paid_with: "subscription_token" });
+    api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(build));
+
+    renderApp(PATH);
+
+    const facts = await screen.findByRole("region", { name: "What was built" });
+    expect(within(facts).getByText("Paid with").nextElementSibling).toHaveTextContent("A Claude subscription");
+  });
+
   test("opens the plan at its title rather than at its first link", async ({ api }) => {
     const build = completedBuildFixture({ specification: "Opening hours, and a [map](https://example.com/map)." });
     api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(build));

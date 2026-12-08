@@ -8,13 +8,14 @@ import time
 import uuid
 
 from ..app import Runner, RunnerBusy
-from ..sandbox import API_KEY_PROXY, ISOLATED_GATEWAY, NO_ICC, SUBSCRIPTION_PROXY
+from ..sandbox import API_KEY_PROXY, ISOLATED_GATEWAY, NO_ICC, OPENROUTER_PROXY, SUBSCRIPTION_PROXY
 from ..settings import Settings
 from .harness import IMAGE, QUESTION, RunnerCase, wait_for
 
 FACTORY = "/usr/local/bin/factory-horde-factory"
 KEY = "sk-ant-api03-dummy-customer-key"
 TOKEN = "sk-ant-oat01-dummy-subscription-token"
+OPENROUTER_KEY = "sk-or-v1-dummy-openrouter-key"
 
 
 def sha256(text: str) -> str:
@@ -90,8 +91,9 @@ class SandboxTests(RunnerCase):
     def test_build_with_a_key_runs_behind_a_proxy_of_its_own_holding_it(self):
         self.start()
         sandbox = self.runner.sandbox
-        # A subscription token runs the shared proxy's Caddyfile with its variable; any other key, the API key's.
-        for key, kind in [(TOKEN, SUBSCRIPTION_PROXY), (KEY, API_KEY_PROXY)]:
+        # A subscription token runs the shared proxy's Caddyfile with its variable, an OpenRouter key the OpenRouter
+        # proxy's and any other key the API key's.
+        for key, kind in [(TOKEN, SUBSCRIPTION_PROXY), (OPENROUTER_KEY, OPENROUTER_PROXY), (KEY, API_KEY_PROXY)]:
             with self.subTest(kind.caddyfile.name):
                 build_id = self.build(api_key=f"  {key}\n")
                 self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
@@ -105,6 +107,7 @@ class SandboxTests(RunnerCase):
                 self.assertEqual(create[create.index("--network") + 1], sandbox.egress)
                 self.assertIn(f"{kind.caddyfile}:/etc/caddy/Caddyfile:ro", create)
                 self.assertTrue(create[-1].startswith(f"read -r {kind.variable} && export {kind.variable} "))
+                self.assertIn(f"{{env.{kind.variable}}}", kind.caddyfile.read_text())
                 self.assertLess(calls.index(create), calls.index(start))
                 self.assertLess(calls.index(start), calls.index(connect))
                 self.assertLess(calls.index(connect), calls.index(run))

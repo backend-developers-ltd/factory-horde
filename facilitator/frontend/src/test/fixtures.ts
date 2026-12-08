@@ -52,8 +52,7 @@ export const BYOK: PaymentMethod = {
   code: "byok",
   label: "Bring your own key",
   description:
-    "Paste a Claude subscription token from claude setup-token, or an API key from Claude Console. " +
-    "The factory uses it for this build only.",
+    "Paste a Claude API key from Claude Console, or an OpenRouter API key. The factory uses it for this build only.",
   requires_api_key: true,
 };
 
@@ -182,6 +181,7 @@ export function buildFixture(overrides: Partial<Build> = {}): Build {
     specification: "## What's on the page\n\n- Opening hours for every day of the week",
     estimated_cost: { amount: "5.00", currency: "USD" },
     payment_method: "byok",
+    paid_with: null,
     progress: [
       { time: "2026-12-03T10:15:00Z", text: "Planning the project" },
       { time: "2026-12-03T10:21:00Z", text: "Writing the code" },

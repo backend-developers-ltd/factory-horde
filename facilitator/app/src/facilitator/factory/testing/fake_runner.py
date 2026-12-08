@@ -6,11 +6,12 @@ It uses only the standard library, so it also runs as a standalone script:
 Like the real runner, it runs each interview turn in the background and reports it through
 `turns/latest`, checks every conversation and reply against the interview contract, runs one turn per
 conversation at a time, answers 404 to turns when its factory cannot interview, answers 400 to a build
-request whose `api_key` is neither missing, null nor a string, and ignores the `Authorization` header. It
-never uses the key. Turns and builds may name a `factory`, checked like the real runner checks it; a turn's
-factory is no part of its conversation, and a build's status shows the factory it named, else the fake's
-default `FACTORY`. `POST /factories` answers that any well-formed image is ready at once. Whatever factory a
-call names, the scripted factory answers it:
+request whose `api_key` is neither missing, null nor a string, reports in each build's `paid_with` what pays
+for it by the runner's rule for that key, and ignores the `Authorization` header. It never stores or uses the
+key. Turns and builds may name a `factory`, checked like the real runner checks it; a turn's factory is no
+part of its conversation, and a build's status shows the factory it named, else the fake's default `FACTORY`.
+`POST /factories` answers that any well-formed image is ready at once. Whatever factory a call names, the
+scripted factory answers it:
 
 - Interview: each turn takes `reply_duration`; the factory asks three generic questions with suggested
   answers, then proposes a plan, at once after `finish`. Tests can queue other outcomes of the factory's
@@ -72,6 +73,10 @@ PROGRESS_STEPS = (
 # the real runner's limits on a build's progress
 MAX_PROGRESS_ENTRIES = 500
 MAX_PROGRESS_TEXT_LENGTH = 500
+# the real runner reads a key with SUBSCRIPTION_TOKEN_PREFIX as a Claude subscription token, one with
+# OPENROUTER_KEY_PREFIX as an OpenRouter API key and any other as an API key
+SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
+OPENROUTER_KEY_PREFIX = "sk-or-"
 README = (
     "1. Unzip the file.\n"
     "2. Open `index.html` in your browser to see the site.\n"
@@ -141,6 +146,7 @@ class FakeBuild:
     started_at: datetime
     # the factory as the build's status shows it
     factory: Document
+    paid_with: str
     cancelled_at: datetime | None = None
 
 
@@ -257,7 +263,7 @@ class FakeRunner:
                 if build.specification != specification:
                     return HTTPStatus.CONFLICT, {"error": "another specification was already built under this id"}
                 return HTTPStatus.OK, self._build_view(build)
-            build = self.builds[build_id] = FakeBuild(specification, self.clock(), factory)
+            build = self.builds[build_id] = FakeBuild(specification, self.clock(), factory, _paid_with(api_key))
             return HTTPStatus.ACCEPTED, self._build_view(build)
 
     def build_status(self, build_id: str) -> tuple[HTTPStatus, Document]:
@@ -308,7 +314,12 @@ class FakeRunner:
         now = self.clock()
         ends_at = build.started_at + self.build_duration
         deadline = build.started_at + timedelta(seconds=self.build_seconds)
-        view: Document = {"status": "running", "factory": build.factory, "deadline": _iso(deadline)}
+        view: Document = {
+            "status": "running",
+            "factory": build.factory,
+            "paid_with": build.paid_with,
+            "deadline": _iso(deadline),
+        }
         if build.cancelled_at is not None:
             view["status"] = "cancelled"
         elif now >= ends_at:
@@ -517,6 +528,17 @@ def _named_factory(request: object) -> Document | None:
     if image is None or (hotkey is not None and not isinstance(hotkey, str)):
         raise _BadFactory
     return {"miner_hotkey": hotkey, "image": image}
+
+
+def _paid_with(api_key: str | None) -> str:
+    """What pays for a build started with this key, as the real runner decides it: the runner's own token for a
+    missing or blank key, otherwise the kind of key."""
+    key = (api_key or "").strip()
+    if not key:
+        return "runner"
+    if key.startswith(SUBSCRIPTION_TOKEN_PREFIX):
+        return "subscription_token"
+    return "openrouter_key" if key.startswith(OPENROUTER_KEY_PREFIX) else "api_key"
 
 
 def _iso(moment: datetime) -> str:

@@ -53,6 +53,41 @@ class BuildTests(RunnerCase):
         self.assertEqual(answer, (400, {"error": "api_key must be a string"}))
         self.assertEqual(self.call("GET", f"/builds/{build_id}")[0], 404)
 
+    def test_status_says_what_pays_for_the_build(self):
+        cases: dict[str, tuple[dict[str, object], str]] = {
+            "no key": ({}, "runner"),
+            "null key": ({"api_key": None}, "runner"),
+            "blank key": ({"api_key": " \n"}, "runner"),
+            "subscription token": ({"api_key": "  sk-ant-oat01-dummy-subscription-token"}, "subscription_token"),
+            "openrouter key": ({"api_key": "sk-or-v1-dummy-openrouter-key"}, "openrouter_key"),
+            "api key": ({"api_key": "sk-ant-api03-dummy-customer-key"}, "api_key"),
+        }
+        self.start()
+        for name, (key, paid_with) in cases.items():
+            with self.subTest(name):
+                build_id = str(uuid.uuid4())
+                status, started = self.call("PUT", f"/builds/{build_id}", {"specification": "# Bakery\n", **key})
+                view = self.wait_until_finished(build_id)
+                self.assertEqual((status, started["paid_with"], view["paid_with"]), (202, paid_with, paid_with))
+
+    def test_what_pays_for_a_build_is_kept_after_a_restart(self):
+        self.start()
+        build_id = self.build(api_key="sk-ant-oat01-dummy-subscription-token")
+        self.wait_until_finished(build_id)
+        self.runner.stop()
+        self.start()
+        self.assertEqual(self.call("GET", f"/builds/{build_id}")[1]["paid_with"], "subscription_token")
+
+    def test_build_saved_without_what_pays_for_it_is_shown_without_it(self):
+        build_id = str(uuid.uuid4())
+        folder = self.root / "data" / "builds" / build_id
+        folder.mkdir(parents=True)
+        record: dict[str, object] = {"id": build_id, "specification_sha256": "0", "status": "completed", "factory": {}}
+        (folder / "status.json").write_text(json.dumps(record))
+        self.start()
+        answer = self.call("GET", f"/builds/{build_id}")
+        self.assertEqual(answer, (200, {"status": "completed", "factory": {}, "progress": []}))
+
     def test_build_whose_worker_cannot_start_fails_and_drops_its_key(self):
         refused: list[Build] = []
 

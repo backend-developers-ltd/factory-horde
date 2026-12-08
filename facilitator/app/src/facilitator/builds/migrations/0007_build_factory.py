@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("builds", "0004_build_deadline"),
+        ("builds", "0006_build_paid_with_openrouter_key"),
     ]
 
     operations = [

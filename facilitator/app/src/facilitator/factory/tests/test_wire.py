@@ -17,6 +17,7 @@ from facilitator.factory.values import (
     FactoryRefusal,
     InterviewTurn,
     Money,
+    PaidWith,
     ProgressEntry,
     RunnerBuildStatus,
     TurnCompleted,
@@ -332,6 +333,31 @@ def test_a_build_status_is_read_without_control_characters_or_unpaired_surrogate
         error="Out of� credit �",
         run_instructions="Unzip� it \U0001f600",
         deadline=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "paid_with"),
+    [
+        ({"paid_with": "runner"}, PaidWith.RUNNER),
+        ({"paid_with": "subscription_token"}, PaidWith.SUBSCRIPTION_TOKEN),
+        ({"paid_with": "openrouter_key"}, PaidWith.OPENROUTER_KEY),
+        ({"paid_with": "api_key"}, PaidWith.API_KEY),
+        ({}, None),
+        ({"paid_with": None}, None),
+        ({"paid_with": "customer"}, None),
+        ({"paid_with": ["api_key"]}, None),
+    ],
+    ids=["runner", "subscription-token", "openrouter-key", "api-key", "missing", "null", "unknown", "not-a-string"],
+)
+def test_a_build_status_says_what_paid_for_the_build_and_anything_else_counts_as_none(fields, paid_with):
+    assert decode_build_status({"status": "waiting", **fields}) == BuildStatusReport(
+        status=RunnerBuildStatus.WAITING,
+        progress=(),
+        error=None,
+        run_instructions=None,
+        deadline=None,
+        paid_with=paid_with,
     )
 
 

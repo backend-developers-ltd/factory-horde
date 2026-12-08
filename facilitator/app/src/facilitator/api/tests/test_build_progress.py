@@ -26,7 +26,7 @@ from facilitator.factory.http_contact import HttpFactoryContact, RunnerTimeouts
 from facilitator.factory.testing import fake_runner
 from facilitator.factory.testing.fake_runner import FakeRunner, serving
 from facilitator.factory.testing.mock_contact import ArchiveDownloadCall, BuildStatusCall, MockFactoryContact
-from facilitator.factory.values import BuildId, BuildStatusReport, ProgressEntry, RunnerBuildStatus
+from facilitator.factory.values import BuildId, BuildStatusReport, PaidWith, ProgressEntry, RunnerBuildStatus
 
 from .scenario import (
     API_KEY,
@@ -109,6 +109,21 @@ def test_progress_reported_by_the_factory_is_shown_in_order(building, factory, b
     sync_active_builds()
 
     assert build_shown(building) == expected_build(status="running", progress=PROGRESS_JSON, deadline=DEADLINE_JSON)
+
+
+def test_what_paid_for_the_build_is_shown_once_reported_and_kept_while_unreported(building, factory, build_id):
+    before_reported = build_shown(building)["paid_with"]
+    factory.set_build_state(build_id, replace(RUNNING, paid_with=PaidWith.SUBSCRIPTION_TOKEN))
+    sync_active_builds()
+    reported = build_shown(building)["paid_with"]
+    factory.set_build_state(build_id, RUNNING)
+    sync_active_builds()
+
+    assert (before_reported, reported, build_shown(building)["paid_with"]) == (
+        None,
+        "subscription_token",
+        "subscription_token",
+    )
 
 
 def test_the_state_is_unknown_while_the_factory_cannot_be_asked(building, factory, build_id, clock):
@@ -196,6 +211,7 @@ def test_a_build_through_the_runner_shows_its_progress_and_deadline_and_delivers
 
     assert build_shown(proposed) == expected_build(
         status="completed",
+        paid_with="api_key",
         progress=[{"time": "2026-12-03T10:00:00Z", "text": text} for _, text in fake_runner.PROGRESS_STEPS],
         finished_at="2026-12-03T10:00:00Z",
         deadline=DEADLINE_JSON,
@@ -217,6 +233,7 @@ def test_progress_lines_cut_in_the_middle_of_an_emoji_are_stored_and_shown_reada
 
     assert build_shown(proposed) == expected_build(
         status="completed",
+        paid_with="api_key",
         progress=[
             {"time": "2026-12-03T10:00:00Z", "text": "Drawing the logo \ufffd"},
             {"time": "2026-12-03T10:00:00Z", "text": "x" * 499 + "\U0001f44d"},
@@ -228,11 +245,16 @@ def test_progress_lines_cut_in_the_middle_of_an_emoji_are_stored_and_shown_reada
     )
 
 
+# An OpenRouter key's shape, built at run time: written out in full, secret scanners take it for a real key.
+FAKE_OPENROUTER_KEY = "sk-or-v1-" + "0123456789abcdef" * 4
+
+
 def test_ordinary_words_and_paths_in_factory_texts_are_kept_and_keys_are_not(building, factory, build_id):
     instructions = (
         "pip install flask-sqlalchemy flask-login && npm run task-runner\n"
         "Read https://example.com/docs/getting-started-with-the-application first.\n"
         "Set OPENAI_API_KEY=sk-proj-0123456789abcdef and GITHUB_TOKEN=ghp_0123456789abcdefABCDEF0123456789abcd.\n"
+        f"Set OPENROUTER_API_KEY={FAKE_OPENROUTER_KEY}.\n"
     )
     factory.set_build_state(build_id, replace(COMPLETED, run_instructions=instructions))
 
@@ -242,6 +264,7 @@ def test_ordinary_words_and_paths_in_factory_texts_are_kept_and_keys_are_not(bui
         "pip install flask-sqlalchemy flask-login && npm run task-runner\n"
         "Read https://example.com/docs/getting-started-with-the-application first.\n"
         "Set OPENAI_API_KEY=[redacted] and GITHUB_TOKEN=ghp_[redacted].\n"
+        "Set OPENROUTER_API_KEY=[redacted].\n"
     )
 
 
