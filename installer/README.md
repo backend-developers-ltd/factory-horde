@@ -257,6 +257,20 @@ Each networked workload gets its own small internal network. Docker's default ad
 
 That allows 256 new networks of 254 hosts each; existing networks keep their subnets and `bip` pins the default bridge. Choose a base that overlaps no existing network or host route (`ip -4 route`). `live-restore` keeps containers running across later daemon restarts, but the restart that applies this file still stops all containers unless it was already enabled, so apply it when no factory or judge is running (`docker ps --filter label=factory_horde.job_id` is empty). Validate first with `sudo dockerd --validate --config-file /etc/docker/daemon.json`, then `sudo systemctl restart docker`. Enable the profile and the token before or together with `EXECUTOR_FACTORY_NETWORK`: while the network does not exist, Docker refuses to start factory and judge containers and those jobs fail without a score.
 
+## Score reports
+
+With `SCORE_REPORT_URL` and `SCORE_REPORT_TOKEN` in `.env` the validator reports each completed round to a
+facilitator, which shows the scores on its public subnet dashboard. The body and responses are in
+[`spec/score-report.md`](../spec/score-report.md). The URL is the facilitator's `https://<host>/api/v0/scores/reports/`,
+and the token is a secret shared with the facilitator's operator, who sets it together with `VALIDATOR_HOTKEY` in the
+facilitator's settings (see the [facilitator README](../facilitator/README.md#subnet-dashboard)). Set both or neither; reporting also needs
+`VALIDATOR_HOTKEY`, and the validator refuses to start with a URL whose path does not end with `/`. Reporting is voluntary and never affects rounds or weights: the validator reads the retained
+records, sends at most ten rounds a minute, oldest first, so rounds already kept are backfilled, and records each
+acknowledgement in `control/reports/`. A failed report is retried later; a report the facilitator rejects (400 or
+409) is logged at error level and sent again only after a restart. `factory_horde_score_reports_total{outcome}`
+counts `acknowledged`, `rejected`, `failed` and `unreachable` reports, and `factory_horde_score_report_seconds`
+measures each request.
+
 ## Monitoring and recovery
 
 Common Compose uses pinned Prometheus and node-exporter images. Prometheus scrapes

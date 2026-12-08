@@ -66,8 +66,8 @@ def read_membership(config: Config, netuid: int) -> Membership:
         return Membership.from_response(response)
 
 
-def winner_weights(scores: Mapping[Hotkey, float], round_id: UUID) -> dict[Hotkey, Weight]:
-    """Allocate 90% to one deterministic winner and share 10% among the remaining miners.
+def select_winner(scores: Mapping[Hotkey, float], round_id: UUID) -> Hotkey:
+    """Pick the highest score; ties go to the smallest SHA-256 of the compact JSON `[round_id, hotkey]`.
 
     Raises:
         ValueError: Scores are empty, non-finite or outside [0, 1].
@@ -75,10 +75,19 @@ def winner_weights(scores: Mapping[Hotkey, float], round_id: UUID) -> dict[Hotke
     if not scores or any(not isfinite(score) or not 0 <= score <= 1 for score in scores.values()):
         raise ValueError("Allocation requires nonempty finite scores in [0, 1]")
     highest = max(scores.values())
-    winner = min(
+    return min(
         (key for key, score in scores.items() if score == highest),
         key=lambda key: (sha256(json.dumps([str(round_id), str(key)], separators=(",", ":")).encode()).digest(), key),
     )
+
+
+def winner_weights(scores: Mapping[Hotkey, float], round_id: UUID) -> dict[Hotkey, Weight]:
+    """Allocate 90% to one deterministic winner and share 10% among the remaining miners.
+
+    Raises:
+        ValueError: Scores are empty, non-finite or outside [0, 1].
+    """
+    winner = select_winner(scores, round_id)
     if len(scores) == 1:
         return {winner: Weight(1.0)}
     return {key: Weight(0.9 if key == winner else 0.1 / (len(scores) - 1)) for key in sorted(scores)}

@@ -47,6 +47,8 @@ bash "$BOOTSTRAP/install.sh" "$HOME/factory-horde" --env-file "$HOME/operator.en
 
 The metrics login comes from the company monitoring stack: see [monitoring](../installer/README.md#monitoring-and-recovery) for how it is created and registered. Metrics then appear in the central Grafana under the deployment's `client_server_group` and `host`.
 
+To show this validator's rounds on the Refinery facilitator's subnet dashboard, agree a token with that facilitator's operator, who sets it with `VALIDATOR_HOTKEY` in its settings ([subnet dashboard](../facilitator/README.md#subnet-dashboard)), and set `SCORE_REPORT_URL` and `SCORE_REPORT_TOKEN` in `.env` ([score reports](../installer/README.md#score-reports)). Rounds already kept are backfilled.
+
 `.env` is the server's only settings file and `envs/deployed/docker-compose.yml` its only Compose file (project `factory-horde`, with the `alloy` and `inference` profiles enabled). Because `.env` names both, plain `docker compose` commands work in `~/factory-horde`. The updater applies `.env` edits and releases promoted to `deploy-config-refinery` within 15 minutes; `installer/update_compose.sh ~/factory-horde` does so immediately.
 
 Rounds last 60 minutes: 30 minutes generation, 5 minutes stop confirmation and 25 minutes evaluation. Every factory gets each task in `TASK_DIRECTORY` ([server task files](../installer/README.md#server-task-files)); the directory must contain at least one task before rounds are admitted.

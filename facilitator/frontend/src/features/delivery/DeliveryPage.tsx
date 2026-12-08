@@ -3,6 +3,7 @@ import { ApiError } from "../../api/client";
 import { PageShell } from "../../layout/PageShell";
 import { PageLoadFailure, PageLoading, PageMessage } from "../../layout/PageStatus";
 import { SiteHeader } from "../../layout/SiteHeader";
+import { WIZARD_PATH } from "../../paths";
 import { useCatalog, useSharedBuild } from "../../state/queries";
 import { BuildView } from "../build/BuildView";
 
@@ -28,7 +29,7 @@ function SharedBuild({ shareToken }: { shareToken: string }) {
     return build.error instanceof ApiError && build.error.status === 404 ? (
       <PageMessage title="This link doesn’t lead to a build">
         <p>Check that you copied the whole link. Each build has its own link, shown when the build started.</p>
-        <Link to="/" className="button button--primary">
+        <Link to={WIZARD_PATH} className="button button--primary">
           Describe a new app
         </Link>
       </PageMessage>

@@ -24,7 +24,8 @@ This is a monorepo with three **independent** uv projects plus shared local-deve
 - `facilitator/` — the customer web app (own `pyproject.toml`, `uv.lock`, `.venv`): a Django backend in
   `app/src/` rendered from cookiecutter-rt-django and a React web client in `frontend/`. It interviews a
   customer through the factory runner (API in `runner/README.md`; its use in
-  `facilitator/docs/factory-protocol.md`), takes payment and delivers the build; its own `AGENTS.md` holds its
+  `facilitator/docs/factory-protocol.md`), takes payment and delivers the build, and its home page is the public
+  subnet dashboard fed by validators' score reports (`spec/score-report.md`); its own `AGENTS.md` holds its
   rules and checks. With `CHAIN` set it follows that chain through a wallet-less Pylon (Compose profile `chain`)
   and names to the runner the best factory by incentive.
   It type-checks with mypy and the django-stubs plugin, as its template does, instead of basedpyright
@@ -69,7 +70,11 @@ so held pulls do not delay restart for their full timeout; interrupted effects r
 `weighing.py` selects the newest completed round when any miner was fully evaluated, filters current registration and revalidates
 membership before returning 90/10 winner weights with stable round/hotkey SHA-256 ties. `weight_gate.py` suppresses empty opportunities;
 both Nexus weight nodes receive `Settings.mechanism_id` and use the tasks' shared store provider.
-Weight writes are independently opt-in. `localnet/check_weights.py` uses the miner bootstrap SDK to
+Weight writes are independently opt-in. With `SCORE_REPORT_URL` and `SCORE_REPORT_TOKEN`, `score_report.py`
+sends each completed round to a facilitator for its public subnet dashboard (`spec/score-report.md`, fixture
+`spec/fixtures/score-report-v1/`), with the same mean scores and `select_winner` rule as weighing; it is voluntary,
+never affects rounds or weights, backfills oldest first and records acknowledgements in `control/reports/`.
+`localnet/check_weights.py` uses the miner bootstrap SDK to
 verify the actual chain vector and mechanism-0 non-interference without relying on Pylon acknowledgements.
 `localnet/check_adversarial.py` exercises published fault profiles with the production coordinator,
 real chain and an isolated systemd executor. It restores miner commitments and retains unresolved

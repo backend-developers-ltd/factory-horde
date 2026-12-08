@@ -17,8 +17,9 @@ urlpatterns = [
     re_path(r"^api/(?P<version>v0)/schema/swagger-ui/$", SpectacularSwaggerView.as_view(url_name="schema")),
     re_path(r"^api/auth/", include("rest_framework.urls", namespace="rest_framework")),
     path("metrics", metrics_view, name="prometheus-django-metrics"),
-    # the web client's own routes: the wizard and a build's share page
+    # the web client's own routes: the subnet dashboard, the wizard and a build's share page
     path("", spa_index, name="spa-index"),
+    re_path(r"^try/?$", spa_index, name="spa-wizard"),
     re_path(r"^b/[\w-]+/?$", spa_index, name="spa-shared-build"),
     path("", include("django.contrib.auth.urls")),
 ]

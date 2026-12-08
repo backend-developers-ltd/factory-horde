@@ -192,3 +192,66 @@ export interface ProjectChanges {
 
 /** Field errors of a 400 response, keyed by request field. */
 export type FieldErrors = Record<string, string[]>;
+
+/** How a miner fared in a round, as the validator reported it. */
+export type MinerOutcome = "scored" | "submission_rejected" | "evaluation_unavailable" | "missing_result";
+
+/** A scored miner's factory image; `name` is its `OWNER/PACKAGE` path. */
+export interface SubnetFactory {
+  image: string;
+  name: string;
+}
+
+export interface SubnetMiner {
+  hotkey: string;
+  uid: number;
+  factory: SubnetFactory;
+  /** The mean of its task scores, from 0 to 1; null unless every task was scored. */
+  score: number | null;
+  outcome: MinerOutcome;
+  /** Its factory image differs from the one it had in its previous shown round. */
+  new_version: boolean;
+}
+
+export interface LatestRound {
+  sequence: number;
+  completed_at: Timestamp;
+  netuid: number;
+  mechanism_id: number;
+  judge_mode: "review" | "fixture";
+  /** The miner the validator gives the largest weight; null when no miner was scored. */
+  winner: string | null;
+  /** The best first; miners without a score last. */
+  miners: SubnetMiner[];
+  /** No newer round completed for several round lengths: the validator may have stopped reporting. */
+  stale: boolean;
+}
+
+export interface MinerScore {
+  hotkey: string;
+  /** The factory's `OWNER/PACKAGE` name in that round. */
+  factory: string;
+  score: number | null;
+  /** Its factory image differs from the one it had in its previous shown round. */
+  new_version: boolean;
+}
+
+export interface PastRound {
+  sequence: number;
+  completed_at: Timestamp;
+  /** The miner the validator gave the largest weight in that round; null when no miner was scored. */
+  winner: string | null;
+  scores: MinerScore[];
+}
+
+export interface ReportingValidator {
+  hotkey: string;
+}
+
+/** The subnet dashboard: the rounds of the one validator the facilitator takes reports from. */
+export interface Scores {
+  validator: ReportingValidator | null;
+  latest: LatestRound | null;
+  /** Oldest first, ending with the latest round. */
+  history: PastRound[];
+}

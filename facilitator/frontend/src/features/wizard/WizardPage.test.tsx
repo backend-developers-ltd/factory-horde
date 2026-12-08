@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect } from "vitest";
 import { ok, type FakeReply } from "../../test/fakeApi";
-import { briefedProjectFixture, catalogFixture } from "../../test/fixtures";
+import { briefedProjectFixture, catalogFixture, completedBuildFixture, scoresFixture } from "../../test/fixtures";
 import { renderApp, test } from "../../test/renderApp";
 import { setViewport } from "../../test/viewport";
 
@@ -49,6 +49,18 @@ describe("wizard page", () => {
     );
   });
 
+  test.for([
+    ["the first step", null],
+    ["the build", briefedProjectFixture({ step: "build", build: completedBuildFixture() })],
+  ] as const)("leads back to the scores from %s", async ([, project], { api }) => {
+    api.serveWizard(catalogFixture(), project).on("GET", "scores/", ok(scoresFixture()));
+    const { user } = renderApp();
+
+    await user.click(await screen.findByRole("link", { name: "Back to the scores" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Factories that build apps" })).toBeInTheDocument();
+  });
+
   test("shows the header with the saved notice and Start over on desktop", async ({ api }) => {
     api.serveWizard(catalogFixture(), briefedProjectFixture({ step: "idea" }));
 
@@ -80,14 +92,6 @@ describe("wizard page", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("The facilitator is restarting.");
     await user.click(screen.getByRole("button", { name: "Try again" }));
-
-    expect(await screen.findByRole("heading", { level: 1, name: "First, how technical are you?" })).toBeInTheDocument();
-  });
-
-  test("leaves unknown addresses for the wizard", async ({ api }) => {
-    api.serveWizard(catalogFixture(), null);
-
-    renderApp("/no-such-page");
 
     expect(await screen.findByRole("heading", { level: 1, name: "First, how technical are you?" })).toBeInTheDocument();
   });

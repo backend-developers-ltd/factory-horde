@@ -4,6 +4,19 @@ What this project's users can do. Only user stories belong here; [AGENTS.md](AGE
 
 Anyone can use the facilitator without an account. Their work is kept in their browser, and a paid build can also be reached through its link.
 
+## Subnet
+
+### Following the subnet
+
+As a visitor, I can see how the subnet's factories score, so that I know which factory builds my app and how the competition has gone over time.
+
+- When the facilitator follows a chain, the home page shows the factory that builds my app, with its miner, its share of the incentive and its score in the latest round.
+- I can see which miners won the past rounds and how often.
+- A chart shows each miner's score over the past rounds and marks when a miner sent a new version of their factory; pointing at a round lists every miner's score in it.
+- The latest round lists every miner with its factory, score and result, the unscored ones last, and marks its winner; miners with equal scores share a rank, and the factory in use, which builds my app, is marked as such.
+- The page names the validator whose scores it shows, warns when those scores are random test scores or out of date, and refreshes on its own as new rounds arrive.
+- "Try it out" opens the wizard; when I already have a project, the button reads "Continue your project" instead.
+
 ## Brief
 
 ### Choosing my technical experience level
@@ -149,7 +162,7 @@ As a user, I can download what the factory built and read how to run it, so that
 
 As a user, I find my progress where I left it after refreshing the page or reopening the browser, so that I do not have to repeat the wizard and the interview.
 
-- I return to the step I was on, with everything I entered still in place.
+- Refreshing the wizard, or opening it again from the home page, returns me to the step I was on, with everything I entered still in place.
 - The conversation is restored in full, including a reply that arrived while I was away.
 - This works in the same browser on the same device; unpaid drafts are kept for 30 days of inactivity.
 
@@ -157,7 +170,7 @@ As a user, I find my progress where I left it after refreshing the page or reope
 
 As a user, I come back to my build after leaving the page once I have paid, so that I never lose an application I paid for.
 
-- After payment, reopening the facilitator brings me to my build, never to an empty wizard.
+- After payment, the home page leads me back to my build through "Continue your project", never to an empty wizard.
 - The build continues while I am away, and I see the state it has reached.
 - I am never asked to pay or to give my key again for the same build.
 

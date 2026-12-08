@@ -10,6 +10,8 @@ from facilitator.projects.catalog import APP_TYPE_CODES, EXPERIENCE_LEVEL_CODES
 from facilitator.projects.editing import ProjectEdit
 from facilitator.projects.models import DESCRIPTION_MAX_LENGTH, MESSAGE_MAX_LENGTH, NAME_MAX_LENGTH, Step
 from facilitator.projects.state import ProjectState
+from facilitator.scores.models import IMAGE_MAX_LENGTH, JudgeMode, MinerOutcome
+from facilitator.scores.reports import MinerReport, RoundReport
 
 EDITABLE_STEPS = (Step.EXPERIENCE, Step.APP_TYPE, Step.IDEA, Step.REVIEW, Step.BUILD)
 PAYMENT_METHOD_MAX_LENGTH = 32
@@ -238,3 +240,118 @@ class BuildRequestSerializer(serializers.Serializer):
     def api_key_value(self) -> ApiKey | None:
         secret = self.validated_data.get("api_key")
         return ApiKey(secret) if secret is not None else None
+
+
+HOTKEY_PATTERN = r"^[1-9A-HJ-NP-Za-km-z]{48}\Z"
+IMAGE_PATTERN = r"^ghcr\.io/[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+@sha256:[0-9a-f]{64}\Z"
+
+
+class MinerReportSerializer(serializers.Serializer):
+    hotkey = serializers.RegexField(HOTKEY_PATTERN)
+    uid = serializers.IntegerField(min_value=0)
+    image = serializers.RegexField(IMAGE_PATTERN, max_length=IMAGE_MAX_LENGTH)
+    score = serializers.FloatField(min_value=0, max_value=1, allow_null=True)
+    outcome = serializers.ChoiceField(choices=MinerOutcome.choices)
+
+
+class RoundReportSerializer(serializers.Serializer):
+    """A validator's score report, as `spec/score-report.md` defines it."""
+
+    version = serializers.ChoiceField(choices=[1])
+    validator_hotkey = serializers.RegexField(HOTKEY_PATTERN)
+    netuid = serializers.IntegerField(min_value=0)
+    mechanism_id = serializers.IntegerField(min_value=0)
+    round_id = serializers.UUIDField()
+    sequence = serializers.IntegerField(min_value=0)
+    start = serializers.DateTimeField()
+    end = serializers.DateTimeField()
+    completed_at = serializers.DateTimeField()
+    judge_mode = serializers.ChoiceField(choices=JudgeMode.choices)
+    winner = serializers.RegexField(HOTKEY_PATTERN, allow_null=True)
+    miners = MinerReportSerializer(many=True)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        miners = attrs["miners"]
+        if len({miner["hotkey"] for miner in miners}) != len(miners):
+            raise serializers.ValidationError({"miners": "Each miner may appear only once."})
+        if any((miner["score"] is None) != (miner["outcome"] != MinerOutcome.SCORED) for miner in miners):
+            raise serializers.ValidationError({"miners": "Exactly the scored miners have a score."})
+        scored = {miner["hotkey"] for miner in miners if miner["score"] is not None}
+        winner = attrs["winner"]
+        if (winner is None and scored) or (winner is not None and winner not in scored):
+            raise serializers.ValidationError({"winner": "The winner must be a scored miner, if any was scored."})
+        return attrs
+
+    def report(self) -> RoundReport:
+        data = self.validated_data
+        return RoundReport(
+            validator_hotkey=data["validator_hotkey"],
+            netuid=data["netuid"],
+            mechanism_id=data["mechanism_id"],
+            round_id=data["round_id"],
+            sequence=data["sequence"],
+            start=data["start"],
+            end=data["end"],
+            completed_at=data["completed_at"],
+            judge_mode=JudgeMode(data["judge_mode"]),
+            winner=data["winner"],
+            miners=tuple(
+                MinerReport(
+                    hotkey=miner["hotkey"],
+                    uid=miner["uid"],
+                    image=miner["image"],
+                    score=miner["score"],
+                    outcome=MinerOutcome(miner["outcome"]),
+                )
+                for miner in data["miners"]
+            ),
+        )
+
+
+class SubnetFactorySerializer(serializers.Serializer):
+    image = serializers.CharField()
+    name = serializers.CharField()
+
+
+class SubnetMinerSerializer(serializers.Serializer):
+    hotkey = serializers.CharField()
+    uid = serializers.IntegerField()
+    factory = SubnetFactorySerializer()
+    score = serializers.FloatField(allow_null=True)
+    outcome = serializers.CharField()
+    new_version = serializers.BooleanField()
+
+
+class LatestRoundSerializer(serializers.Serializer):
+    sequence = serializers.IntegerField()
+    completed_at = serializers.DateTimeField()
+    netuid = serializers.IntegerField()
+    mechanism_id = serializers.IntegerField()
+    judge_mode = serializers.CharField()
+    winner = serializers.CharField(allow_null=True)
+    miners = SubnetMinerSerializer(many=True)
+    stale = serializers.BooleanField()
+
+
+class ScoreSerializer(serializers.Serializer):
+    hotkey = serializers.CharField()
+    factory = serializers.CharField()
+    score = serializers.FloatField(allow_null=True)
+    new_version = serializers.BooleanField()
+
+
+class PastRoundSerializer(serializers.Serializer):
+    sequence = serializers.IntegerField()
+    completed_at = serializers.DateTimeField()
+    winner = serializers.CharField(allow_null=True)
+    scores = ScoreSerializer(many=True)
+
+
+class ReportingValidatorSerializer(serializers.Serializer):
+    hotkey = serializers.CharField()
+
+
+class ScoresSerializer(serializers.Serializer):
+    validator = ReportingValidatorSerializer(allow_null=True)
+    latest = LatestRoundSerializer(allow_null=True)
+    history = PastRoundSerializer(many=True)

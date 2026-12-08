@@ -4,6 +4,9 @@ import { isBuildActive } from "../domain/build";
 /** How often to ask for the factory's interview reply while it is pending. */
 export const INTERVIEW_POLL_MS = 2_000;
 
+/** How often to refresh the subnet dashboard; validators report a round about once an hour. */
+export const SCORES_POLL_MS = 60_000;
+
 /** How often to refresh a build that may still change. */
 export const BUILD_POLL_MS = 5_000;
 

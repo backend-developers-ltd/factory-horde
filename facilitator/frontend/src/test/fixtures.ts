@@ -9,6 +9,7 @@ import type {
   PaymentMethod,
   Plan,
   Project,
+  Scores,
 } from "../api/types";
 
 export const PROJECT_ID = "5b0c7a52-3f1e-4c55-9d3a-2a1f6f0e8c11";
@@ -245,4 +246,87 @@ export function briefedProjectFixture(overrides: Partial<Project> = {}): Project
     description: "A simple website for my bakery, so people can see what we sell and when we're open.",
     ...overrides,
   });
+}
+
+export const ALICE = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY";
+export const BOB = "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty";
+export const CHARLIE = "5FLSigC9HGRKVhB9FiEo4Y3koPsNmBmLJbpXg2mp1hXcS59Y";
+export const DAVE = "5DAAnrj7VHTznn2AWBemMuyBwZWs6FNFjdyVXUeYum3PTXFy";
+
+/**
+ * The dashboard after two rounds, as `GET subnet/` returns it in the backend's `subnet/tests/test_dashboard.py`,
+ * except that the latest round is recent, so not stale. Bob's factory is a new version in the second round.
+ */
+export function scoresFixture(overrides: Partial<Scores> = {}): Scores {
+  return {
+    validator: { hotkey: "5HGjWAeFDfFCWPsjFQdVV2Msvz2XtMktvgocEZcCj68kUMaw" },
+    latest: {
+      sequence: 2,
+      completed_at: "2026-10-01T16:00:30Z",
+      netuid: 12,
+      mechanism_id: 1,
+      judge_mode: "review",
+      winner: BOB,
+      miners: [
+        {
+          hotkey: BOB,
+          uid: 3,
+          factory: {
+            image: `ghcr.io/example/other-factory@sha256:${"1".repeat(64)}`,
+            name: "example/other-factory",
+          },
+          score: 0.9,
+          outcome: "scored",
+          new_version: true,
+        },
+        {
+          hotkey: ALICE,
+          uid: 2,
+          factory: {
+            image: `ghcr.io/example/factory@sha256:${"a".repeat(64)}`,
+            name: "example/factory",
+          },
+          score: 0.6,
+          outcome: "scored",
+          new_version: false,
+        },
+        {
+          hotkey: DAVE,
+          uid: 5,
+          factory: {
+            image: `ghcr.io/example/fourth-factory@sha256:${"f".repeat(64)}`,
+            name: "example/fourth-factory",
+          },
+          score: null,
+          outcome: "missing_result",
+          new_version: false,
+        },
+      ],
+      stale: false,
+    },
+    history: [
+      {
+        sequence: 1,
+        completed_at: "2026-10-01T14:00:30Z",
+        winner: ALICE,
+        scores: [
+          { hotkey: DAVE, factory: "example/fourth-factory", score: null, new_version: false },
+          { hotkey: BOB, factory: "example/other-factory", score: 0.5, new_version: false },
+          { hotkey: CHARLIE, factory: "example/third-factory", score: null, new_version: false },
+          { hotkey: ALICE, factory: "example/factory", score: 0.75, new_version: false },
+        ],
+      },
+      {
+        sequence: 2,
+        completed_at: "2026-10-01T16:00:30Z",
+        winner: BOB,
+        scores: [
+          { hotkey: DAVE, factory: "example/fourth-factory", score: null, new_version: false },
+          { hotkey: BOB, factory: "example/other-factory", score: 0.9, new_version: true },
+          { hotkey: ALICE, factory: "example/factory", score: 0.6, new_version: false },
+        ],
+      },
+    ],
+    ...overrides,
+  };
 }

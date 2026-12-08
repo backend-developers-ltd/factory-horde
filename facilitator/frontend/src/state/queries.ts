@@ -2,13 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { facilitatorApi } from "../api/facilitatorApi";
 import type { ShareToken } from "../api/types";
 import { servedChain } from "../layout/chain";
-import { buildPollInterval, CHAIN_POLL_MS, projectPollInterval } from "./polling";
+import { buildPollInterval, CHAIN_POLL_MS, projectPollInterval, SCORES_POLL_MS } from "./polling";
 
 export const queryKeys = {
   catalog: ["catalog"],
   project: ["project"],
   chain: ["chain"],
   build: (shareToken: ShareToken) => ["build", shareToken],
+  scores: ["scores"],
 } as const;
 
 /** The catalog changes only with a deployment, so it is fetched once per page load. */
@@ -46,6 +47,15 @@ export function useSharedBuild(shareToken: ShareToken) {
     queryKey: queryKeys.build(shareToken),
     queryFn: () => facilitatorApi.getBuild(shareToken),
     refetchInterval: (query) => buildPollInterval(query.state.data),
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useScores() {
+  return useQuery({
+    queryKey: queryKeys.scores,
+    queryFn: facilitatorApi.getScores,
+    refetchInterval: SCORES_POLL_MS,
     refetchIntervalInBackground: false,
   });
 }

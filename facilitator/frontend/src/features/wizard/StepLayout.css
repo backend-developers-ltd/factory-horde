@@ -1,0 +1,30 @@
+.wizard-lead {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.wizard-lead > .step-progress {
+  justify-self: stretch;
+}
+
+.wizard-lead__back {
+  gap: 8px;
+  margin-top: -14px;
+  text-decoration: none;
+}
+
+.wizard-lead__back:hover {
+  text-decoration: underline;
+}
+
+.wizard-lead__back-icon {
+  width: 18px;
+  height: 18px;
+}
+
+@media (max-width: 767px) {
+  .wizard-lead__back {
+    margin-top: -12px;
+  }
+}

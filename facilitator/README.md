@@ -4,7 +4,8 @@ The FactoryHorde Facilitator is the web app through which customers use the curr
 FactoryHorde factory. It interviews a customer about the application they need, agrees a plan with the
 factory, takes payment and hands the plan to the factory to build, then delivers the built application
 and the instructions for running it. There are no user accounts: a visitor's work lives in their browser
-session, and a finished build is reachable through its share link.
+session, and a finished build is reachable through its share link. Its home page is a public dashboard of the
+subnet's factory scores, which validators report to it; the wizard opens from there.
 
 What users can do is described in [USER_STORIES.md](USER_STORIES.md).
 
@@ -16,7 +17,7 @@ The project has two parts:
 
 - `app/src/`: a Django backend with a JSON API under `/api/v0/` and Celery workers;
 - `frontend/`: a React single-page web client. Its production build is published as static files, and
-  Django serves its `index.html` for `/` and for share links `/b/<token>`.
+  Django serves its `index.html` for the dashboard `/`, the wizard `/try` and share links `/b/<token>`.
 
 The backend's domain packages under `app/src/facilitator/`:
 
@@ -27,6 +28,7 @@ The backend's domain packages under `app/src/facilitator/`:
 | `payments` | Payment methods: bring your own key (`byok`) and free of charge (`free`). |
 | `builds` | Paid builds: starting them, following their progress, fetching their files and serving downloads. |
 | `chain` | The chain the facilitator follows: the only code that talks to Pylon (`ChainContact`, its Pylon implementation and a mock for tests), the sync that chooses the factory in use, and `factory_to_use()`, which every call to the runner asks for its factory. |
+| `scores` | The configured validator's score reports, and what the subnet dashboard shows of them. |
 | `api` | Serializers, views, CSRF-enforcing session authentication and rate limits. |
 
 The main flows:
@@ -52,6 +54,8 @@ The main flows:
    as a zip archive fails the build at once.
 5. **Delivery.** Each build has an unguessable share token; `/b/<token>` shows its status, plan,
    download and run instructions to anyone holding the link, but never the interview.
+6. **Subnet dashboard.** Validators send each completed round's scores to the facilitator; the home page
+   shows the rounds of one of them. See [Subnet dashboard](#subnet-dashboard).
 
 **Following the chain.** With `CHAIN` set, a beat task on the `worker` queue reads the subnet through Pylon
 every `CHAIN_SYNC_INTERVAL` seconds: the latest neurons with the incentive of `CHAIN_MECHANISM_ID`, and the
@@ -162,6 +166,7 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `CHAIN_PYLON_URL` | none; development: `http://localhost:8750`, production: `http://pylon:8000` | Address of the Pylon service that reads the chain, the `pylon` service of the `chain` Compose profile. |
 | `CHAIN_PYLON_TOKEN` | none | Pylon's open-access token; the `pylon` service gets the same value. |
 | `CHAIN_SYNC_INTERVAL` | `120` | Seconds between reads of the chain. |
+| `SCORE_REPORT_VALIDATOR_HOTKEY`, `SCORE_REPORT_TOKEN` | empty | The one validator whose score reports the facilitator accepts and shows on its [subnet dashboard](#subnet-dashboard), and the secret it sends them with; set both or neither. |
 | `BITTENSOR_NETWORK`, `BITTENSOR_ARCHIVE_NETWORK` | empty | Read only by the `pylon` service: the chain's endpoint and its archive endpoint (empty: the same). Refinery: `ws://10.0.0.10:9944`, reachable only from Refinery's private network; mainnet: `finney` and `archive`. |
 | `FRONTEND_DIST_DIR` | development: `../../frontend/dist`, production: `/root/src/frontend-dist` | The web client's build; relative paths are resolved from `app/src`. |
 | `API_THROTTLE_BRIEF` | `120/minute` | Per-client limit on brief edits and starting over. |
@@ -433,6 +438,36 @@ cd "$GIT_WORK_TREE/facilitator"
 docker compose ps
 ```
 
+# Subnet dashboard
+
+The home page shows how the subnet's factories score: each miner's score over the last 336 rounds, which miners won
+those rounds and the latest round's miners, where equal scores share a rank and the round's winner, which the
+validator chose by its own tie rule, is marked and comes first among them. A miner's score is marked as a new
+version when its factory image differs from the one in its previous shown round. When no newer round has completed
+for three of the latest round's own lengths (six hours with the validator's default two-hour rounds), the page warns
+that the validator may have stopped reporting.
+
+With `CHAIN` set, the page also shows the factory in use, the one that builds the apps (see [following the
+chain](#how-it-works)), with its miner, its share of the incentive and how the shown validator scored that image in
+its latest round, and the latest round's table marks it with a star. Its introduction explains that validators'
+scores decide the incentive. The chain holds no scores, so these come only from validators' reports. With `CHAIN`
+empty the page shows no factory in use.
+
+A validator sends each completed round once to `POST /api/v0/scores/reports/`,
+with the token in a `Validator-Token` header; [spec/score-report.md](../spec/score-report.md) is the contract and
+the validator's side is in [installer/README.md](../installer/README.md#score-reports).
+
+The facilitator takes reports from one validator, named in its `.env`: set `SCORE_REPORT_VALIDATOR_HOTKEY` to the
+validator's hotkey and `SCORE_REPORT_TOKEN` to a random secret, such as the output of `openssl rand -base64 32`, and
+give the same secret to the validator's operator as its `SCORE_REPORT_TOKEN`, with
+`SCORE_REPORT_URL=https://<facilitator host>/api/v0/scores/reports/`. A report is accepted only with that token and
+that hotkey as its `validator_hotkey`. Reports are not signed: the validator has no wallet, as only Pylon mounts
+one, so the token is the only proof of where a report comes from. Restart the facilitator after changing either.
+
+Until the validator reports its first round, the home page says that no rounds have been reported yet. Rounds are
+kept per validator, indefinitely, and are read-only in the admin under **Scores › Rounds**; after a change to
+another validator the dashboard shows only the new one's rounds.
+
 # Basic authentication
 
 nginx can protect the whole site with HTTP basic authentication, for example while the facilitator is not open to
@@ -449,8 +484,9 @@ printf '%s:%s\n' <user> "$(openssl passwd -6)" >> nginx/basic_auth/htpasswd
 `deploy.sh` stops before changing anything when `NGINX_BASIC_AUTH` is on and the file is missing. nginx reads the file
 on every request, so adding or removing an account needs no restart; after changing `NGINX_BASIC_AUTH`, run
 `docker compose up -d nginx` or deploy. Everything nginx serves on port 443 asks for the password, share links and
-`/admin/` included, except `/alive/`, which the health checks use. nginx never passes the browser's `Authorization`
-header to the app.
+`/admin/` included, except `/alive/`, which the health checks use, and the validators' score reports
+(`/api/v0/scores/reports/`), which authenticate with their own tokens. nginx never passes the browser's
+`Authorization` header to the app.
 
 # TLS certificates
 

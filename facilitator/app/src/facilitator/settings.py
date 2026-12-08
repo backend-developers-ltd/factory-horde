@@ -88,6 +88,7 @@ INSTALLED_APPS = [
     "facilitator.projects",
     "facilitator.builds",
     "facilitator.chain",
+    "facilitator.scores",
 ]
 
 PROMETHEUS_EXPORT_MIGRATIONS = env.bool("PROMETHEUS_EXPORT_MIGRATIONS")
@@ -312,6 +313,10 @@ CHAIN_MECHANISM_ID = env.int("CHAIN_MECHANISM_ID", default=0)
 CHAIN_PYLON_URL = env.str("CHAIN_PYLON_URL", default="")
 CHAIN_PYLON_TOKEN = env.str("CHAIN_PYLON_TOKEN", default="")
 CHAIN_SYNC_INTERVAL = timedelta(seconds=env.int("CHAIN_SYNC_INTERVAL", default=120))
+# the one validator whose score reports the facilitator accepts and shows on its subnet dashboard, and the secret it
+# sends them with, its own SCORE_REPORT_TOKEN; both empty, no validator reports
+SCORE_REPORT_VALIDATOR_HOTKEY = env.str("SCORE_REPORT_VALIDATOR_HOTKEY", default="")
+SCORE_REPORT_TOKEN = env.str("SCORE_REPORT_TOKEN", default="")
 
 # Projects live in the visitor's session, so the cookie age is how long an unpaid draft is kept after the
 # visitor last used it.

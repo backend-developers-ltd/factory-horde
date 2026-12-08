@@ -19,7 +19,7 @@ def built_frontend(settings, tmp_path):
 
 
 @pytest.mark.usefixtures("built_frontend")
-@pytest.mark.parametrize("path", ["/", "/b/aB3-x_9", "/b/aB3-x_9/"])
+@pytest.mark.parametrize("path", ["/", "/try", "/try/", "/b/aB3-x_9", "/b/aB3-x_9/"])
 def test_the_web_client_is_served_with_a_csrf_cookie(client, path):
     response = client.get(path)
 

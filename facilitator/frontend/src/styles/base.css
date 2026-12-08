@@ -6,6 +6,8 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  /* reserve the scrollbar's width on every page, so pages that scroll and pages that do not are equally wide */
+  scrollbar-gutter: stable;
 }
 
 body {

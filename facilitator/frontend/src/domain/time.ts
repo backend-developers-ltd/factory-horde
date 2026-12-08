@@ -28,3 +28,17 @@ export function formatMinutes(totalMinutes: number): string {
 function countOf(count: number, unit: string): string {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
+
+const dateTimeFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** A local date and time: `1 Oct 2026, 16:00`. */
+export function formatDateTime(timestamp: Timestamp): string {
+  return dateTimeFormat.format(new Date(timestamp));
+}
