@@ -239,13 +239,14 @@ def test_a_build_status_is_read_without_control_characters_or_unpaired_surrogate
     [
         ({"paid_with": "runner"}, PaidWith.RUNNER),
         ({"paid_with": "subscription_token"}, PaidWith.SUBSCRIPTION_TOKEN),
+        ({"paid_with": "openrouter_key"}, PaidWith.OPENROUTER_KEY),
         ({"paid_with": "api_key"}, PaidWith.API_KEY),
         ({}, None),
         ({"paid_with": None}, None),
         ({"paid_with": "customer"}, None),
         ({"paid_with": ["api_key"]}, None),
     ],
-    ids=["runner", "subscription-token", "api-key", "missing", "null", "unknown", "not-a-string"],
+    ids=["runner", "subscription-token", "openrouter-key", "api-key", "missing", "null", "unknown", "not-a-string"],
 )
 def test_a_build_status_says_what_paid_for_the_build_and_anything_else_counts_as_none(fields, paid_with):
     assert decode_build_status({"status": "waiting", **fields}) == BuildStatusReport(

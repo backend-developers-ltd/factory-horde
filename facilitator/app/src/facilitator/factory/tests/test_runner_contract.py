@@ -435,9 +435,10 @@ def test_an_unknown_build_is_not_found(contact):
     [
         ({}, PaidWith.RUNNER),
         ({"api_key": "sk-ant-oat01-contract-test-token"}, PaidWith.SUBSCRIPTION_TOKEN),
+        ({"api_key": "sk-or-v1-contract-test-key"}, PaidWith.OPENROUTER_KEY),
         ({"api_key": CREDENTIALS.api_key.secret}, PaidWith.API_KEY),
     ],
-    ids=["no-key", "subscription-token", "api-key"],
+    ids=["no-key", "subscription-token", "openrouter-key", "api-key"],
 )
 def test_the_fake_runner_reports_what_pays_for_a_build_like_the_real_one(real_runner, key, paid_with):
     with serving(FakeRunner()) as fake_runner_url:

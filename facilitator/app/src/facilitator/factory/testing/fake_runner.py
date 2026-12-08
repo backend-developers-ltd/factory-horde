@@ -62,8 +62,10 @@ PROGRESS_STEPS = (
 # the real runner's limits on a build's progress
 MAX_PROGRESS_ENTRIES = 500
 MAX_PROGRESS_TEXT_LENGTH = 500
-# the real runner reads a key with this prefix as a Claude subscription token, any other as an API key
+# the real runner reads a key with SUBSCRIPTION_TOKEN_PREFIX as a Claude subscription token, one with
+# OPENROUTER_KEY_PREFIX as an OpenRouter API key and any other as an API key
 SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
+OPENROUTER_KEY_PREFIX = "sk-or-"
 README = (
     "1. Unzip the file.\n"
     "2. Open `index.html` in your browser to see the site.\n"
@@ -468,7 +470,9 @@ def _paid_with(api_key: str | None) -> str:
     key = (api_key or "").strip()
     if not key:
         return "runner"
-    return "subscription_token" if key.startswith(SUBSCRIPTION_TOKEN_PREFIX) else "api_key"
+    if key.startswith(SUBSCRIPTION_TOKEN_PREFIX):
+        return "subscription_token"
+    return "openrouter_key" if key.startswith(OPENROUTER_KEY_PREFIX) else "api_key"
 
 
 def _iso(moment: datetime) -> str:

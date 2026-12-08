@@ -12,7 +12,7 @@ from typing import BinaryIO, cast
 
 from . import files
 from .log import log
-from .sandbox import FACTORY, Sandbox, is_subscription_token
+from .sandbox import FACTORY, Sandbox, key_kind
 from .settings import Settings
 
 # task.json is part of the build contract. The runner fills in placeholders: a customer build belongs
@@ -50,11 +50,9 @@ def deadline_after(seconds: float) -> str:
 
 
 def paid_with_for(api_key: str | None) -> str:
-    """What pays for a build's inference, as its status says: `runner` (no key: the runner's own token),
-    `subscription_token` or `api_key`. Never the key itself."""
-    if api_key is None:
-        return "runner"
-    return "subscription_token" if is_subscription_token(api_key) else "api_key"
+    """What pays for a build's inference, as its status says: `runner` (no key: the runner's own token), or the
+    key's kind: `subscription_token`, `openrouter_key` or `api_key`. Never the key itself."""
+    return "runner" if api_key is None else key_kind(api_key).value
 
 
 def progress_text(line: bytes) -> str | None:

@@ -94,6 +94,8 @@ function paidWithLabel(build: Build): string | null {
   switch (build.paid_with) {
     case "subscription_token":
       return "A Claude subscription";
+    case "openrouter_key":
+      return "An OpenRouter API key";
     case "api_key":
       return "An Anthropic API key";
     case "runner":

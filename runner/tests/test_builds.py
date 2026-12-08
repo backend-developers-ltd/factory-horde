@@ -58,6 +58,7 @@ class BuildTests(RunnerCase):
             "null key": ({"api_key": None}, "runner"),
             "blank key": ({"api_key": " \n"}, "runner"),
             "subscription token": ({"api_key": "  sk-ant-oat01-dummy-subscription-token"}, "subscription_token"),
+            "openrouter key": ({"api_key": "sk-or-v1-dummy-openrouter-key"}, "openrouter_key"),
             "api key": ({"api_key": "sk-ant-api03-dummy-customer-key"}, "api_key"),
         }
         self.start()

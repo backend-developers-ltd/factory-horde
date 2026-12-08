@@ -245,11 +245,16 @@ def test_progress_lines_cut_in_the_middle_of_an_emoji_are_stored_and_shown_reada
     )
 
 
+# An OpenRouter key's shape, built at run time: written out in full, secret scanners take it for a real key.
+FAKE_OPENROUTER_KEY = "sk-or-v1-" + "0123456789abcdef" * 4
+
+
 def test_ordinary_words_and_paths_in_factory_texts_are_kept_and_keys_are_not(building, factory, build_id):
     instructions = (
         "pip install flask-sqlalchemy flask-login && npm run task-runner\n"
         "Read https://example.com/docs/getting-started-with-the-application first.\n"
         "Set OPENAI_API_KEY=sk-proj-0123456789abcdef and GITHUB_TOKEN=ghp_0123456789abcdefABCDEF0123456789abcd.\n"
+        f"Set OPENROUTER_API_KEY={FAKE_OPENROUTER_KEY}.\n"
     )
     factory.set_build_state(build_id, replace(COMPLETED, run_instructions=instructions))
 
@@ -259,6 +264,7 @@ def test_ordinary_words_and_paths_in_factory_texts_are_kept_and_keys_are_not(bui
         "pip install flask-sqlalchemy flask-login && npm run task-runner\n"
         "Read https://example.com/docs/getting-started-with-the-application first.\n"
         "Set OPENAI_API_KEY=[redacted] and GITHUB_TOKEN=ghp_[redacted].\n"
+        "Set OPENROUTER_API_KEY=[redacted].\n"
     )
 
 
