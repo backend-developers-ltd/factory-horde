@@ -9,6 +9,7 @@ from facilitator.core.errors import ServiceBusyError
 from facilitator.factory.values import Factory
 
 from .models import STATE_ID, ChainState
+from .values import followed_netuid
 
 NO_FACTORY_AVAILABLE = "No factory is available right now. Try again later."
 
@@ -55,7 +56,7 @@ def chain_overview() -> ChainOverview | None:
     state = ChainState.objects.filter(pk=STATE_ID).first() or ChainState(pk=STATE_ID)
     return ChainOverview(
         chain=settings.CHAIN,
-        netuid=settings.CHAIN_NETUID,
+        netuid=followed_netuid(),
         mechanism_id=settings.CHAIN_MECHANISM_ID,
         block=state.block,
         read_at=state.read_at,
