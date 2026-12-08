@@ -44,6 +44,11 @@ function timelineItemClasses(): string[] {
   return timelineItems().map((item) => item.className);
 }
 
+/** The value of the build facts' “Paid with” row, or null when there is no such row. */
+function paidWithShown(facts: HTMLElement): string | null {
+  return within(facts).queryByText("Paid with")?.nextElementSibling?.textContent ?? null;
+}
+
 /** What the page says about a running build: the headline's subtitle and the timeline's entries or its note. */
 function runningBuildSummary() {
   const heading = screen.getByRole("heading", { level: 1, name: "Your app is being built" });
@@ -247,6 +252,25 @@ describe("step 6: build and download", () => {
     expect(within(dialog).getByText("Opening hours for every day of the week")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  test.for<[string, Partial<Build>, string | null]>([
+    ["a Claude subscription", { paid_with: "subscription_token" }, "A Claude subscription"],
+    ["an Anthropic API key", { paid_with: "api_key" }, "An Anthropic API key"],
+    [
+      "the factory's own account",
+      { paid_with: "runner" },
+      "The factory’s own account (the key given was not used)",
+    ],
+    ["a free build", { payment_method: "free", paid_with: "api_key" }, "Free of charge"],
+    ["nothing the factory has reported yet", { paid_with: null }, null],
+  ])("says what paid for the build: %s", async ([, build, paidWith], { api }) => {
+    api.serveWizard(catalogFixture(), buildProject(completedBuildFixture(build)));
+
+    renderApp();
+
+    const facts = await screen.findByRole("region", { name: "What was built" });
+    expect(paidWithShown(facts)).toBe(paidWith);
   });
 
   test("lets the customer read the conversation after paying, without writing in it", async ({ api }) => {

@@ -6,8 +6,9 @@ It uses only the standard library, so it also runs as a standalone script:
 Like the real runner, it runs each interview turn in the background and reports it through
 `turns/latest`, checks every conversation and reply against the interview contract, runs one turn per
 conversation at a time, answers 404 to turns when its factory cannot interview, answers 400 to a build
-request whose `api_key` is neither missing, null nor a string, and ignores the `Authorization` header. It
-never uses the key. Its factory is scripted:
+request whose `api_key` is neither missing, null nor a string, reports in each build's `paid_with` what pays
+for it by the runner's rule for that key, and ignores the `Authorization` header. It never stores or uses the
+key. Its factory is scripted:
 
 - Interview: each turn takes `reply_duration`; the factory asks three generic questions with suggested
   answers, then proposes a plan, at once after `finish`. Tests can queue other outcomes of the factory's
@@ -61,6 +62,8 @@ PROGRESS_STEPS = (
 # the real runner's limits on a build's progress
 MAX_PROGRESS_ENTRIES = 500
 MAX_PROGRESS_TEXT_LENGTH = 500
+# the real runner reads a key with this prefix as a Claude subscription token, any other as an API key
+SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
 README = (
     "1. Unzip the file.\n"
     "2. Open `index.html` in your browser to see the site.\n"
@@ -127,6 +130,7 @@ class FakeTurn:
 class FakeBuild:
     specification: str
     started_at: datetime
+    paid_with: str
     cancelled_at: datetime | None = None
 
 
@@ -225,7 +229,7 @@ class FakeRunner:
                 if build.specification != specification:
                     return HTTPStatus.CONFLICT, {"error": "another specification was already built under this id"}
                 return HTTPStatus.OK, self._build_view(build)
-            build = self.builds[build_id] = FakeBuild(specification, self.clock())
+            build = self.builds[build_id] = FakeBuild(specification, self.clock(), _paid_with(api_key))
             return HTTPStatus.ACCEPTED, self._build_view(build)
 
     def build_status(self, build_id: str) -> tuple[HTTPStatus, Document]:
@@ -276,7 +280,12 @@ class FakeRunner:
         now = self.clock()
         ends_at = build.started_at + self.build_duration
         deadline = build.started_at + timedelta(seconds=self.build_seconds)
-        view: Document = {"status": "running", "factory": FACTORY, "deadline": _iso(deadline)}
+        view: Document = {
+            "status": "running",
+            "factory": FACTORY,
+            "paid_with": build.paid_with,
+            "deadline": _iso(deadline),
+        }
         if build.cancelled_at is not None:
             view["status"] = "cancelled"
         elif now >= ends_at:
@@ -451,6 +460,15 @@ def _is_canonical_id(value: str) -> bool:
         return str(uuid.UUID(value)) == value
     except ValueError:
         return False
+
+
+def _paid_with(api_key: str | None) -> str:
+    """What pays for a build started with this key, as the real runner decides it: the runner's own token for a
+    missing or blank key, otherwise the kind of key."""
+    key = (api_key or "").strip()
+    if not key:
+        return "runner"
+    return "subscription_token" if key.startswith(SUBSCRIPTION_TOKEN_PREFIX) else "api_key"
 
 
 def _iso(moment: datetime) -> str:

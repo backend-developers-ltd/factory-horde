@@ -26,6 +26,9 @@ export type BuildStatus =
   | "failed"
   | "cancelled";
 
+/** What the factory says paid for a build: its own account (no key reached it), or the kind of key it was given. */
+export type PaidWith = "runner" | "subscription_token" | "api_key";
+
 /** Unguessable token in a build's share link (`/b/<token>`). */
 export type ShareToken = string;
 
@@ -124,6 +127,8 @@ export interface Build {
   specification: string;
   estimated_cost: Money | null;
   payment_method: string;
+  /** Null until the factory reports it. */
+  paid_with: PaidWith | null;
   progress: ProgressEntry[];
   created_at: Timestamp;
   finished_at: Timestamp | null;

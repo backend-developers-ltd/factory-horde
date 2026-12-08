@@ -12,7 +12,7 @@ from typing import BinaryIO, cast
 
 from . import files
 from .log import log
-from .sandbox import FACTORY, Sandbox
+from .sandbox import FACTORY, Sandbox, is_subscription_token
 from .settings import Settings
 
 # task.json is part of the build contract. The runner fills in placeholders: a customer build belongs
@@ -47,6 +47,14 @@ def utc_text(moment: datetime) -> str:
 def deadline_after(seconds: float) -> str:
     """The UTC time seconds from now, as the status JSON shows it."""
     return utc_text(datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=seconds))
+
+
+def paid_with_for(api_key: str | None) -> str:
+    """What pays for a build's inference, as its status says: `runner` (no key: the runner's own token),
+    `subscription_token` or `api_key`. Never the key itself."""
+    if api_key is None:
+        return "runner"
+    return "subscription_token" if is_subscription_token(api_key) else "api_key"
 
 
 def progress_text(line: bytes) -> str | None:
@@ -100,6 +108,8 @@ class Build:
     error: str | None = None
     # Only ever replaced, never changed in place, so a view taken under the lock stays as it was.
     progress: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
+    # paid_with_for() the build's key, fixed when it is created; None for a saved record without it: the view omits it.
+    paid_with: str | None = None
     # The customer's Claude subscription token or Claude Console API key, kept only in memory until the run ends;
     # None: the runner's token pays.
     api_key: str | None = field(default=None, repr=False)
@@ -109,6 +119,8 @@ class Build:
     def view(self) -> dict[str, object]:
         """What GET /builds/{id} answers. Call with the lock held."""
         result: dict[str, object] = {"status": self.status, "factory": self.factory}
+        if self.paid_with is not None:
+            result["paid_with"] = self.paid_with
         if self.deadline is not None:
             result["deadline"] = self.deadline
         result["progress"] = self.progress
@@ -168,6 +180,7 @@ class Build:
             deadline=record.get("deadline"),
             error=record.get("error"),
             progress=record.get("progress", []),
+            paid_with=record.get("paid_with"),
         )
 
 
@@ -345,7 +358,7 @@ class Builds:
                     return 200, build.view()
             if self._stopping:
                 return 503, {"error": "the runner is stopping"}
-            build = self._create(build_id, specification, digest)
+            build = self._create(build_id, specification, digest, paid_with_for(api_key))
             build.api_key = api_key
             self._builds[build_id] = build
         try:
@@ -434,7 +447,7 @@ class Builds:
                 log("build_not_saved", build=build.id, error=str(error))
         return build
 
-    def _create(self, build_id: str, specification: str, digest: str) -> Build:
+    def _create(self, build_id: str, specification: str, digest: str, paid_with: str) -> Build:
         """Write the build's input the way the validator does, and its first status. Call with _guard held
         and only for an ID with no folder: an existing build's files are never replaced."""
         folder = self.folder / build_id
@@ -452,7 +465,7 @@ class Builds:
         }
         (folder / "input" / "task.json").write_text(json.dumps(task), encoding="utf-8")
         factory: dict[str, object] = {"miner_hotkey": self.settings.miner_hotkey, "image": self.settings.image}
-        build = Build(id=build_id, folder=folder, specification_sha256=digest, factory=factory)
+        build = Build(id=build_id, folder=folder, specification_sha256=digest, factory=factory, paid_with=paid_with)
         build.save()
         return build
 

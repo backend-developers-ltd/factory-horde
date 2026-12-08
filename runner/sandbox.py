@@ -55,9 +55,14 @@ API_KEY_PROXY = ProxyKind(HERE / "api-key.Caddyfile", "ANTHROPIC_API_KEY")
 SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
 
 
+def is_subscription_token(api_key: str) -> bool:
+    """Whether a customer's key is a Claude subscription token rather than a Claude Console API key."""
+    return api_key.startswith(SUBSCRIPTION_TOKEN_PREFIX)
+
+
 def proxy_kind(api_key: str) -> ProxyKind:
     """The proxy that sends a customer's key: a subscription token as a bearer token, any other key as an API key."""
-    return SUBSCRIPTION_PROXY if api_key.startswith(SUBSCRIPTION_TOKEN_PREFIX) else API_KEY_PROXY
+    return SUBSCRIPTION_PROXY if is_subscription_token(api_key) else API_KEY_PROXY
 
 
 class DockerError(RuntimeError):

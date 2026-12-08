@@ -145,6 +145,7 @@ export function buildFixture(overrides: Partial<Build> = {}): Build {
     specification: "## What's on the page\n\n- Opening hours for every day of the week",
     estimated_cost: { amount: "5.00", currency: "USD" },
     payment_method: "byok",
+    paid_with: null,
     progress: [
       { time: "2026-12-03T10:15:00Z", text: "Planning the project" },
       { time: "2026-12-03T10:21:00Z", text: "Writing the code" },

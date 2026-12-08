@@ -242,6 +242,11 @@ The build sync, a task on the `celery` queue that runs every `BUILD_SYNC_INTERVA
   9999; the facilitator moves them onto its own clock like the deadline.
 - `error`: why a failed build failed, cut to 2_000 characters. Without one, the user sees "The factory did not say
   why the build failed."
+- `paid_with`: what pays for the build's inference, as the runner decided it from the key it received: `runner` (no
+  key, so the runner operator's subscription), `subscription_token` or `api_key`. Only the runner knows what it used;
+  the facilitator only knows what it sent. A missing or unknown value counts as none and keeps the one last reported.
+  The facilitator returns it as the build's `paid_with` in its API, or `null` until the runner reports it. The build
+  page shows it to everyone who can open the build, and a `free` build as free of charge whatever the runner reports.
 - `factory` (the miner's hotkey and image) and any other field are ignored.
 
 Before storing them, the facilitator replaces anything that looks like an API key in `error` and in progress texts
@@ -363,8 +368,9 @@ contact tests need neither Docker nor a Claude subscription:
   with 400, with the runner's messages; an unknown path is answered with 404 `no such endpoint`.
   `factory/tests/test_runner_contract.py` sends such requests to the fake and to the real runner and compares the
   answers.
-- Like the runner, it answers 400 to a build whose `api_key` is not a string and ignores the `Authorization`
-  header. It never uses the key and never produces the extensions; tests cover those in `factory/tests/test_wire.py`
+- Like the runner, it answers 400 to a build whose `api_key` is not a string, reports each build's `paid_with` by
+  the runner's rule for its key, and ignores the `Authorization` header. It never stores or uses the key and never
+  produces the extensions; tests cover those in `factory/tests/test_wire.py`
   and through `MockFactoryContact`.
 
 Options: `--host` (default `127.0.0.1`), `--port` (8700), `--reply-seconds` (how long a turn takes, 2),

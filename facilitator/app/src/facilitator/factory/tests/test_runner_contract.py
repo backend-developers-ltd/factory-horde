@@ -48,6 +48,7 @@ from facilitator.factory.values import (
     FactoryProposal,
     FactoryQuestion,
     InterviewTurn,
+    PaidWith,
     RunnerBuildStatus,
 )
 
@@ -430,6 +431,22 @@ def test_an_unknown_build_is_not_found(contact):
 
 
 @pytest.mark.parametrize(
+    ("key", "paid_with"),
+    [
+        ({}, PaidWith.RUNNER),
+        ({"api_key": "sk-ant-oat01-contract-test-token"}, PaidWith.SUBSCRIPTION_TOKEN),
+        ({"api_key": CREDENTIALS.api_key.secret}, PaidWith.API_KEY),
+    ],
+    ids=["no-key", "subscription-token", "api-key"],
+)
+def test_the_fake_runner_reports_what_pays_for_a_build_like_the_real_one(real_runner, key, paid_with):
+    with serving(FakeRunner()) as fake_runner_url:
+        reported = [_paid_with_reported(url, key) for url in (real_runner.url, fake_runner_url)]
+
+    assert reported == [(paid_with, paid_with)] * 2
+
+
+@pytest.mark.parametrize(
     ("method", "path", "body", "sends_length"),
     [
         ("POST", f"/conversations/{CONVERSATION}/turns", None, False),
@@ -471,6 +488,13 @@ def wait_for(condition: Callable[[], object]) -> None:
 
 def _progress_line(text: str) -> str:
     return json.dumps({"event": "progress", "text": text})
+
+
+def _paid_with_reported(url: str, key: dict[str, str]) -> tuple[object, PaidWith | None]:
+    """What a runner says pays for a new build started with `key`: in its answer to the start, and in the build's
+    status as the contact reads it."""
+    started = requests.put(f"{url}/builds/{BUILD}", json={"specification": SPECIFICATION, **key}, timeout=10)
+    return started.json().get("paid_with"), contact_for(url).get_build_status(BUILD).paid_with
 
 
 def _without_times(report: BuildStatusReport) -> tuple[object, ...]:

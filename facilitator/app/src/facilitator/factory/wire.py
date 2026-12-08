@@ -3,10 +3,10 @@
 Replies are validated strictly where a wrong value would mislead: anything outside the protocol raises
 `FactoryReplyError`. Unknown keys are ignored so that the runner can add fields. Where the runner itself
 is lenient, so is the facilitator: blank, surplus and overlong suggestions are dropped or shortened, a
-long build error is cut short and an unreadable deadline counts as none. Control characters other than
-line breaks and tabs, and UTF-16 surrogates left unpaired (for example by a text cut in the middle of an
-emoji), are replaced with U+FFFD in reply texts and runner messages: PostgreSQL cannot store NUL or
-unpaired surrogates, and none of them belongs in text shown to users.
+long build error is cut short, and an unreadable deadline or an unknown `paid_with` counts as none.
+Control characters other than line breaks and tabs, and UTF-16 surrogates left unpaired (for example by a
+text cut in the middle of an emoji), are replaced with U+FFFD in reply texts and runner messages:
+PostgreSQL cannot store NUL or unpaired surrogates, and none of them belongs in text shown to users.
 """
 
 import re
@@ -25,6 +25,7 @@ from .values import (
     FactoryReply,
     InterviewTurn,
     Money,
+    PaidWith,
     ProgressEntry,
     RunnerBuildStatus,
     TurnCompleted,
@@ -123,6 +124,7 @@ def decode_build_status(document: object) -> BuildStatusReport:
         error=fields.shortened_text("error", MAX_ERROR_LENGTH),
         run_instructions=fields.optional_text("run_instructions", MAX_RUN_INSTRUCTIONS_LENGTH),
         deadline=_optional_time(fields.get("deadline")),
+        paid_with=_optional_paid_with(fields.get("paid_with")),
     )
 
 
@@ -214,6 +216,11 @@ def _optional_time(value: object) -> datetime | None:
         return time.astimezone(UTC)
     except OverflowError:
         return None
+
+
+def _optional_paid_with(value: object) -> PaidWith | None:
+    """What paid for the build, or None for anything outside the protocol."""
+    return PaidWith(value) if isinstance(value, str) and value in PaidWith else None
 
 
 def _shorten(text: str, max_length: int) -> str:
