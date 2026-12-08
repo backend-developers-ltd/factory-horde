@@ -103,7 +103,7 @@ describe("delivery page", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "This link doesn’t lead to a build" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Describe a new app" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: "Describe a new app" })).toHaveAttribute("href", "/try");
   });
 
   test("keeps the build up to date until it ends", async ({ api }) => {

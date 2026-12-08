@@ -22,6 +22,14 @@ function StrokeIcon({ className, children }: IconProps & { children: ReactNode }
   );
 }
 
+export function ArrowLeftIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M19 12H5M11 6l-6 6 6 6" />
+    </StrokeIcon>
+  );
+}
+
 export function ArrowRightIcon(props: IconProps) {
   return (
     <StrokeIcon {...props}>

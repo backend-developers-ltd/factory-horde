@@ -23,7 +23,7 @@ from nexus.v1 import (
     WeightSetterNode,
     WeightSettingSuccess,
 )
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pylon_client.artanis import Config, IdentityName, PylonAuthToken
 from sentry_sdk.integrations.httpx import HttpxIntegration
@@ -43,6 +43,7 @@ from validator.response_logger import ErrorLoggerNode, MessageLoggerNode
 from validator.result_repository import ResultRepository
 from validator.round_actor import RoundCoordinatorNode
 from validator.round_repository import RoundRepository
+from validator.score_report import ReportIdentity, ReportTick, ScoreReporter, ScoreReportNode
 from validator.tasks import FileTasks
 from validator.weighing import Weigher, read_membership
 from validator.weight_gate import WeightGate
@@ -73,8 +74,18 @@ class Settings(PylonClientSettingsMixin, BaseSettings):
     metrics_host: str = "0.0.0.0"
     metrics_port: int = Field(default=9101, ge=1, le=65535)
     observation_max_age_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
+    score_report_url: HttpUrl | None = Field(default=None, validation_alias="SCORE_REPORT_URL")
+    score_report_token: SecretStr | None = Field(default=None, validation_alias="SCORE_REPORT_TOKEN")
 
-    @field_validator("validator_hotkey", "judge_image", "task_directory", "judge_model", mode="before")
+    @field_validator(
+        "validator_hotkey",
+        "judge_image",
+        "task_directory",
+        "judge_model",
+        "score_report_url",
+        "score_report_token",
+        mode="before",
+    )
     @classmethod
     def _empty_optional(cls, value: object) -> object:
         return None if value == "" else value
@@ -109,7 +120,26 @@ class Settings(PylonClientSettingsMixin, BaseSettings):
             raise ValueError("Weight setting requires Pylon identity credentials")
         if self.weight_epoch_offset > self.weight_tempo:
             raise ValueError("Weight epoch offset must fit within the configured tempo")
+        if (self.score_report_url is None) != (self.score_report_token is None):
+            raise ValueError("Score reports require both a URL and a token")
+        if self.score_report_url is not None and self.validator_hotkey is None:
+            raise ValueError("Score reports require the validator hotkey")
+        if self.score_report_url is not None and not (self.score_report_url.path or "").endswith("/"):
+            # the facilitator's nginx exempts exactly `/api/v0/scores/reports/` from basic authentication, and
+            # Django redirects the path without its slash, which the reporter does not follow
+            raise ValueError("SCORE_REPORT_URL must end with a slash, as the facilitator's reports path does")
         return self
+
+    def score_reporter(self, repository: ResultRepository) -> ScoreReporter | None:
+        """Build the optional facilitator reporter; None when score reports are not configured."""
+        if self.score_report_url is None or self.score_report_token is None or self.validator_hotkey is None:
+            return None
+        return ScoreReporter(
+            repository,
+            ReportIdentity(self.validator_hotkey, self.netuid, self.mechanism_id),
+            str(self.score_report_url),
+            self.score_report_token,
+        )
 
     def pylon_config(self) -> Config:
         """Build public-client configuration without exposing wallet material to the validator."""
@@ -160,6 +190,12 @@ class Validator(NexusValidator):
             self.connect(chain_view.ok, monitoring.chain_view)
             self.connect(chain_view.error, errors.sink)
         self.connect(self.tasks.poll_clock.source, taps=(monitoring.sink,))
+        reporter = settings.score_reporter(self.results)
+        if reporter is not None:
+            reports = ScoreReportNode(reporter)
+            self.connect(self.tasks.poll_clock.source, taps=(reports.sink,))
+            self.connect(reports.ok, MessageLoggerNode[ReportTick]("factory-horde-score-reports").sink)
+            self.connect(reports.error, errors.sink)
         self.connect(self.subnet_clock.source, taps=(monitoring.block,))
         self.connect(monitoring.error, errors.sink)
         self.connect(monitoring.ok, MessageLoggerNode[Readiness]("factory-horde-health").sink)

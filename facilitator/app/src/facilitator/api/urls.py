@@ -9,6 +9,8 @@ from .views import (
     InterviewView,
     ProjectBuildView,
     ProjectView,
+    ScoreReportView,
+    ScoresView,
     SharedBuildArchiveView,
     SharedBuildView,
 )
@@ -24,4 +26,6 @@ urlpatterns = [
     path("project/build/", ProjectBuildView.as_view(), name="api-project-build"),
     path("builds/<str:share_token>/", SharedBuildView.as_view(), name="api-build"),
     path("builds/<str:share_token>/archive/", SharedBuildArchiveView.as_view(), name="api-build-archive"),
+    path("scores/", ScoresView.as_view(), name="api-scores"),
+    path("scores/reports/", ScoreReportView.as_view(), name="api-score-reports"),
 ]

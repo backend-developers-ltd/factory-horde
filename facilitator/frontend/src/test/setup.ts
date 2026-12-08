@@ -17,6 +17,33 @@ HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
 };
 Element.prototype.scrollIntoView = vi.fn();
 
+// jsdom does no layout: every element is 720 × 320 pixels, so charts, which measure their container, have room to draw.
+Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 720 });
+Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 320 });
+
+/** Charts measure their container when it is first observed; jsdom has no ResizeObserver, and sizes never change. */
+class FixedResizeObserver implements ResizeObserver {
+  readonly #callback: ResizeObserverCallback;
+
+  constructor(callback: ResizeObserverCallback) {
+    this.#callback = callback;
+  }
+
+  observe(target: Element): void {
+    const contentRect = DOMRectReadOnly.fromRect({ width: 720, height: 320 });
+    this.#callback([{ target, contentRect } as ResizeObserverEntry], this);
+  }
+
+  unobserve(): void {
+    // Nothing to stop: sizes never change.
+  }
+
+  disconnect(): void {
+    // Nothing to stop: sizes never change.
+  }
+}
+globalThis.ResizeObserver = FixedResizeObserver;
+
 beforeEach(() => {
   setViewport("desktop");
   vi.spyOn(window, "scrollTo").mockImplementation(vi.fn());

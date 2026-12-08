@@ -1,0 +1,330 @@
+.subnet {
+  display: grid;
+  /* one column no wider than the page, so a wide table scrolls inside its card instead of widening the page */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  max-width: calc(var(--page-width) + 2 * var(--gutter));
+  margin: 0 auto;
+  padding: 44px var(--gutter) 64px;
+}
+
+/* Introduction and the way into the wizard */
+
+.subnet-intro {
+  display: grid;
+  gap: 18px;
+  justify-items: start;
+  max-width: 760px;
+  margin-bottom: 12px;
+}
+
+.subnet-intro__title {
+  font-size: 44px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.subnet-intro__lead {
+  font-size: 19px;
+  color: var(--color-muted);
+}
+
+.subnet-intro__action {
+  min-height: 52px;
+  font-size: 19px;
+}
+
+.subnet-status {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+.subnet-source {
+  font-size: 15px;
+}
+
+/* The factory in use */
+
+.factory-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "identity score"
+    "facts facts";
+  gap: 24px 40px;
+  padding: 28px 32px;
+}
+
+.factory-card__identity {
+  grid-area: identity;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.factory-card__eyebrow {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-accent-text);
+}
+
+.factory-card__name {
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.factory-card__digest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 15px;
+}
+
+.factory-card__score {
+  grid-area: score;
+  display: grid;
+  justify-items: end;
+  align-content: start;
+}
+
+.factory-card__score-value {
+  font-size: 64px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-card__label {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.factory-card__facts {
+  grid-area: facts;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 32px;
+  padding-top: 20px;
+  border-top: 1px solid var(--color-line);
+}
+
+.subnet-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-sunken);
+  color: var(--color-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+/* the factory in use, marked like its row in the header's list of factories */
+.subnet-tag--in-use {
+  border-color: var(--color-accent-line);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+
+/* the round's winner, which the validator rewards most */
+.subnet-tag--winner {
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-surface);
+}
+
+.factory-card__digest .subnet-tag {
+  margin-left: 0;
+}
+
+/* Scores over time */
+
+.score-chart,
+.subnet-table-card {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding: 24px;
+}
+
+.score-chart__plot {
+  min-width: 0;
+  font-size: 14px;
+}
+
+.score-chart__plot .recharts-cartesian-grid line {
+  stroke: var(--color-line);
+}
+
+.score-chart__plot .recharts-cartesian-axis-line {
+  stroke: var(--color-line-strong);
+}
+
+.score-chart__plot .recharts-cartesian-axis-tick-value,
+.score-chart__plot .recharts-legend-item-text {
+  fill: var(--color-muted);
+  color: var(--color-muted) !important;
+}
+
+.score-chart__plot .recharts-active-dot circle {
+  stroke: var(--color-surface);
+  stroke-width: 2px;
+}
+
+.score-chart__note {
+  font-size: 15px;
+}
+
+.score-chart__ring-key {
+  width: 12px;
+  height: 12px;
+  vertical-align: -1px;
+  fill: var(--color-surface);
+  stroke: var(--color-ink);
+  stroke-width: 2px;
+}
+
+.score-tooltip {
+  min-width: 220px;
+  padding: 10px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  font-size: 14px;
+}
+
+.score-tooltip__title {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.score-tooltip__rows {
+  display: grid;
+  gap: 2px;
+  list-style: none;
+}
+
+.score-tooltip__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.score-tooltip__key {
+  flex: none;
+  width: 14px;
+  height: 2px;
+}
+
+/* Tables */
+
+.subnet-table__scroll {
+  overflow: auto;
+}
+
+.subnet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+.subnet-table th,
+.subnet-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--color-line);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.subnet-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.subnet-table tbody th {
+  font-weight: 500;
+}
+
+.subnet-table__number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.subnet-table .subnet-table__number {
+  text-align: right;
+}
+
+@media (max-width: 767px) {
+  .subnet {
+    padding-top: 28px;
+  }
+
+  .subnet-intro__title {
+    font-size: 32px;
+  }
+
+  .subnet-intro__lead {
+    font-size: 17px;
+  }
+
+  .subnet-intro__action {
+    width: 100%;
+  }
+
+  .factory-card,
+  .score-chart,
+  .subnet-table-card {
+    padding: 18px;
+  }
+
+  .factory-card {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "identity"
+      "score"
+      "facts";
+    gap: 18px;
+  }
+
+  .factory-card__name {
+    font-size: 26px;
+  }
+
+  .factory-card__score {
+    justify-items: start;
+  }
+
+  .factory-card__score-value {
+    font-size: 48px;
+  }
+
+  .factory-card__facts {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 16px;
+  }
+}

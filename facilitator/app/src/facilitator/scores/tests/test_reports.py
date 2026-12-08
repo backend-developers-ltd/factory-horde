@@ -1,0 +1,184 @@
+"""The configured validator reports completed rounds; each is stored once, and only from that validator."""
+
+from datetime import UTC, datetime
+from uuid import UUID
+
+import pytest
+
+from facilitator.scores.models import MinerResult, Round
+
+from .conftest import OTHER_VALIDATOR_HOTKEY, VALIDATOR_HOTKEY, fixture_report, report, report_as
+
+ALICE = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+BOB = "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"
+ROUND_ID = UUID("33333333-3333-4333-8333-333333333333")
+
+
+def stored_rounds() -> list[tuple[str, UUID, int, str | None, list[tuple[str, int, str, float | None, str]]]]:
+    return [
+        (
+            stored.validator_hotkey,
+            stored.round_id,
+            stored.sequence,
+            stored.winner,
+            [
+                (miner.hotkey, miner.uid, miner.image, miner.score, miner.outcome)
+                for miner in MinerResult.objects.filter(round=stored).order_by("hotkey")
+            ],
+        )
+        for stored in Round.objects.order_by("validator_hotkey", "sequence")
+    ]
+
+
+EXAMPLE_MINERS = [
+    (
+        "5DAAnrj7VHTznn2AWBemMuyBwZWs6FNFjdyVXUeYum3PTXFy",
+        5,
+        "ghcr.io/example/fourth-factory@sha256:" + "f" * 64,
+        None,
+        "evaluation_unavailable",
+    ),
+    (BOB, 3, "ghcr.io/example/other-factory@sha256:" + "d" * 64, 0.5, "scored"),
+    (
+        "5FLSigC9HGRKVhB9FiEo4Y3koPsNmBmLJbpXg2mp1hXcS59Y",
+        4,
+        "ghcr.io/example/third-factory@sha256:" + "e" * 64,
+        None,
+        "submission_rejected",
+    ),
+    (ALICE, 2, "ghcr.io/example/factory@sha256:" + "a" * 64, 0.75, "scored"),
+]
+
+
+def test_the_contract_example_is_stored_once(validator, send):
+    token = validator
+
+    first = send(fixture_report(), token)
+    again = send(fixture_report(), token)
+
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert stored_rounds() == [(VALIDATOR_HOTKEY, ROUND_ID, 1, ALICE, EXAMPLE_MINERS)]
+    stored = Round.objects.get()
+    assert (stored.netuid, stored.mechanism_id, stored.judge_mode) == (12, 1, "review")
+    assert (stored.start, stored.end, stored.completed_at) == (
+        datetime(2026, 10, 1, 12, tzinfo=UTC),
+        datetime(2026, 10, 1, 14, tzinfo=UTC),
+        datetime(2026, 10, 1, 14, 0, 30, tzinfo=UTC),
+    )
+
+
+def test_a_different_report_of_a_stored_round_conflicts(validator, send):
+    token = validator
+    assert send(fixture_report(), token).status_code == 201
+
+    response = send(report(sequence=2), token)
+
+    assert (response.status_code, response.json()) == (
+        409,
+        {"detail": "This round was already reported with different content."},
+    )
+    assert stored_rounds() == [(VALIDATOR_HOTKEY, ROUND_ID, 1, ALICE, EXAMPLE_MINERS)]
+
+
+def test_the_rounds_of_an_earlier_validator_stay_apart(validator, send, settings):
+    token = validator
+    assert send(fixture_report(), token).status_code == 201
+
+    other_token = report_as(settings, OTHER_VALIDATOR_HOTKEY)
+
+    # the earlier validator's token no longer works
+    assert send(fixture_report(), token).status_code == 401
+    other = report(
+        validator_hotkey=OTHER_VALIDATOR_HOTKEY,
+        winner=BOB,
+        miners=[
+            {
+                "hotkey": BOB,
+                "uid": 3,
+                "image": "ghcr.io/example/other-factory@sha256:" + "d" * 64,
+                "score": 1.0,
+                "outcome": "scored",
+            },
+        ],
+    )
+    assert send(other, other_token).status_code == 201
+
+    assert stored_rounds() == [
+        (
+            OTHER_VALIDATOR_HOTKEY,
+            ROUND_ID,
+            1,
+            BOB,
+            [(BOB, 3, "ghcr.io/example/other-factory@sha256:" + "d" * 64, 1.0, "scored")],
+        ),
+        (VALIDATOR_HOTKEY, ROUND_ID, 1, ALICE, EXAMPLE_MINERS),
+    ]
+
+
+def test_reports_need_the_configured_validators_token(validator, send):
+    token = validator
+
+    responses = [
+        send(fixture_report(), None),
+        send(fixture_report(), "not-a-token"),
+        send(fixture_report(), token[:-1]),
+        send(report(validator_hotkey=OTHER_VALIDATOR_HOTKEY), token),
+    ]
+
+    assert [(r.status_code, r.json()["detail"], r["WWW-Authenticate"]) for r in responses] == [
+        (401, "Authentication credentials were not provided.", "Validator-Token"),
+        (401, "Unknown validator token.", "Validator-Token"),
+        (401, "Unknown validator token.", "Validator-Token"),
+        (401, "This token belongs to another validator.", "Validator-Token"),
+    ]
+    assert stored_rounds() == []
+
+
+def test_without_a_configured_validator_no_report_is_taken(db, send, settings):
+    settings.SCORE_REPORT_VALIDATOR_HOTKEY = ""
+    settings.SCORE_REPORT_TOKEN = ""
+
+    responses = [send(fixture_report(), ""), send(fixture_report(), "any-token")]
+
+    assert [response.status_code for response in responses] == [401, 401]
+    assert stored_rounds() == []
+
+
+MINER = {
+    "hotkey": ALICE,
+    "uid": 2,
+    "image": "ghcr.io/example/factory@sha256:" + "a" * 64,
+    "score": 0.75,
+    "outcome": "scored",
+}
+
+
+@pytest.mark.parametrize(
+    ("changes", "errors"),
+    [
+        ({"version": 2}, {"version": ['"2" is not a valid choice.']}),
+        (
+            {"miners": [MINER | {"image": "docker.io/example/factory:latest"}]},
+            {"miners": {"0": {"image": ["This value does not match the required pattern."]}}},
+        ),
+        ({"miners": [MINER, MINER]}, {"miners": ["Each miner may appear only once."]}),
+        ({"miners": [MINER | {"score": None}]}, {"miners": ["Exactly the scored miners have a score."]}),
+        (
+            {"miners": [MINER | {"outcome": "submission_rejected"}]},
+            {"miners": ["Exactly the scored miners have a score."]},
+        ),
+        (
+            {"miners": [MINER | {"score": 1.5}]},
+            {"miners": {"0": {"score": ["Ensure this value is less than or equal to 1."]}}},
+        ),
+        ({"winner": BOB, "miners": [MINER]}, {"winner": ["The winner must be a scored miner, if any was scored."]}),
+        ({"winner": None, "miners": [MINER]}, {"winner": ["The winner must be a scored miner, if any was scored."]}),
+    ],
+)
+def test_reports_that_break_the_contract_are_refused(validator, send, changes, errors):
+    token = validator
+
+    response = send(report(**changes), token)
+
+    assert (response.status_code, response.json()) == (400, errors)
+    assert stored_rounds() == []

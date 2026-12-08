@@ -161,6 +161,13 @@ server {
         proxy_pass http://gunicorn;
     }
 
+    # validators' score reports authenticate with their own token, so the optional basic auth does not apply
+    location = /api/v0/scores/reports/ {
+        auth_basic off;
+        client_max_body_size 1m;
+        proxy_pass http://gunicorn;
+    }
+
     # API requests carry small JSON documents; anything larger is refused before it reaches the app
     location /api/ {
         client_max_body_size 1m;

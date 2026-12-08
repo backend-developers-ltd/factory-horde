@@ -4,10 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { test as base, expect, vi } from "vitest";
 import { AppRoutes } from "../App";
+import { WIZARD_PATH } from "../paths";
 import { FakeApi } from "./fakeApi";
 
-/** Renders the facilitator at `path` with a fresh query cache. */
-export function renderApp(path = "/") {
+/** Renders the facilitator at `path`, by default the wizard, with a fresh query cache. */
+export function renderApp(path = WIZARD_PATH) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });

@@ -230,6 +230,20 @@ def test_a_chain_without_its_pylon_token_stops_the_application():
     assert (result.returncode != 0, refusal in result.stderr) == (True, True)
 
 
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"SCORE_REPORT_VALIDATOR_HOTKEY": "5HGjWAeFDfFCWPsjFQdVV2Msvz2XtMktvgocEZcCj68kUMaw"},
+        {"SCORE_REPORT_TOKEN": "validator-token"},
+    ],
+)
+def test_a_reporting_validator_without_its_hotkey_or_token_stops_the_application(environment):
+    result = django_setup(**environment)
+
+    refusal = "SCORE_REPORT_VALIDATOR_HOTKEY and SCORE_REPORT_TOKEN must be set together"
+    assert (result.returncode != 0, refusal in result.stderr) == (True, True)
+
+
 def beat_schedule(**environment: str) -> dict:
     """The Celery beat schedule of an application started with the given environment variables added."""
     script = "import json, django; django.setup(); from django.conf import settings; " + (

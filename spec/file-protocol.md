@@ -34,6 +34,7 @@ control/
   skipped-evaluations/<job-id>.json # immutable reason an intended judge was never authorized
   factory-eligibility/<job-id>.json # fixed finish cutoff and pending/timely/late/failed decision
   weight-calculation.json         # latest derived request; not proof of chain inclusion
+  reports/<round-id>.json         # immutable facilitator acknowledgement of a score report
 rounds/<YYYY-MM-DD>/round-<sequence>-<HH-MM-SS>-<round-id>/
   round.json                      # frozen plan plus mutable stage/unresolved jobs
   specification.md
@@ -205,6 +206,11 @@ an empty mapping is never used as a skip signal. Only an independent Subtensor r
 proves the resulting mechanism-specific chain vector.
 Counters and latency histograms use `factory_horde_result_operations_total` and
 `factory_horde_result_operation_seconds` with bounded operation/outcome labels.
+
+An optional [score report](score-report.md) sends each completed round, after all of its published judges have
+results, to a facilitator with the same per-miner mean scores and winner rule. The facilitator's acknowledgement is
+published as `control/reports/<round-id>.json` (round ID, SHA-256 of the sent body, acknowledgement time); a round
+with an acknowledgement is never sent again. Reports read records only and never change scores or weights.
 
 The two public Nexus tasks share this store/provider and use one file communicator
 implementation, with distinct node IDs and a one-attempt task policy. Input handlers

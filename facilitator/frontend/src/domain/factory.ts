@@ -14,16 +14,27 @@ export function shortHotkey(hotkey: string): string {
   return `${hotkey.slice(0, 4)}…${hotkey.slice(-3)}`;
 }
 
+/** A factory's name: its image's `OWNER/PACKAGE` path, as the subnet dashboard's API names it. */
+export function factoryName(image: string): string {
+  const at = image.lastIndexOf("@");
+  return (at === -1 ? image : image.slice(0, at)).replace(/^ghcr\.io\//, "");
+}
+
 /** An image reference shortened to its last path segment and the start of its digest: `fh-miner-pipeline@1a2b3c…`. */
 export function shortImage(image: string): string {
   const at = image.lastIndexOf("@");
   const name = (at === -1 ? image : image.slice(0, at)).split("/").pop() ?? image;
+  return at === -1 ? name : `${name}@${shortDigest(image)}`;
+}
+
+/** The start of an image reference's digest: `1a2b3c…`; empty for a reference without one. */
+export function shortDigest(image: string): string {
+  const at = image.lastIndexOf("@");
   if (at === -1) {
-    return name;
+    return "";
   }
   const digest = image.slice(at + 1);
-  const hex = digest.slice(digest.indexOf(":") + 1);
-  return `${name}@${hex.slice(0, 6)}…`;
+  return `${digest.slice(digest.indexOf(":") + 1).slice(0, 6)}…`;
 }
 
 /** An incentive share as a whole percentage: `0.05` becomes `5%`. */

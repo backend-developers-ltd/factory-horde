@@ -6,7 +6,7 @@ from django.http import HttpResponseBase, JsonResponse
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import AuthenticationFailed, NotAuthenticated, NotFound
 from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -21,8 +21,11 @@ from facilitator.core.identifiers import ShareToken
 from facilitator.projects import editing, interview, lifecycle
 from facilitator.projects.models import Project
 from facilitator.projects.state import ProjectState
+from facilitator.scores import reports
+from facilitator.scores.dashboard import latest_scores
+from facilitator.scores.reports import ReportingValidator
 
-from .authentication import CsrfEnforcingSessionAuthentication
+from .authentication import CsrfEnforcingSessionAuthentication, IsReportingValidator, ValidatorTokenAuthentication
 from .catalog import visitor_catalog
 from .serializers import (
     BuildRequestSerializer,
@@ -32,6 +35,8 @@ from .serializers import (
     MessageInputSerializer,
     ProjectEditSerializer,
     ProjectSerializer,
+    RoundReportSerializer,
+    ScoresSerializer,
 )
 from .sessions import attach_project, detach_project, require_session_project_id, session_project_id
 from .throttles import BriefEditThrottle, BuildStartThrottle, FactoryTurnThrottle, ProjectCreationThrottle
@@ -39,6 +44,7 @@ from .throttles import BriefEditThrottle, BuildStartThrottle, FactoryTurnThrottl
 ARCHIVE_NOT_AVAILABLE = "The application files are not available."
 UNKNOWN_SHARE_LINK = "No build has this link."
 NO_CHAIN = "This facilitator follows no chain."
+OTHER_VALIDATOR = "This token belongs to another validator."
 
 
 class PublicView(APIView):
@@ -186,3 +192,30 @@ class SharedBuildArchiveView(PublicView):
         if not build.has_archive:
             raise NotFound(ARCHIVE_NOT_AVAILABLE)
         return archive_response(build)
+
+
+class ScoresView(PublicView):
+    """The subnet dashboard: the configured validator's latest round and the scores of earlier ones."""
+
+    def get(self, request: Request, version: str) -> Response:
+        return Response(ScoresSerializer(latest_scores()).data)
+
+
+class ScoreReportView(APIView):
+    """A validator reports one completed round (`spec/score-report.md`)."""
+
+    authentication_classes = [ValidatorTokenAuthentication]
+    permission_classes = [IsReportingValidator]
+    throttle_classes: list[type[BaseThrottle]] = []
+
+    def post(self, request: Request, version: str) -> Response:
+        validator = request.auth
+        if not isinstance(validator, ReportingValidator):
+            raise NotAuthenticated()
+        serializer = RoundReportSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        report = serializer.report()
+        if report.validator_hotkey != validator.hotkey:
+            raise AuthenticationFailed(OTHER_VALIDATOR)
+        created = reports.record_report(report)
+        return Response(status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)

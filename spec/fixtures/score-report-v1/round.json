@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "validator_hotkey": "5HGjWAeFDfFCWPsjFQdVV2Msvz2XtMktvgocEZcCj68kUMaw",
+  "netuid": 12,
+  "mechanism_id": 1,
+  "round_id": "33333333-3333-4333-8333-333333333333",
+  "sequence": 1,
+  "start": "2026-10-01T12:00:00Z",
+  "end": "2026-10-01T14:00:00Z",
+  "completed_at": "2026-10-01T14:00:30Z",
+  "judge_mode": "review",
+  "winner": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+  "miners": [
+    {
+      "hotkey": "5DAAnrj7VHTznn2AWBemMuyBwZWs6FNFjdyVXUeYum3PTXFy",
+      "uid": 5,
+      "image": "ghcr.io/example/fourth-factory@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "score": null,
+      "outcome": "evaluation_unavailable"
+    },
+    {
+      "hotkey": "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
+      "uid": 3,
+      "image": "ghcr.io/example/other-factory@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "score": 0.5,
+      "outcome": "scored"
+    },
+    {
+      "hotkey": "5FLSigC9HGRKVhB9FiEo4Y3koPsNmBmLJbpXg2mp1hXcS59Y",
+      "uid": 4,
+      "image": "ghcr.io/example/third-factory@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "score": null,
+      "outcome": "submission_rejected"
+    },
+    {
+      "hotkey": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+      "uid": 2,
+      "image": "ghcr.io/example/factory@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "score": 0.75,
+      "outcome": "scored"
+    }
+  ]
+}

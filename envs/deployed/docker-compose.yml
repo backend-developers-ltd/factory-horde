@@ -70,6 +70,9 @@ services:
       VALIDATOR_WEIGHT_EPOCH_OFFSET: "${WEIGHT_EPOCH_OFFSET:-0}"
       VALIDATOR_METRICS_PORT: "9101"
       VALIDATOR_OBSERVATION_MAX_AGE_SECONDS: "${OBSERVATION_MAX_AGE_SECONDS:-30}"
+      # Optional score reports to a facilitator's subnet dashboard (spec/score-report.md); both or neither.
+      SCORE_REPORT_URL: "${SCORE_REPORT_URL:-}"
+      SCORE_REPORT_TOKEN: "${SCORE_REPORT_TOKEN:-}"
       VALIDATOR_LOGGING_FORMAT: json
       VALIDATOR_OTEL_SDK_DISABLED: "true"
       VALIDATOR_OTEL_SERVICE_NAMESPACE: factory-horde

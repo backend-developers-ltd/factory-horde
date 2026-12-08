@@ -1,5 +1,14 @@
 import { describe, expect, test } from "vitest";
-import { factoryStateText, formatAgo, formatBlock, formatIncentive, shortHotkey, shortImage } from "./factory";
+import {
+  factoryName,
+  factoryStateText,
+  formatAgo,
+  formatBlock,
+  formatIncentive,
+  shortDigest,
+  shortHotkey,
+  shortImage,
+} from "./factory";
 
 const HOTKEY = "5F3xAbCdEfGhJkLmNpQrStUvWxYz123456789aBcDeXYZ9aB";
 const DIGEST = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b";
@@ -20,6 +29,25 @@ describe("shortImage", () => {
     [`ghcr.io/owner/team/fh-miner-oneshot@sha256:${DIGEST}`, "fh-miner-oneshot@1a2b3c…"],
   ])("shortens %s to %s", (image, expected) => {
     expect(shortImage(image)).toBe(expected);
+  });
+});
+
+describe("factoryName", () => {
+  test.each([
+    [`ghcr.io/owner/fh-miner-pipeline@sha256:${DIGEST}`, "owner/fh-miner-pipeline"],
+    [`ghcr.io/owner/team/fh-miner-oneshot@sha256:${DIGEST}`, "owner/team/fh-miner-oneshot"],
+    ["ghcr.io/owner/fh-miner-pipeline", "owner/fh-miner-pipeline"],
+  ])("names %s %s", (image, expected) => {
+    expect(factoryName(image)).toBe(expected);
+  });
+});
+
+describe("shortDigest", () => {
+  test.each([
+    [`ghcr.io/owner/fh-miner-pipeline@sha256:${DIGEST}`, "1a2b3c…"],
+    ["ghcr.io/owner/fh-miner-pipeline", ""],
+  ])("shortens the digest of %s to %s", (image, expected) => {
+    expect(shortDigest(image)).toBe(expected);
   });
 });
 
