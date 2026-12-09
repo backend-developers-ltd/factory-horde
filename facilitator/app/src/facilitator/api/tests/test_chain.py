@@ -299,6 +299,92 @@ def test_a_build_is_built_by_the_factory_in_use_when_paid_and_keeps_it(pipeline_
     ]
 
 
+def test_the_override_names_the_factory_in_use_and_the_chain_keeps_its_ranking(
+    api, pipeline_in_use, chain, factory, settings
+):
+    settings.CHAIN_FACTORY_OVERRIDE = ALICE
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_567,
+        "2026-12-03T10:00:00Z",
+        [
+            listed(BOB, PIPELINE, 0.9, None),
+            listed(CHARLIE, OPENHANDS, 0.05, None),
+            listed(ALICE, ONESHOT, 0.05, "in_use"),
+        ],
+    )
+    assert prepared_images(factory) == [ONESHOT]
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        subnet(1_234_600, {BOB: (0.9, envelope(PIPELINE)), ALICE: (0.0, envelope(ONESHOT))}),
+        subnet(1_234_600, {BOB: (0.9, envelope(PIPELINE))}, unregistered={ALICE: envelope(ONESHOT)}),
+    ],
+    ids=["no-incentive", "unregistered"],
+)
+def test_the_override_is_used_and_listed_last_without_incentive(api, following_chain, chain, factory, settings, read):
+    settings.CHAIN_FACTORY_OVERRIDE = ALICE
+    chain.set_subnet(read)
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_600,
+        "2026-12-03T10:00:00Z",
+        [listed(BOB, PIPELINE, 0.9, None), listed(ALICE, ONESHOT, 0.0, "in_use")],
+    )
+    assert prepared_images(factory) == [ONESHOT]
+
+
+@pytest.mark.parametrize("override", [DAVE, CHARLIE], ids=["no-commitment", "malformed"])
+def test_an_override_without_a_factory_is_ignored(api, following_chain, chain, factory, settings, caplog, override):
+    settings.CHAIN_FACTORY_OVERRIDE = override
+    chain.set_subnet(
+        subnet(1_234_600, {BOB: (0.9, envelope(PIPELINE)), CHARLIE: (0.3, "<F:ghcr.io/owner/broken@q6ur>")})
+    )
+
+    with caplog.at_level(logging.WARNING, logger="facilitator.chain.sync"):
+        tasks.sync_chain()
+
+    chain_view(api, 1_234_600, "2026-12-03T10:00:00Z", [listed(BOB, PIPELINE, 0.9, "in_use")])
+    assert prepared_images(factory) == [PIPELINE]
+    warnings = [record.msg for record in caplog.records if record.levelno == logging.WARNING]
+    assert [warning["miner_hotkey"] for warning in warnings] == [override]
+
+
+def test_the_override_follows_its_miners_commitment(api, pipeline_in_use, chain, factory, settings):
+    settings.CHAIN_FACTORY_OVERRIDE = ALICE
+    tasks.sync_chain()
+    chain.set_subnet(subnet(1_234_600, {BOB: (0.9, envelope(PIPELINE)), ALICE: (0.05, envelope(NEWER_PIPELINE))}))
+
+    tasks.sync_chain()
+
+    chain_view(
+        api,
+        1_234_600,
+        "2026-12-03T10:00:00Z",
+        [listed(BOB, PIPELINE, 0.9, None), listed(ALICE, NEWER_PIPELINE, 0.05, "in_use")],
+    )
+    assert prepared_images(factory) == [ONESHOT, NEWER_PIPELINE]
+
+
+def test_a_turn_names_the_overriding_factory(pipeline_in_use, briefed, factory, settings):
+    settings.CHAIN_FACTORY_OVERRIDE = ALICE
+    tasks.sync_chain()
+    factory.queue_interview_replies(FIRST_QUESTION)
+
+    briefed.post("/api/v0/project/interview/")
+
+    turns = [call.turn for call in factory.calls if isinstance(call, InterviewTurnCall)]
+    assert [turn.factory for turn in turns] == [Factory(image=ONESHOT, miner_hotkey=ALICE)]
+
+
 def test_without_a_chain_turns_and_builds_name_no_factory(proposed, factory):
     proposed.post("/api/v0/project/build/", {"payment_method": "byok", "api_key": API_KEY})
 

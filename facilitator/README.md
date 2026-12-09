@@ -62,7 +62,8 @@ every `CHAIN_SYNC_INTERVAL` seconds: the latest neurons with the incentive of `C
 commitments. Registered miners with incentive and exactly one valid FactoryHorde envelope are the candidates,
 best incentive first (ties by hotkey). The best one becomes the *factory in use*, stored in the database, and
 every interview turn and build start names it to the runner; the sync asks the runner to get its image ready, but
-the answer does not change the choice. A chain that cannot be read or no usable candidate leaves the factory in
+the answer does not change the choice. `CHAIN_FACTORY_OVERRIDE` names a miner whose committed factory is used
+instead, whatever its incentive; the list stays ranked by incentive. A chain that cannot be read or no usable candidate leaves the factory in
 use as it is; until one was ever chosen, the requests that need the factory answer 503. `GET /api/v0/chain/` serves the last read to the web client. With `CHAIN` empty
 none of this runs and the runner's default factory answers. Details: [The factory in
 use](docs/factory-protocol.md#the-factory-in-use).
@@ -166,6 +167,7 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `CHAIN_PYLON_URL` | none; development: `http://localhost:8750`, production: `http://pylon:8000` | Address of the Pylon service that reads the chain, the `pylon` service of the `chain` Compose profile. |
 | `CHAIN_PYLON_TOKEN` | none | Pylon's open-access token; the `pylon` service gets the same value. |
 | `CHAIN_SYNC_INTERVAL` | `120` | Seconds between reads of the chain. |
+| `CHAIN_FACTORY_OVERRIDE` | empty | A miner's hotkey whose committed factory is the factory in use whatever its incentive; without a valid commitment of that miner, a warning is logged and the best candidate is used. |
 | `SCORE_REPORT_VALIDATOR_HOTKEY`, `SCORE_REPORT_TOKEN` | empty | The one validator whose score reports the facilitator accepts and shows on its [subnet dashboard](#subnet-dashboard), and the secret it sends them with; set both or neither. |
 | `BITTENSOR_NETWORK`, `BITTENSOR_ARCHIVE_NETWORK` | empty | Read only by the `pylon` service: the chain's endpoint and its archive endpoint (empty: the same). Refinery: `ws://10.0.0.10:9944`, reachable only from Refinery's private network; mainnet: `finney` and `archive`. |
 | `FRONTEND_DIST_DIR` | development: `../../frontend/dist`, production: `/root/src/frontend-dist` | The web client's build; relative paths are resolved from `app/src`. |
