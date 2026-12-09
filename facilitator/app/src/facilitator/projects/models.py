@@ -1,6 +1,6 @@
 from django.db import models
 
-from facilitator.factory.values import Money
+from facilitator.factory.values import Money, OptionImage
 
 NAME_MAX_LENGTH = 120
 DESCRIPTION_MAX_LENGTH = 10_000
@@ -120,3 +120,39 @@ class Message(models.Model):
         if self.estimated_cost_amount is None:
             return None
         return Money(amount=self.estimated_cost_amount, currency=self.estimated_cost_currency)
+
+
+class MessageOption(models.Model):
+    """An answer with a picture offered by a factory question; picking it sends its label as the customer's message.
+
+    The picture comes from a miner's image: it is served only as its own media type to the project's session and
+    never sent back to the factory. Load it only to serve it: listings defer `image`, and `image_media_type` tells
+    whether there is one.
+    """
+
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="options")
+    position = models.PositiveSmallIntegerField()
+    label = models.CharField(max_length=80)
+    description = models.TextField(blank=True)
+    # empty when the option has no picture
+    image_media_type = models.CharField(max_length=16, blank=True)
+    image = models.BinaryField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["position"]
+        constraints = [
+            models.UniqueConstraint(fields=["message", "position"], name="message_option_position_unique"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.message} option {self.position}"
+
+    @property
+    def has_image(self) -> bool:
+        return bool(self.image_media_type)
+
+    def picture(self) -> OptionImage | None:
+        """The picture as stored; reads `image`, so call it only on an option loaded with it."""
+        if not self.has_image or self.image is None:
+            return None
+        return OptionImage(media_type=self.image_media_type, data=bytes(self.image))

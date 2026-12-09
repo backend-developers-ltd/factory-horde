@@ -3,13 +3,17 @@
 Replies are validated strictly where a wrong value would mislead: anything outside the protocol raises
 `FactoryReplyError`. Unknown keys are ignored so that the runner can add fields. Where the runner itself
 is lenient, so is the facilitator: blank, surplus and overlong suggestions are dropped or shortened, a
-long build error is cut short, and an unreadable deadline or an unknown `paid_with` counts as none.
+long build error is cut short, and an unreadable deadline or an unknown `paid_with` counts as none. A question's
+options are checked again with the runner's own rules, since their pictures come from a miner's image: one the
+runner would have refused means the runner is not the one the facilitator knows.
 Control characters other than line breaks and tabs, and UTF-16 surrogates left unpaired (for example by a
 text cut in the middle of an emoji), are replaced with U+FFFD in reply texts and runner messages:
 PostgreSQL cannot store NUL or unpaired surrogates, and none of them belongs in text shown to users.
 """
 
+import binascii
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -20,6 +24,7 @@ from .values import (
     ConversationEntry,
     CustomerMessage,
     Factory,
+    FactoryOption,
     FactoryProposal,
     FactoryQuestion,
     FactoryReadiness,
@@ -28,6 +33,7 @@ from .values import (
     FactoryReply,
     InterviewTurn,
     Money,
+    OptionImage,
     PaidWith,
     ProgressEntry,
     RunnerBuildStatus,
@@ -52,6 +58,17 @@ MAX_PROGRESS_TEXT_LENGTH = 500
 MAX_ERROR_LENGTH = 2_000
 MAX_RUN_INSTRUCTIONS_LENGTH = 65_536
 MAX_RUNNER_MESSAGE_LENGTH = 2_000
+# the runner's limits on a question's options
+MAX_OPTIONS = 6
+MAX_OPTION_LABEL_LENGTH = 80
+MAX_OPTION_DESCRIPTION_LENGTH = 300
+MAX_OPTION_IMAGE_BYTES = 512 * 1024
+# the first bytes of each picture format an option may carry; a WebP file is a RIFF container with its mark at 8
+OPTION_IMAGE_SIGNATURES: dict[str, Callable[[bytes], bool]] = {
+    "image/jpeg": lambda data: data.startswith(b"\xff\xd8\xff"),
+    "image/png": lambda data: data.startswith(b"\x89PNG\r\n\x1a\n"),
+    "image/webp": lambda data: data.startswith(b"RIFF") and data[8:12] == b"WEBP",
+}
 
 _CURRENCY_PATTERN = re.compile(r"[A-Z]{3}")
 _MAX_COST = Decimal("9999999999.99")
@@ -91,7 +108,9 @@ def decode_interview_reply(document: object) -> FactoryReply:
     match fields.get("kind"):
         case "question":
             return FactoryQuestion(
-                text=fields.text("text", MAX_REPLY_TEXT_LENGTH), suggestions=_decode_suggestions(fields)
+                text=fields.text("text", MAX_REPLY_TEXT_LENGTH),
+                suggestions=_decode_suggestions(fields),
+                options=_decode_options(fields),
             )
         case "proposal":
             return FactoryProposal(
@@ -183,12 +202,67 @@ def _encode_entry(entry: ConversationEntry) -> dict[str, Any]:
     match entry:
         case CustomerMessage(text=text):
             return {"role": "customer", "text": text}
-        case FactoryQuestion(text=text, suggestions=suggestions):
-            return {"role": "factory", "kind": "question", "text": text, "suggestions": list(suggestions)}
+        case FactoryQuestion(text=text, suggestions=suggestions, options=options):
+            question = {"role": "factory", "kind": "question", "text": text, "suggestions": list(suggestions)}
+            return {**question, "options": [_encode_option(option) for option in options]} if options else question
         case FactoryProposal(summary=summary, specification=specification):
             return {"role": "factory", "kind": "proposal", "text": summary, "specification": specification}
         case FactoryRefusal(text=text):
             return {"role": "factory", "kind": "refusal", "text": text}
+
+
+def _encode_option(option: FactoryOption) -> dict[str, Any]:
+    """An earlier option as the factory gets it back: its pictures are never sent to the runner."""
+    if option.description is None:
+        return {"label": option.label}
+    return {"label": option.label, "description": option.description}
+
+
+def _decode_options(fields: _Fields) -> tuple[FactoryOption, ...]:
+    """The question's options, at most `MAX_OPTIONS` with unique labels; `[]` or none means no options."""
+    options = tuple(_decode_option(item) for item in fields.items("options", MAX_OPTIONS))
+    labels = {option.label for option in options}
+    if len(labels) != len(options):
+        raise FactoryReplyError("interview reply field 'options' holds two options with the same label")
+    return options
+
+
+def _decode_option(document: object) -> FactoryOption:
+    fields = _Fields(document, "option")
+    description = fields.get("description")
+    if description is not None and (
+        not isinstance(description, str) or len(description) > MAX_OPTION_DESCRIPTION_LENGTH
+    ):
+        raise FactoryReplyError(
+            f"option field 'description' must be a string of at most {MAX_OPTION_DESCRIPTION_LENGTH} characters"
+        )
+    return FactoryOption(
+        label=fields.text("label", MAX_OPTION_LABEL_LENGTH),
+        description=replace_disallowed_characters(description) if description and description.strip() else None,
+        image=_decode_option_image(fields.get("image")),
+    )
+
+
+def _decode_option_image(document: object) -> OptionImage | None:
+    """The picture, once its base64 decodes to 1 byte to `MAX_OPTION_IMAGE_BYTES` that start like its media type."""
+    if document is None:
+        return None
+    fields = _Fields(document, "option image")
+    media_type = fields.get("media_type")
+    if not isinstance(media_type, str) or media_type not in OPTION_IMAGE_SIGNATURES:
+        raise FactoryReplyError("option image must be a JPEG, PNG or WebP")
+    encoded = fields.get("data")
+    if not isinstance(encoded, str):
+        raise FactoryReplyError("option image field 'data' must be valid base64")
+    try:
+        data = binascii.a2b_base64(encoded, strict_mode=True)
+    except ValueError as error:  # binascii.Error, or text that is not ASCII
+        raise FactoryReplyError("option image field 'data' must be valid base64") from error
+    if not 0 < len(data) <= MAX_OPTION_IMAGE_BYTES:
+        raise FactoryReplyError(f"option image must be 1 to {MAX_OPTION_IMAGE_BYTES} bytes")
+    if not OPTION_IMAGE_SIGNATURES[media_type](data):
+        raise FactoryReplyError(f"option image is not {media_type}")
+    return OptionImage(media_type=media_type, data=data)
 
 
 def _decode_suggestions(fields: _Fields) -> tuple[str, ...]:

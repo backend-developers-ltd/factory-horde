@@ -37,8 +37,8 @@ def untouched_for(project: Project, age: timedelta) -> Project:
 
 @pytest.fixture
 def pending_turns(db, clock) -> None:
-    awaiting(1, started_ago=timedelta(seconds=321), queued_ago=timedelta(seconds=330))
-    awaiting(2, started_ago=timedelta(seconds=319), queued_ago=timedelta(seconds=330))
+    awaiting(1, started_ago=timedelta(seconds=561), queued_ago=timedelta(seconds=570))
+    awaiting(2, started_ago=timedelta(seconds=559), queued_ago=timedelta(seconds=570))
     awaiting(3, queued_ago=timedelta(seconds=901))
     awaiting(4, queued_ago=timedelta(seconds=899))
     Project.objects.create(id=project_id(5), interview_status=InterviewStatus.QUESTION)

@@ -1,6 +1,6 @@
 """Values exchanged with the factory, independent of the runner's wire format."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -18,9 +18,31 @@ class Money:
 
 
 @dataclass(frozen=True)
+class OptionImage:
+    """An option's picture: untrusted bytes from the factory, checked to start like a picture of `media_type`."""
+
+    media_type: str
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
+class FactoryOption:
+    """An answer with a picture that the customer can pick; picking it sends `label` as their message.
+
+    `image` is None when the option has none, and also in an earlier question sent back to the factory, which
+    never gets its pictures again.
+    """
+
+    label: str
+    description: str | None
+    image: OptionImage | None
+
+
+@dataclass(frozen=True)
 class FactoryQuestion:
     text: str
     suggestions: tuple[str, ...]
+    options: tuple[FactoryOption, ...] = ()
 
 
 @dataclass(frozen=True)

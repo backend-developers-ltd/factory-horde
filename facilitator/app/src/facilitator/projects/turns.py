@@ -21,7 +21,7 @@ from facilitator.factory.errors import (
 )
 from facilitator.factory.values import ConversationId, Factory, FactoryQuestion, FactoryReply, InterviewTurn
 
-from .conversation import STATUS_AFTER_REPLY, append_factory_reply, interview_turn
+from .conversation import STATUS_AFTER_REPLY, append_factory_reply, interview_turn, options_without_pictures
 from .metrics import interview_replies
 from .models import InterviewStatus, Project
 
@@ -89,7 +89,7 @@ def _start_turn(project_id: UUID, turn_number: int, factory: Factory | None) -> 
             return None
         project.turn_started_at = timezone.now()
         project.save(update_fields=["turn_started_at", "updated_at"])
-        return interview_turn(project, project.messages.all(), factory)
+        return interview_turn(project, project.messages.prefetch_related(options_without_pictures()), factory)
 
 
 def _record_reply(project_id: UUID, turn_number: int, reply: FactoryReply) -> None:

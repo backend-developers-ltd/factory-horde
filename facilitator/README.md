@@ -146,7 +146,7 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 |---|---|---|
 | `FACTORY_RUNNER_URL` | required; development: `http://localhost:8700` | Base URL of the factory runner; see [Reaching the factory runner](#reaching-the-factory-runner). |
 | `FACTORY_RUNNER_TOKEN` | empty | Bearer token sent to the runner with every request; empty sends none. The current runner has no authentication and ignores it. |
-| `FACTORY_TURN_TIMEOUT` | `200` | The longest wait, in seconds, for an interview turn's reply after sending the turn. At least the runner's `RUNNER_TURN_SECONDS` (default 180). |
+| `FACTORY_TURN_TIMEOUT` | `440` | The longest wait, in seconds, for an interview turn's reply after sending the turn. At least the runner's `RUNNER_TURN_SECONDS` (default 420). The Celery task that waits has a soft and a hard time limit 60 and 90 seconds longer than it, in place of the 5-minute default; Celery's thread pool, which runs the `interview` queue, does not enforce them. |
 | `FACTORY_TURN_POLL_INTERVAL` | `2` | Seconds between the requests that ask the runner whether a running interview turn has ended; greater than 0, fractions are allowed. |
 | `FACTORY_TURN_QUEUE_TIMEOUT` | `900` | Seconds an interview turn may wait in the Celery queue before it is failed. |
 | `FACTORY_START_TIMEOUT` | `10` | Seconds to wait for the runner to accept a build; keep it well below gunicorn's 30-second worker timeout. |

@@ -55,6 +55,15 @@ As a user, I can answer the factory's questions one by one in a chat, so that my
 - When a reply fails or takes too long, I see a clear message and can retry without retyping my answer.
 - I am never asked to pay during the interview.
 
+### Picking an answer from pictures
+
+As a user, I can answer some of the factory's questions by picking one of the pictures it shows me, for example of how my website could look, so that I can choose what I see rather than describe it in words.
+
+- Each choice shows its picture, its name and a short explanation, large enough to judge, and I can open the picture larger.
+- Picking a choice sends its name as my answer, just like a suggested answer.
+- I can still answer in my own words instead, for example to ask for something in between or for other choices.
+- Earlier pictures stay in the conversation as small previews with their names, also when I read it back after paying.
+
 ### Skipping the remaining questions
 
 As a user, I can tell the factory that I have answered enough, so that I get a plan without answering questions I cannot or do not want to answer.

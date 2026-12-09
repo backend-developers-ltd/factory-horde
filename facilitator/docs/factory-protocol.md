@@ -151,7 +151,10 @@ Every turn sends the whole stored conversation as `conversation.json`:
   factory gets `conversation.json`, and it is no part of the kept history.
 - A factory message is the factory's earlier reply as the facilitator stored it, with `role` added and without the
   reply's `version`: `kind` and `text`, plus `suggestions` for a question or `specification` for a proposal. A
-  proposal's `estimated_cost` is not sent back.
+  proposal's `estimated_cost` is not sent back. A question that had [options](#options) carries them too, each
+  with its `label` and its `description` when it had one, but never its `image`:
+  `"options": [{"label": "Warm and handmade", "description": "Calm and homely."}, {"label": "Plain"}]`. A question
+  without options has no `options` key.
 - The runner gives the factory its state folder only while the history of who said what is unchanged. The
   facilitator stores reply texts with some characters replaced (see [Limits](#limits)), so after a reply that
   contained any, the factory's next turn starts with an empty state folder and continues from the conversation
@@ -161,11 +164,11 @@ Every turn sends the whole stored conversation as `conversation.json`:
 
 1. `POST /conversations/{id}/turns` sends the conversation. The runner answers 202 with the turn's status,
    `{"status": "running", "deadline": "…"}`; the deadline is the runner's time limit for the turn
-   (`RUNNER_TURN_SECONDS`, default 180 s).
+   (`RUNNER_TURN_SECONDS`, default 420 s: the turn that makes pictures for [options](#options) takes minutes).
 2. The facilitator asks `GET /conversations/{id}/turns/latest` every `FACTORY_TURN_POLL_INTERVAL` seconds
    (default 2, greater than 0) until the status is `completed`, which carries the factory's `reply`, or `failed`,
    which carries the runner's `error`.
-3. The wait ends at the turn's deadline plus 15 s, or `FACTORY_TURN_TIMEOUT` seconds (default 200) after the POST,
+3. The wait ends at the turn's deadline plus 15 s, or `FACTORY_TURN_TIMEOUT` seconds (default 440) after the POST,
    whichever comes first. Each request's timeout is cut to the time left, with a floor of 1 s, so a turn takes at
    most about 2 s longer than `FACTORY_TURN_TIMEOUT`.
 4. The deadline is a time on the runner's clock and is moved onto the facilitator's, as [The runner's
@@ -175,6 +178,11 @@ Every turn sends the whole stored conversation as `conversation.json`:
 
 `FACTORY_TURN_TIMEOUT` must be at least the runner's `RUNNER_TURN_SECONDS`; otherwise the facilitator stops waiting
 for turns the runner would still finish.
+
+The Celery task that waits, `request_factory_reply` on the `interview` queue, has a soft time limit of
+`FACTORY_TURN_TIMEOUT` plus 60 s and a hard one 30 s later, instead of the 5-minute `CELERY_TASK_TIME_LIMIT` of other
+tasks, so a turn that uses all of its time is never cut. Celery's thread pool, which runs that queue, does not enforce
+time limits at all; they apply only if the queue runs on a process pool.
 
 ### Turn conflicts (409)
 
@@ -216,9 +224,50 @@ The facilitator reads it as follows; anything else is a reply outside the protoc
 - `text` and `specification` must be non-empty strings within the [limits](#limits).
 - `suggestions` must be a list of strings. Blank ones are dropped, only the first 10 are kept, and one longer than
   200 characters is cut to 199 characters and `…`.
+- A question may carry `options`, read as [Options](#options) describes; a proposal's `options` are ignored.
 - Unknown fields are ignored.
 - After `finish: true` the reply must be a proposal. The runner fails a turn whose reply is a question; should one
   arrive anyway, the user sees "The factory did not return a plan. Try again."
+
+### Options
+
+A question's `options` are answers with a picture, which the customer can pick as cards; picking one sends its
+`label` as the customer's message, exactly like a suggestion. The factory repeats the labels in `suggestions`, so a
+client without cards still shows them as suggestions.
+
+```json
+"options": [
+  {"label": "Warm and handmade", "description": "Calm and homely.", "image": {"media_type": "image/jpeg", "data": "<base64>"}},
+  {"label": "Plain"}
+]
+```
+
+- The runner checks them and fails the turn of a factory that breaks its rules (`reply.json breaks the contract: `
+  and the rule). The pictures come from a miner's image, so the facilitator checks them again with the same rules,
+  and any option outside them makes the reply invalid (`FactoryReplyError`): the runner would have failed that turn.
+  - at most 6 options; `options` missing, `null` or `[]` means none
+  - `label`: a non-blank string of at most 80 characters, unique within the reply
+  - `description`: optional, a string of at most 300 characters; a blank one counts as none
+  - `image`: optional; `media_type` is `image/jpeg`, `image/png` or `image/webp`, and `data` is padded standard
+    base64 without line breaks of 1 byte to 512 KiB that start with that format's signature (`FF D8 FF`, the PNG
+    signature, or `RIFF` with `WEBP` at byte 8)
+  - other fields of an option or its image are ignored
+- Labels and descriptions get the same character replacement as other reply texts (see [Limits](#limits)).
+- Each option is stored with its message (`MessageOption`: position, label, description, the picture's media type
+  and bytes) and deleted with it, which happens when its project is deleted. Showing the conversation never loads
+  the bytes.
+- In the API, each message has `options`, `[]` for one without: `{"label", "description", "image_url"}`, with
+  `description` and `image_url` `null` when the option has none.
+- Each picture is served at `GET /api/v0/project/interview/options/{option id}/image/`, only to the session whose
+  project holds the message; any other request, and an option without a picture, gets 404. The answer carries
+  exactly the stored media type, `X-Content-Type-Options: nosniff`, a `Content-Security-Policy` of its own in place
+  of the site's (`default-src 'none'`, `frame-ancestors 'none'` and `sandbox`, set with django-csp's `@csp`) and
+  `Cache-Control: private, max-age=31536000, immutable`, since an option's picture never changes. It has no `ETag`
+  or `Last-Modified`, so a browser that revalidates gets the picture again with the same headers rather than a 304,
+  which `ConditionalGetMiddleware` would build without the picture's policy. The web client
+  shows it only in `<img>` elements. A shared build page shows no conversation, so it shows no pictures either.
+- Pictures are never sent back to the runner: an earlier question goes back with its options' labels and
+  descriptions only (see [The conversation sent](#the-conversation-sent)).
 
 ### What the user sees
 
@@ -226,7 +275,7 @@ Every failed turn keeps the conversation, and the user can retry without retypin
 
 | Runner answer | Facilitator reading (`facilitator.factory.errors`) | Shown in the chat |
 |---|---|---|
-| Turn `completed` | The question or proposal is added to the conversation | The question with its suggestions, or the plan |
+| Turn `completed` | The question or proposal is added to the conversation | The question with its suggestions and options, or the plan |
 | Turn `failed`: the command's exit code, a missing or broken reply, the turn's time limit, a runner restart | `FactoryTurnFailedError` | "The factory couldn't answer this time. Your conversation is saved, so you can try again." |
 | POST 400: the conversation breaks the contract, the `factory` is malformed, or none is named and the runner has no default | `FactoryRejectedError` | "The factory could not process your message. Try again." |
 | POST 404: the image does not interview | `FactoryNoInterviewError`, logged at error level | "The factory can't hold interviews right now. Try again later." |
@@ -358,8 +407,8 @@ Every failure tells the facilitator what it may assume about the runner's state.
 
 ## Limits
 
-The runner limits only the time of turns and builds, and the size of build progress. The facilitator's own limits
-are below (`wire.py`). Control characters other than line feed, carriage return and tab, and UTF-16 surrogates
+The runner limits the time of turns and builds, the size of a reply (8 MiB), a question's options and the size of
+build progress. The facilitator's own limits are below (`wire.py`). Control characters other than line feed, carriage return and tab, and UTF-16 surrogates
 without their partner (such as a lone `\ud83d` escape), are replaced with U+FFFD in every text read from the runner
 and in a `README.md` used as run instructions.
 
@@ -367,6 +416,7 @@ and in a `README.md` used as run instructions.
 |---|---|
 | question, proposal or refusal text | 20_000 characters; a longer one makes the reply invalid |
 | suggestions | the first 10 kept, each cut to 200 characters |
+| options | the runner's own: 6, each with a label of up to 80 characters, a description of up to 300 and a picture of up to 512 KiB; more makes the reply invalid |
 | specification | 200_000 characters; a longer one makes the reply invalid |
 | progress | 500 entries, each up to 500 characters, the runner's own limits |
 | build error, failed turn's error, error of a 4xx answer | cut to 2_000 characters |
@@ -422,9 +472,10 @@ contact tests need neither Docker nor a Claude subscription:
 
 - Turns run in the background and are reported by `turns/latest`. Conversations and replies are checked as the
   runner checks them, with the same 400 answers and failed turns. A second turn of a conversation, or a `DELETE`
-  during a turn, is answered with 409, and a turn longer than the runner's default limit of 180 s fails.
+  during a turn, is answered with 409, and a turn longer than the runner's default limit of 420 s fails.
 - The scripted factory asks three generic questions with suggestions, then proposes a plan, at once after
-  `finish`.
+  `finish`. Its second question, how the application should look, also carries three options, each with a
+  1280 × 800 PNG of a page in its colours, and the suggestion `Show me others`.
 - Builds run from the start, with a deadline, and complete after `--build-seconds`; the archive holds `README.md`
   and `index.html`, and the artifact is answered with 409 until then. Over the build, the scripted factory prints
   five progress lines, from `Writing the specification` at the start to `Finishing the project` near the end,
