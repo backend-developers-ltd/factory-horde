@@ -15,6 +15,7 @@ import {
   planFixture,
   proposal,
   question,
+  questionWithOptions,
   SHARE_TOKEN,
 } from "../../test/fixtures";
 import { renderApp, test } from "../../test/renderApp";
@@ -318,7 +319,14 @@ describe("step 6: build and download", () => {
       interview: interviewFixture({
         status: "proposal",
         messages: [
-          question("What should a visitor be able to do on the site?"),
+          questionWithOptions(
+            "What should a visitor be able to do on the site?",
+            ["Check opening hours", "Order online"],
+            [
+              { label: "Check opening hours", description: null, image_url: "/api/v0/project/interview/options/7/image/" },
+              { label: "Order online", description: "Pay before picking up.", image_url: null },
+            ],
+          ),
           answer("Check our opening hours."),
           earlierPlan,
           answer("Please add today's offer."),
@@ -340,12 +348,16 @@ describe("step 6: build and download", () => {
     const dialog = screen.getByRole("dialog", { name: "Your conversation with the factory" });
     const log = within(dialog).getByRole("log", { name: "Conversation with the factory" });
     expect(Array.from(log.children, (entry) => entry.textContent)).toEqual([
-      "The factory: What should a visitor be able to do on the site?",
+      "The factory: What should a visitor be able to do on the site?Check opening hoursOrder online",
       "You: Check our opening hours.",
       "The factory: The factory’s planReplaced by a newer planA one-page site with opening hours.",
       "You: Please add today's offer.",
       "The factory: The factory’s planCurrent planA one-page site with opening hours and today's offer.Read the full planOpening hours and today's offer.",
     ]);
+    expect(within(log).getByRole("img", { name: "Picture of “Check opening hours”" })).toHaveAttribute(
+      "src",
+      "/api/v0/project/interview/options/7/image/",
+    );
     expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
     expect(within(dialog).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
 

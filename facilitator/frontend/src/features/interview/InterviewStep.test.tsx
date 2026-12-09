@@ -2,7 +2,7 @@ import { act, screen, within } from "@testing-library/react";
 import { createElement } from "react";
 import type * as ReactMarkdownModule from "react-markdown";
 import { afterEach, describe, expect, vi } from "vitest";
-import type { Interview, Project } from "../../api/types";
+import type { Interview, InterviewOption, Project } from "../../api/types";
 import { INTERVIEW_POLL_MS } from "../../state/polling";
 import { applyingChanges, ok } from "../../test/fakeApi";
 import {
@@ -15,6 +15,7 @@ import {
   PROJECT_ID,
   proposal,
   question,
+  questionWithOptions,
   refusal,
 } from "../../test/fixtures";
 import { renderApp, test } from "../../test/renderApp";
@@ -42,6 +43,23 @@ const latestQuestion = question("Do you have a logo or photos you'd like to use?
   "No, pick something that fits",
   "Skip this one",
 ]);
+
+const warm: InterviewOption = {
+  label: "Warm and handmade",
+  description: "Calm and homely, like the sign of an old bakery.",
+  image_url: "/api/v0/project/interview/options/11/image/",
+};
+const clean: InterviewOption = {
+  label: "Clean and modern",
+  description: null,
+  image_url: "/api/v0/project/interview/options/12/image/",
+};
+const plain: InterviewOption = { label: "Plain", description: "Just text, no pictures.", image_url: null };
+const looksQuestion = questionWithOptions(
+  "Which of these feels most like your bakery?",
+  ["Warm and handmade", "Clean and modern", "Plain", "Show me others"],
+  [warm, clean, plain],
+);
 
 function interviewProject(interview: Partial<Interview> = {}, overrides: Partial<Project> = {}): Project {
   return briefedProjectFixture({
@@ -122,6 +140,141 @@ describe("step 4: interview", () => {
       { method: "POST", path: "project/interview/messages/", body: { text: "Skip this one" } },
     ]);
     expect(await screen.findByText(/The factory is preparing its reply/)).toBeInTheDocument();
+  });
+
+  test("shows the latest question's options as cards, and the other suggestions as chips", async ({ api }) => {
+    api.serveWizard(catalogFixture(), interviewProject({ messages: [firstQuestion, firstAnswer, looksQuestion] }));
+
+    renderApp();
+
+    const cards = await screen.findByRole("list", { name: "Choices" });
+    expect(within(cards).getAllByRole("listitem").map((card) => card.textContent)).toEqual([
+      "Warm and handmadeCalm and homely, like the sign of an old bakery.Choose",
+      "Clean and modernChoose",
+      "PlainJust text, no pictures.Choose",
+    ]);
+    expect(within(cards).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Show the picture of “Warm and handmade” larger",
+      "Choose “Warm and handmade”",
+      "Show the picture of “Clean and modern” larger",
+      "Choose “Clean and modern”",
+      "Choose “Plain”",
+    ]);
+    expect(
+      within(cards)
+        .getAllByRole("img")
+        .map((image) => [image.getAttribute("alt"), image.getAttribute("src")]),
+    ).toEqual([
+      ["Picture of “Warm and handmade”", warm.image_url],
+      ["Picture of “Clean and modern”", clean.image_url],
+    ]);
+    const suggestions = screen.getByRole("group", { name: "Suggested answers" });
+    expect(within(suggestions).getAllByRole("button").map((button) => button.textContent)).toEqual(["Show me others"]);
+    expect(within(chatLog()).queryByRole("list", { name: "Choices offered" })).not.toBeInTheDocument();
+  });
+
+  test("sends the label of a picked option, like a suggested answer", async ({ api }) => {
+    api
+      .serveWizard(catalogFixture(), interviewProject({ messages: [firstQuestion, firstAnswer, looksQuestion] }))
+      .on("POST", "project/interview/messages/", ok(awaitingProject()));
+    const { user } = renderApp();
+
+    const pick = await screen.findByRole("button", { name: "Choose “Clean and modern”" });
+    pick.focus();
+    await user.keyboard("{Enter}");
+
+    expect(api.changes()).toEqual([
+      { method: "POST", path: "project/interview/messages/", body: { text: "Clean and modern" } },
+    ]);
+    expect(await screen.findByText(/The factory is preparing its reply/)).toBeInTheDocument();
+  });
+
+  test("opens an option's picture larger", async ({ api }) => {
+    api.serveWizard(catalogFixture(), interviewProject({ messages: [firstQuestion, firstAnswer, looksQuestion] }));
+    const { user } = renderApp();
+
+    await user.click(await screen.findByRole("button", { name: "Show the picture of “Warm and handmade” larger" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Warm and handmade" });
+    expect(within(dialog).getByRole("img", { name: "Picture of “Warm and handmade”" })).toHaveAttribute(
+      "src",
+      warm.image_url,
+    );
+    expect(dialog).toHaveTextContent(warm.description ?? "");
+    expect(within(dialog).getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Close",
+      "Choose “Warm and handmade”",
+    ]);
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(api.changes()).toEqual([]);
+  });
+
+  test("picks an option from its larger picture", async ({ api }) => {
+    api
+      .serveWizard(catalogFixture(), interviewProject({ messages: [firstQuestion, firstAnswer, looksQuestion] }))
+      .on("POST", "project/interview/messages/", ok(awaitingProject()));
+    const { user } = renderApp();
+
+    await user.click(await screen.findByRole("button", { name: "Show the picture of “Clean and modern” larger" }));
+    const dialog = screen.getByRole("dialog", { name: "Clean and modern" });
+    await user.click(within(dialog).getByRole("button", { name: "Choose “Clean and modern”" }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(api.changes()).toEqual([
+      { method: "POST", path: "project/interview/messages/", body: { text: "Clean and modern" } },
+    ]);
+    expect(await screen.findByText(/The factory is preparing its reply/)).toBeInTheDocument();
+  });
+
+  test("cannot pick an option from its larger picture while a message is being sent", async ({ api }) => {
+    let release: (() => void) | undefined;
+    api
+      .serveWizard(catalogFixture(), interviewProject({ messages: [firstQuestion, firstAnswer, looksQuestion] }))
+      .on(
+        "POST",
+        "project/interview/messages/",
+        () =>
+          new Promise((resolve) => {
+            release = () => {
+              resolve(ok(awaitingProject()));
+            };
+          }),
+      );
+    const { user } = renderApp();
+
+    await user.click(await screen.findByRole("button", { name: "Choose “Plain”" }));
+    await user.click(screen.getByRole("button", { name: "Show the picture of “Warm and handmade” larger" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Warm and handmade" });
+    expect(within(dialog).getByRole("button", { name: "Choose “Warm and handmade”" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Choose “Clean and modern”" })).toBeDisabled();
+    release?.();
+    expect(await screen.findByText(/The factory is preparing its reply/)).toBeInTheDocument();
+  });
+
+  test("shows an earlier question's options as small pictures that cannot be picked", async ({ api }) => {
+    api.serveWizard(
+      catalogFixture(),
+      interviewProject({ messages: [looksQuestion, answer("Warm and handmade"), latestQuestion] }),
+    );
+
+    renderApp();
+
+    const offered = await within(await screen.findByRole("log")).findByRole("list", { name: "Choices offered" });
+    expect(within(offered).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Warm and handmade",
+      "Clean and modern",
+      "Plain",
+    ]);
+    expect(within(offered).getAllByRole("img").map((image) => image.getAttribute("alt"))).toEqual([
+      "Picture of “Warm and handmade”",
+      "Picture of “Clean and modern”",
+    ]);
+    expect(within(offered).queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Choices" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Choose/ })).not.toBeInTheDocument();
   });
 
   test("sends a typed answer and clears the draft", async ({ api }) => {

@@ -1,7 +1,9 @@
 """Encoding and decoding the runner protocol's JSON documents and the facilitator's extensions to them."""
 
+import base64
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -10,6 +12,7 @@ from facilitator.factory.values import (
     BuildStatusReport,
     CustomerMessage,
     Factory,
+    FactoryOption,
     FactoryProposal,
     FactoryQuestion,
     FactoryReadiness,
@@ -17,6 +20,7 @@ from facilitator.factory.values import (
     FactoryRefusal,
     InterviewTurn,
     Money,
+    OptionImage,
     PaidWith,
     ProgressEntry,
     RunnerBuildStatus,
@@ -36,6 +40,21 @@ from facilitator.factory.wire import (
 
 QUESTION = {"version": 1, "kind": "question", "text": "What do you sell?", "suggestions": ["Bread"]}
 IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
+# the first bytes of each picture format an option may carry, followed by some of the picture
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 60
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 60
+WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 60
+
+
+def picture(media_type: str, data: bytes) -> dict[str, str]:
+    """An option's image as the factory writes it."""
+    return {"media_type": media_type, "data": base64.b64encode(data).decode()}
+
+
+def question_with(*options: object) -> dict[str, Any]:
+    return {**QUESTION, "options": list(options)}
+
+
 FACTORY = Factory(image=IMAGE, miner_hotkey="5F3sa2TJAWMqDhXG6jhV4N8ko9SxwGy8TpaNS1repo5EYjQX")
 
 
@@ -73,6 +92,167 @@ def test_a_turn_carries_each_factory_message_as_the_reply_it_was():
             {"role": "factory", "kind": "refusal", "text": "No budget left."},
         ],
     }
+
+
+def test_an_earlier_question_goes_back_with_its_options_but_never_their_pictures():
+    turn = InterviewTurn(
+        experience_level="layman",
+        app_type="static_website",
+        finish=False,
+        conversation=(
+            CustomerMessage("A bakery"),
+            FactoryQuestion(
+                text="Which look?",
+                suggestions=("Warm", "Plain", "Show me others"),
+                options=(
+                    FactoryOption(label="Warm", description="Calm.", image=OptionImage("image/jpeg", JPEG)),
+                    FactoryOption(label="Plain", description=None, image=None),
+                ),
+            ),
+            CustomerMessage("Warm"),
+        ),
+        factory=None,
+    )
+
+    assert encode_turn(turn)["messages"][1] == {
+        "role": "factory",
+        "kind": "question",
+        "text": "Which look?",
+        "suggestions": ["Warm", "Plain", "Show me others"],
+        "options": [{"label": "Warm", "description": "Calm."}, {"label": "Plain"}],
+    }
+
+
+def test_a_question_carries_its_options_with_their_pictures():
+    reply = question_with(
+        {"label": "Warm\x00 and handmade", "description": "Calm and homely.", "image": picture("image/jpeg", JPEG)},
+        {"label": "Clean", "description": "", "image": {**picture("image/png", PNG), "alt": "a page"}, "url": "x"},
+        {"label": "Bold", "description": "  ", "image": picture("image/webp", WEBP)},
+        {"label": "Plain", "description": None, "image": None},
+    )
+
+    assert decode_interview_reply(reply) == FactoryQuestion(
+        text="What do you sell?",
+        suggestions=("Bread",),
+        options=(
+            FactoryOption(
+                label="Warm\ufffd and handmade", description="Calm and homely.", image=OptionImage("image/jpeg", JPEG)
+            ),
+            FactoryOption(label="Clean", description=None, image=OptionImage("image/png", PNG)),
+            FactoryOption(label="Bold", description=None, image=OptionImage("image/webp", WEBP)),
+            FactoryOption(label="Plain", description=None, image=None),
+        ),
+    )
+
+
+@pytest.mark.parametrize("options", [None, []], ids=["null", "empty"])
+def test_a_question_with_null_or_empty_options_has_none(options):
+    assert decode_interview_reply({**QUESTION, "options": options}) == FactoryQuestion(
+        text="What do you sell?", suggestions=("Bread",)
+    )
+
+
+def test_the_largest_options_the_runner_passes_are_read():
+    largest = [
+        {
+            "label": f"{index}".ljust(80, "x"),
+            "description": "d" * 300,
+            "image": picture("image/jpeg", JPEG.ljust(512 * 1024, b"\x00")),
+        }
+        for index in range(6)
+    ]
+
+    options = decode_interview_reply(question_with(*largest)).options  # type: ignore[union-attr]
+
+    assert [(len(option.label), option.image and len(option.image.data)) for option in options] == [
+        (80, 512 * 1024)
+    ] * 6
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ("Warm", "interview reply field 'options' is not a list"),
+        ([{"label": f"{index}"} for index in range(7)], "interview reply field 'options' has more than 6 items"),
+        (["Warm"], "option is not a JSON object"),
+        ([{"description": "Calm."}], "option field 'label' must be a non-empty string"),
+        ([{"label": " "}], "option field 'label' must be a non-empty string"),
+        ([{"label": "x" * 81}], "option field 'label' is longer than 80 characters"),
+        (
+            [{"label": "Warm"}, {"label": "Warm"}],
+            "interview reply field 'options' holds two options with the same label",
+        ),
+        (
+            [{"label": "Warm", "description": 3}],
+            "option field 'description' must be a string of at most 300 characters",
+        ),
+        (
+            [{"label": "Warm", "description": "d" * 301}],
+            "option field 'description' must be a string of at most 300 characters",
+        ),
+        ([{"label": "Warm", "image": "a.jpg"}], "option image is not a JSON object"),
+        ([{"label": "Warm", "image": picture("image/svg+xml", b"<svg/>")}], "option image must be a JPEG, PNG or WebP"),
+        ([{"label": "Warm", "image": {"media_type": ["image/png"]}}], "option image must be a JPEG, PNG or WebP"),
+        ([{"label": "Warm", "image": {"media_type": "image/png"}}], "option image field 'data' must be valid base64"),
+        (
+            [{"label": "Warm", "image": {"media_type": "image/png", "data": "iVBORw0KGgo"}}],
+            "option image field 'data' must be valid base64",
+        ),
+        (
+            [{"label": "Warm", "image": {"media_type": "image/png", "data": "iVBORw0K\nGgo="}}],
+            "option image field 'data' must be valid base64",
+        ),
+        (
+            [{"label": "Warm", "image": {"media_type": "image/png", "data": "iVBORw0KGgo\u00e9"}}],
+            "option image field 'data' must be valid base64",
+        ),
+        ([{"label": "Warm", "image": picture("image/png", b"")}], "option image must be 1 to 524288 bytes"),
+        (
+            [{"label": "Warm", "image": picture("image/png", PNG.ljust(512 * 1024 + 1, b"\x00"))}],
+            "option image must be 1 to 524288 bytes",
+        ),
+        ([{"label": "Warm", "image": picture("image/png", JPEG)}], "option image is not image/png"),
+        (
+            [{"label": "Warm", "image": picture("image/webp", b"RIFF\x00\x00\x00\x00WAVE")}],
+            "option image is not image/webp",
+        ),
+    ],
+    ids=[
+        "not-a-list",
+        "seven",
+        "not-an-object",
+        "no-label",
+        "blank-label",
+        "long-label",
+        "same-label",
+        "description-not-text",
+        "long-description",
+        "image-not-an-object",
+        "svg",
+        "media-type-not-text",
+        "no-data",
+        "unpadded-base64",
+        "base64-with-line-break",
+        "base64-not-ascii",
+        "empty-image",
+        "image-over-512-kib",
+        "jpeg-called-png",
+        "riff-but-not-webp",
+    ],
+)
+def test_a_question_with_options_the_runner_would_refuse_is_refused(options, message):
+    with pytest.raises(FactoryReplyError) as refused:
+        decode_interview_reply({**QUESTION, "options": options})
+
+    assert str(refused.value) == message
+
+
+def test_options_of_a_proposal_are_ignored():
+    reply = {"version": 1, "kind": "proposal", "text": "A shop.", "specification": "# Shop\n", "options": "anything"}
+
+    assert decode_interview_reply(reply) == FactoryProposal(
+        summary="A shop.", specification="# Shop\n", estimated_cost=None
+    )
 
 
 def test_a_turn_that_names_a_factory_carries_it_beside_the_conversation():
