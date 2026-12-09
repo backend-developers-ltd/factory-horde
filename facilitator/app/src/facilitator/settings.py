@@ -313,8 +313,6 @@ CHAIN_MECHANISM_ID = env.int("CHAIN_MECHANISM_ID", default=0)
 CHAIN_PYLON_URL = env.str("CHAIN_PYLON_URL", default="")
 CHAIN_PYLON_TOKEN = env.str("CHAIN_PYLON_TOKEN", default="")
 CHAIN_SYNC_INTERVAL = timedelta(seconds=env.int("CHAIN_SYNC_INTERVAL", default=120))
-# a miner's hotkey whose committed factory is used whatever its incentive; empty, the best candidate is used
-CHAIN_FACTORY_OVERRIDE = env.str("CHAIN_FACTORY_OVERRIDE", default="")
 # the one validator whose score reports the facilitator accepts and shows on its subnet dashboard, and the secret it
 # sends them with, its own SCORE_REPORT_TOKEN; both empty, no validator reports
 SCORE_REPORT_VALIDATOR_HOTKEY = env.str("SCORE_REPORT_VALIDATOR_HOTKEY", default="")

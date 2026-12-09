@@ -27,7 +27,7 @@ This is a monorepo with three **independent** uv projects plus shared local-deve
   `facilitator/docs/factory-protocol.md`), takes payment and delivers the build, and its home page is the public
   subnet dashboard fed by validators' score reports (`spec/score-report.md`); its own `AGENTS.md` holds its
   rules and checks. With `CHAIN` set it follows that chain through a wallet-less Pylon (Compose profile `chain`)
-  and names to the runner the best factory by incentive.
+  and names to the runner the best factory by incentive, or the factory of a miner staff name in its admin.
   It type-checks with mypy and the django-stubs plugin, as its template does, instead of basedpyright
 - `localnet/` — Local subtensor + pylon + bootstrap + miner fixtures for end-to-end development
 - `installer/` — rendered validator installer scripts (`install.sh`, `update_compose.sh`, `README.md`)
