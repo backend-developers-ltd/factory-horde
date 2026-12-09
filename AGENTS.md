@@ -195,7 +195,7 @@ Readiness requires fresh runtime chain/executor/Docker observations, compatible 
 reconciliation. The same collector exports the latest round's number, cohort size and window, per-miner
 accepted scores and calculated weights from records, and the validator's permit, last weight update and
 per-miner incentive of the configured mechanism from a separate Nexus actor with a throttled, bounded Pylon neuron read that never blocks readiness. Miner hotkeys are
-the only identity labels; job and round IDs stay in records. `control/executor-health.json` is atomic file-only health evidence; it never proves workload
+the only identity labels, except that scores and calculated weights also carry the `OWNER/PACKAGE` factory of the round that produced them, so a package change starts a new series; job and round IDs stay in records. `control/executor-health.json` is atomic file-only health evidence; it never proves workload
 termination. The same validator scrape path forwards executor counters/histograms. There is no textfile collector
 or executor HTTP server. Record I/O counters and latency histograms live in
 `validator/src/validator/record_files.py`. The selected Nexus revision has no

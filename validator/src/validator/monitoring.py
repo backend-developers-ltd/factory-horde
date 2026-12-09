@@ -34,7 +34,7 @@ from tenacity import Retrying, stop_after_attempt
 
 from validator.coordinator import RoundTick
 from validator.health import ExecutorHealth, ExecutorMetrics, Readiness, fresh
-from validator.records import Record, StopRequest, is_job_filename
+from validator.records import Record, RoundPlan, StopRequest, is_job_filename
 from validator.result_records import JobResult, ResultProjection
 from validator.result_repository import ResultRepository
 from validator.weighing import WeightCalculation, mean_task_scores
@@ -59,6 +59,14 @@ class RoundView:
     end: datetime
     usable_sequence: int | None = None
     scores: Mapping[str, float] | None = None
+    factories: Mapping[str, str] | None = None
+
+
+def factory_names(plan: RoundPlan | None) -> dict[str, str]:
+    """Name each miner's factory by the `OWNER/PACKAGE` path of the image it committed for this round."""
+    if plan is None:
+        return {}
+    return {m.miner_hotkey: m.image.partition("@")[0].removeprefix("ghcr.io/") for m in plan.cohort}
 
 
 @dataclass(frozen=True)
@@ -157,6 +165,7 @@ class HealthSampler:
         self.chain_sample: ChainSample | None = None
         self.round_view: RoundView | None = None
         self.weights: WeightCalculation | None = None
+        self.weight_factories: Mapping[str, str] = {}
         self.chain_at: datetime | None = None
         self.coordinator_at: datetime | None = None
         self.coordinator_errors: tuple[str, ...] = ()
@@ -302,12 +311,14 @@ class HealthSampler:
                     end=rounds[-1].plan.deadlines.round_end,
                     usable_sequence=usable[0].sequence if usable else None,
                     scores={str(key): score for key, score in mean_task_scores(usable[1]).items()} if usable else None,
+                    factories=factory_names(usable[0]) if usable else None,
                 )
                 if rounds
                 else None
             )
             try:
                 self.weights = files.read("control/weight-calculation.json", WeightCalculation)
+                self.weight_factories = factory_names(plans.get(self.weights.round_id))
             except FileNotFoundError, ValueError:
                 # Legacy softmax diagnostics are disposable; accepted results remain intact.
                 self.weights = None
@@ -329,7 +340,9 @@ class HealthSampler:
 class HealthCollector:
     """Application gauges and executor metrics on the single validator scrape path.
 
-    Only miner hotkeys label series, bounded by the subnet's UIDs; job and round identities stay in records.
+    Miner hotkeys label series, bounded by the subnet's UIDs; job and round identities stay in records.
+    Scores and calculated weights also carry the factory that earned them, so a miner's new package
+    starts a new series instead of inheriting the old package's history.
     """
 
     def __init__(self, sampler: HealthSampler):
@@ -405,6 +418,12 @@ class HealthCollector:
                 family.add_metric([hotkey], value)
             return family
 
+        def by_factory(name: str, text: str, values: Mapping[str, float], factories: Mapping[str, str]) -> Metric:
+            family = GaugeMetricFamily("factory_horde_" + name, text, labels=["miner_hotkey", "factory"])
+            for hotkey, value in sorted(values.items()):
+                family.add_metric([hotkey, factories.get(hotkey, "")], value)
+            return family
+
         view = self.sampler.round_view
         if view is not None:
             yield gauge("round_sequence", "Latest persisted round number", view.sequence)
@@ -413,10 +432,17 @@ class HealthCollector:
             yield gauge("round_end_timestamp_seconds", "Latest round end", view.end.timestamp())
             if view.usable_sequence is not None and view.scores is not None:
                 yield gauge("usable_round_sequence", "Round that supplies current scores", view.usable_sequence)
-                yield by_miner("usable_score", "Accepted score in the latest usable round", view.scores)
+                yield by_factory(
+                    "usable_score", "Accepted score in the latest usable round", view.scores, view.factories or {}
+                )
         weights = self.sampler.weights
         if weights is not None:
-            yield by_miner("calculated_weight", "Latest calculated weight, not chain inclusion", weights.weights)
+            yield by_factory(
+                "calculated_weight",
+                "Latest calculated weight, not chain inclusion",
+                weights.weights,
+                self.sampler.weight_factories,
+            )
             yield gauge(
                 "weight_calculation_age_seconds",
                 "Age of the latest weight calculation",
