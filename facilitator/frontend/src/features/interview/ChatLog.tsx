@@ -1,17 +1,13 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import type { Interview, InterviewMessage, Plan } from "../../api/types";
 import { FactoryMark } from "../../ui/FactoryMark";
-import { OptionCards, OptionThumbnails } from "./OptionCards";
 import { ProposalBubble } from "./ProposalBubble";
 import "./Interview.css";
 
 interface ChatLogProps {
   interview: Interview;
   plan: Plan | null;
-  /**
-   * Sends a suggested answer, or the label of a picked option, of the latest question; the suggestions are offered,
-   * and the options can be picked, only while it is given.
-   */
+  /** Sends a suggested answer of the latest question; the suggestions are offered only while it is given. */
   onPickSuggestion?: (text: string) => void;
   /** True where the conversation is only read back; the latest plan then does not invite the customer to write. */
   readOnly?: boolean;
@@ -24,8 +20,6 @@ export function ChatLog({ interview, plan, onPickSuggestion, readOnly = false }:
   const latest = messages.at(-1);
   const waiting = status === "awaiting_reply";
   const invitesChanges = !readOnly && status === "proposal" && interview.can_send;
-  // the latest question's options are cards under the chat; every other message's options are small previews
-  const cards = !readOnly && latest?.kind === "question" ? latest.options : [];
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -41,7 +35,6 @@ export function ChatLog({ interview, plan, onPickSuggestion, readOnly = false }:
             isLatest={message === latest}
             plan={plan}
             invitesChanges={invitesChanges}
-            showsThumbnails={!(message === latest && cards.length > 0)}
           />
         ))}
         {waiting && (
@@ -57,13 +50,8 @@ export function ChatLog({ interview, plan, onPickSuggestion, readOnly = false }:
           </FactoryRow>
         )}
       </ol>
-      {cards.length > 0 && <OptionCards options={cards} onPick={onPickSuggestion} />}
       {latest?.kind === "question" && onPickSuggestion && (
-        <SuggestedAnswers
-          // the factory repeats its options' labels as suggestions for clients without cards
-          suggestions={latest.suggestions.filter((suggestion) => !cards.some((option) => option.label === suggestion))}
-          onPick={onPickSuggestion}
-        />
+        <SuggestedAnswers suggestions={latest.suggestions} onPick={onPickSuggestion} />
       )}
       <div ref={endRef} />
     </div>
@@ -103,17 +91,14 @@ interface ChatMessageProps {
   plan: Plan | null;
   /** True when the factory has no more questions and the customer can still ask it for changes. */
   invitesChanges: boolean;
-  /** False for the latest question while its options are shown as cards under the chat. */
-  showsThumbnails: boolean;
 }
 
-function ChatMessage({ message, isLatest, plan, invitesChanges, showsThumbnails }: ChatMessageProps) {
+function ChatMessage({ message, isLatest, plan, invitesChanges }: ChatMessageProps) {
   switch (message.kind) {
     case "question":
       return (
         <FactoryRow>
           <p className="bubble bubble--factory">{isLatest ? <strong>{message.text}</strong> : message.text}</p>
-          {showsThumbnails && message.options.length > 0 && <OptionThumbnails options={message.options} />}
         </FactoryRow>
       );
     case "refusal":

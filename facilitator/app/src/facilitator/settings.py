@@ -324,9 +324,8 @@ SESSION_COOKIE_AGE = int(timedelta(days=30).total_seconds())
 
 FACTORY_RUNNER_URL = env.str("FACTORY_RUNNER_URL")
 FACTORY_RUNNER_TOKEN = env.str("FACTORY_RUNNER_TOKEN", default="")
-# the longest wait for an interview turn's reply after sending it; at least the runner's RUNNER_TURN_SECONDS. The task
-# that waits gets time limits derived from it (projects/tasks.py), not CELERY_TASK_TIME_LIMIT.
-FACTORY_TURN_TIMEOUT = timedelta(seconds=env.int("FACTORY_TURN_TIMEOUT", default=440))
+# the longest wait for an interview turn's reply after sending it; at least the runner's RUNNER_TURN_SECONDS
+FACTORY_TURN_TIMEOUT = timedelta(seconds=env.int("FACTORY_TURN_TIMEOUT", default=200))
 FACTORY_TURN_POLL_INTERVAL = timedelta(seconds=env.float("FACTORY_TURN_POLL_INTERVAL", default=2))
 if FACTORY_TURN_POLL_INTERVAL <= timedelta(0):
     raise ImproperlyConfigured(

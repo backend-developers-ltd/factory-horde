@@ -8,13 +8,7 @@ from facilitator.builds.models import Build
 from facilitator.factory.values import ApiKey
 from facilitator.projects.catalog import APP_TYPE_CODES, EXPERIENCE_LEVEL_CODES
 from facilitator.projects.editing import ProjectEdit
-from facilitator.projects.models import (
-    DESCRIPTION_MAX_LENGTH,
-    MESSAGE_MAX_LENGTH,
-    NAME_MAX_LENGTH,
-    MessageOption,
-    Step,
-)
+from facilitator.projects.models import DESCRIPTION_MAX_LENGTH, MESSAGE_MAX_LENGTH, NAME_MAX_LENGTH, Step
 from facilitator.projects.state import ProjectState
 from facilitator.scores.models import IMAGE_MAX_LENGTH, JudgeMode, MinerOutcome
 from facilitator.scores.reports import MinerReport, RoundReport
@@ -132,29 +126,12 @@ class ChainSerializer(serializers.Serializer):
     factories = ListedFactorySerializer(many=True)
 
 
-class MessageOptionSerializer(serializers.Serializer):
-    label = serializers.CharField()  # type: ignore[assignment]
-    description = serializers.SerializerMethodField()
-    image_url = serializers.SerializerMethodField()
-
-    def get_description(self, option: MessageOption) -> str | None:
-        return option.description or None
-
-    def get_image_url(self, option: MessageOption) -> str | None:
-        """The picture's own URL; the picture itself is never part of a listing."""
-        if not option.has_image:
-            return None
-        url_kwargs = {"version": self.context["request"].version, "option_id": option.id}
-        return reverse("api-interview-option-image", kwargs=url_kwargs)
-
-
 class ChatMessageSerializer(serializers.Serializer):
     id = serializers.IntegerField(source="message.id")
     author = serializers.CharField(source="message.author")
     kind = serializers.CharField(source="message.kind")
     text = serializers.CharField(source="message.text")
     suggestions = serializers.ListField(source="message.suggestions", child=serializers.CharField())
-    options = MessageOptionSerializer(source="message.options.all", many=True)
     is_current_proposal = serializers.BooleanField()
     created_at = serializers.DateTimeField(source="message.created_at")
 

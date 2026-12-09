@@ -1,4 +1,3 @@
-from datetime import timedelta
 from uuid import UUID
 
 import structlog
@@ -16,14 +15,7 @@ from . import retention, turns
 logger = structlog.get_logger(__name__)
 
 
-# A turn waits up to FACTORY_TURN_TIMEOUT for the factory, and at most a few seconds more for the runner's last
-# answer, so its task gets a minute beyond that before it is interrupted, and half a minute more before it is cut;
-# both end before the stalled-turn sweep would fail the turn (turns.STALL_MARGIN).
-TURN_SOFT_TIME_LIMIT = settings.FACTORY_TURN_TIMEOUT + timedelta(minutes=1)
-TURN_TIME_LIMIT = TURN_SOFT_TIME_LIMIT + timedelta(seconds=30)
-
-
-@app.task(soft_time_limit=TURN_SOFT_TIME_LIMIT.total_seconds(), time_limit=TURN_TIME_LIMIT.total_seconds())
+@app.task
 def request_factory_reply(project_id: str, turn_number: int) -> None:
     turns.run_turn(UUID(project_id), turn_number)
 

@@ -1,6 +1,5 @@
 """Interview turns through the runner's HTTP API."""
 
-import base64
 import json
 import threading
 import uuid
@@ -202,29 +201,6 @@ class ConversationTests(RunnerCase):
         self.runner.stop()
         self.start()
         self.assertEqual(self.call("GET", f"{path}/latest"), (200, {"status": "completed", "reply": QUESTION}))
-
-    def test_options_are_served_with_the_reply_also_after_a_restart(self):
-        picture = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 8).decode()
-        option = {
-            "label": "Hours",
-            "description": "When it is open.",
-            "image": {"media_type": "image/png", "data": picture},
-        }
-        question = {**QUESTION, "options": [option]}
-        self.plan("turn", files={"/output/reply.json": {**question, "options": [{**option, "extra": 1}]}})
-        self.start()
-        path = self.turn_path()
-        self.assertEqual(self.take_turn(path, self.conversation()), {"status": "completed", "reply": question})
-        self.runner.stop()
-        self.start()
-        self.assertEqual(self.call("GET", f"{path}/latest"), (200, {"status": "completed", "reply": question}))
-
-    def test_broken_options_fail_the_turn(self):
-        self.plan("turn", files={"/output/reply.json": {**QUESTION, "options": [{"label": ""}]}})
-        self.start()
-        view = self.take_turn(self.turn_path(), self.conversation())
-        error = "reply.json breaks the contract: every option needs a label of at most 80 characters"
-        self.assertEqual(view, {"status": "failed", "error": error})
 
     def test_turn_running_when_the_runner_stopped_fails_after_a_restart(self):
         conversation_id = str(uuid.uuid4())

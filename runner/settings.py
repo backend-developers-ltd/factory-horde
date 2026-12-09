@@ -20,7 +20,7 @@ class Settings:
     miner_hotkey: str | None = None
     host: str = "127.0.0.1"
     port: int = 8080
-    turn_seconds: float = 420
+    turn_seconds: float = 180
     build_seconds: float = 3600
     max_builds: int = 2
     # Not read from the environment: the pause between attempts to remove a build's proxy.
@@ -45,7 +45,7 @@ class Settings:
             miner_hotkey=env.get("RUNNER_MINER_HOTKEY") or None,
             host=env.get("RUNNER_HOST", "127.0.0.1"),
             port=int(env.get("RUNNER_PORT", "8080")),
-            turn_seconds=float(env.get("RUNNER_TURN_SECONDS", "420")),
+            turn_seconds=float(env.get("RUNNER_TURN_SECONDS", "180")),
             build_seconds=float(env.get("RUNNER_BUILD_SECONDS", "3600")),
             max_builds=int(env.get("RUNNER_MAX_BUILDS", "2")),
         )

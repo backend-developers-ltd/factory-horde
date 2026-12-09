@@ -10,12 +10,10 @@ from uuid import UUID
 
 from facilitator.factory.values import (
     BuildStatusReport,
-    FactoryOption,
     FactoryProposal,
     FactoryQuestion,
     FactoryRefusal,
     Money,
-    OptionImage,
     ProgressEntry,
     RunnerBuildStatus,
 )
@@ -37,18 +35,6 @@ FIRST_QUESTION = FactoryQuestion(
     suggestions=("Check opening hours", "Order online"),
 )
 SECOND_QUESTION = FactoryQuestion(text="Do you have a logo or photos you'd like to use?", suggestions=())
-# pictures as a factory sends them: the first bytes of a JPEG and of a PNG file
-WARM_PICTURE = OptionImage(media_type="image/jpeg", data=b"\xff\xd8\xff\xe0\x00\x10JFIF\x00warm bakery front page")
-CLEAN_PICTURE = OptionImage(media_type="image/png", data=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR clean front page")
-LOOK_QUESTION = FactoryQuestion(
-    text="Which of these feels most like your bakery?",
-    suggestions=("Warm and handmade", "Clean and modern", "Plain", "Show me others"),
-    options=(
-        FactoryOption(label="Warm and handmade", description="Calm and homely.", image=WARM_PICTURE),
-        FactoryOption(label="Clean and modern", description="Lots of white, big letters.", image=CLEAN_PICTURE),
-        FactoryOption(label="Plain", description=None, image=None),
-    ),
-)
 SPECIFICATION = "# Maple Street Bakery website\n\n## What's on the page\n\n- Opening hours\n- Today's offer\n"
 PROPOSAL = FactoryProposal(
     summary="A single-page site with opening hours and today's offer.",
@@ -178,32 +164,15 @@ def expected_project(project_id: UUID, **fields: Any) -> dict[str, Any]:
 
 
 def chat_message(
-    project_id: UUID,
-    sequence: int,
-    kind: str,
-    text: str,
-    *,
-    suggestions: tuple[str, ...] = (),
-    options: tuple[FactoryOption, ...] = (),
-    current: bool = False,
+    project_id: UUID, sequence: int, kind: str, text: str, *, suggestions: tuple[str, ...] = (), current: bool = False
 ) -> dict[str, Any]:
-    """A chat message of a project response; its ID, and its options' IDs, are the ones the database assigned."""
-    message = Message.objects.get(project_id=project_id, sequence=sequence)
-    option_ids = [option.id for option in message.options.all()]
+    """A chat message of a project response; its ID is the one the database assigned."""
     return {
-        "id": message.id,
+        "id": Message.objects.get(project_id=project_id, sequence=sequence).id,
         "author": "factory" if kind in {"question", "proposal", "refusal"} else "customer",
         "kind": kind,
         "text": text,
         "suggestions": list(suggestions),
-        "options": [
-            {
-                "label": option.label,
-                "description": option.description,
-                "image_url": f"/api/v0/project/interview/options/{option_id}/image/" if option.image else None,
-            }
-            for option, option_id in zip(options, option_ids, strict=True)
-        ],
         "is_current_proposal": current,
         "created_at": CREATED_AT,
     }

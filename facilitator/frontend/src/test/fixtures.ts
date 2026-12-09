@@ -6,7 +6,6 @@ import type {
   ChainStatus,
   Interview,
   InterviewMessage,
-  InterviewOption,
   PaymentMethod,
   Plan,
   Project,
@@ -127,7 +126,6 @@ function message(fields: Pick<InterviewMessage, "author" | "kind" | "text"> & Pa
   return {
     id: nextMessageId,
     suggestions: [],
-    options: [],
     is_current_proposal: false,
     created_at: "2026-12-03T10:00:00Z",
     ...fields,
@@ -136,9 +134,6 @@ function message(fields: Pick<InterviewMessage, "author" | "kind" | "text"> & Pa
 
 export const question = (text: string, suggestions: string[] = []) =>
   message({ author: "factory", kind: "question", text, suggestions });
-
-export const questionWithOptions = (text: string, suggestions: string[], options: InterviewOption[]) =>
-  message({ author: "factory", kind: "question", text, suggestions, options });
 
 export const answer = (text: string) => message({ author: "customer", kind: "answer", text });
 

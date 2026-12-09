@@ -1,7 +1,6 @@
 """Interview turns: one run of the interview command per turn in the background, its status kept on disk, and
 each conversation's /state folder."""
 
-import binascii
 import json
 import shutil
 import stat
@@ -19,19 +18,6 @@ from .log import log
 from .sandbox import INTERVIEW, DockerError, Sandbox
 
 NO_INTERVIEW = "this factory does not interview, so build straight from the brief"
-BROKEN = "reply.json breaks the contract"
-# Six options with a 512 KiB picture each come to about 4 MiB of base64; anything far past that is not a reply.
-MAX_REPLY_BYTES = 8 * 1024 * 1024
-MAX_OPTIONS = 6
-MAX_LABEL = 80
-MAX_DESCRIPTION = 300
-MAX_IMAGE_BYTES = 512 * 1024
-# The first bytes of each picture format; a WebP file is a RIFF container, so its own mark sits at offset 8.
-SIGNATURES: dict[str, Callable[[bytes], bool]] = {
-    "image/jpeg": lambda data: data.startswith(b"\xff\xd8\xff"),
-    "image/png": lambda data: data.startswith(b"\x89PNG\r\n\x1a\n"),
-    "image/webp": lambda data: data.startswith(b"RIFF") and data[8:12] == b"WEBP",
-}
 
 
 class TurnFailed(Exception):
@@ -75,8 +61,6 @@ def checked_reply(path: Path, finish: bool) -> dict[str, object]:
     # A link could point anywhere on this machine, so only a regular file counts.
     if info is None or not stat.S_ISREG(info.st_mode):
         raise TurnFailed("reply.json is missing or not a regular file")
-    if info.st_size > MAX_REPLY_BYTES:
-        raise TurnFailed("reply.json is larger than 8 MiB")
     try:
         document: object = json.loads(path.read_bytes().decode("utf-8"))
     except OSError, UnicodeDecodeError, json.JSONDecodeError:
@@ -100,9 +84,6 @@ def checked_reply(path: Path, finish: bool) -> dict[str, object]:
             ):
                 raise TurnFailed("reply.json breaks the contract")
             kept["suggestions"] = suggestions
-        options = reply.get("options")
-        if options is not None and options != []:
-            kept["options"] = checked_options(options)
     elif kind == "proposal":
         specification = reply.get("specification")
         if not isinstance(specification, str) or not specification.strip():
@@ -111,64 +92,6 @@ def checked_reply(path: Path, finish: bool) -> dict[str, object]:
     else:
         raise TurnFailed("reply.json breaks the contract")
     return kept
-
-
-def checked_options(options: object) -> list[dict[str, object]]:
-    """A question's options with only the contract's fields. The errors name the rule, never the factory's text.
-
-    Raises:
-        TurnFailed: An option breaks the contract.
-    """
-    if not isinstance(options, list) or len(cast(list[object], options)) > MAX_OPTIONS:
-        raise TurnFailed(f"{BROKEN}: options must be a list of at most {MAX_OPTIONS}")
-    kept: list[dict[str, object]] = []
-    for option in cast(list[object], options):
-        if not isinstance(option, dict):
-            raise TurnFailed(f"{BROKEN}: every option must be an object")
-        fields = cast(dict[str, object], option)
-        label = fields.get("label")
-        if not isinstance(label, str) or not label.strip() or len(label) > MAX_LABEL:
-            raise TurnFailed(f"{BROKEN}: every option needs a label of at most {MAX_LABEL} characters")
-        # Picking a card sends its label back as the customer's answer, so two equal labels could not be told apart.
-        if any(other["label"] == label for other in kept):
-            raise TurnFailed(f"{BROKEN}: option labels must be unique")
-        checked: dict[str, object] = {"label": label}
-        description = fields.get("description")
-        if description is not None:
-            if not isinstance(description, str) or len(description) > MAX_DESCRIPTION:
-                raise TurnFailed(
-                    f"{BROKEN}: an option's description must be text of at most {MAX_DESCRIPTION} characters"
-                )
-            checked["description"] = description
-        image = fields.get("image")
-        if image is not None:
-            checked["image"] = checked_image(image)
-        kept.append(checked)
-    return kept
-
-
-def checked_image(image: object) -> dict[str, object]:
-    """An option's image with only media_type and data, once its data decodes to a picture of that type.
-
-    Raises:
-        TurnFailed: The image breaks the contract.
-    """
-    fields = cast(dict[str, object], image) if isinstance(image, dict) else {}
-    media_type, data = fields.get("media_type"), fields.get("data")
-    if not isinstance(media_type, str) or media_type not in SIGNATURES:
-        raise TurnFailed(f"{BROKEN}: an option's image must be a JPEG, PNG or WebP")
-    bad_data = f"{BROKEN}: an option's image data must be valid base64"
-    if not isinstance(data, str):
-        raise TurnFailed(bad_data)
-    try:
-        picture = binascii.a2b_base64(data, strict_mode=True)
-    except ValueError:  # binascii.Error, or text that is not ASCII
-        raise TurnFailed(bad_data) from None
-    if not 0 < len(picture) <= MAX_IMAGE_BYTES:
-        raise TurnFailed(f"{BROKEN}: an option's image must be 1 byte to 512 KiB")
-    if not SIGNATURES[media_type](picture):
-        raise TurnFailed(f"{BROKEN}: an option's image is not of its media_type")
-    return {"media_type": media_type, "data": data}
 
 
 def history(conversation: dict[str, object]) -> list[list[str]]:
