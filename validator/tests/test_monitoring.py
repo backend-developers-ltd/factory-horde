@@ -16,6 +16,7 @@ from validator.result_repository import ResultRepository
 from validator.round_repository import RoundRepository
 from validator.weighing import WeightCalculation
 
+from . import test_coordinator
 from .test_coordinator import START, Fixture
 from .test_results import BEAT
 
@@ -169,14 +170,15 @@ def test_latest_usable_round_includes_successful_zero_scores(sampler: HealthSamp
     registry.register(HealthCollector(sampler))
     metrics = generate_latest(registry).decode()
     label = f'{{miner_hotkey="{member.miner_hotkey}"}}'
+    factory = f'{{factory="example/factory",miner_hotkey="{member.miner_hotkey}"}}'
     assert sampler.round_view is not None and sampler.round_view.scores is not None
     score = sampler.round_view.scores[member.miner_hotkey]
     for line in (
         f"factory_horde_round_sequence {float(plan.sequence)}",
         "factory_horde_round_miners 1.0",
         f"factory_horde_usable_round_sequence {float(plan.sequence)}",
-        f"factory_horde_usable_score{label} {score}",
-        f"factory_horde_calculated_weight{label} 1.0",
+        f"factory_horde_usable_score{factory} {score}",
+        f"factory_horde_calculated_weight{factory} 1.0",
         "factory_horde_chain_validator_permit 1.0",
         "factory_horde_chain_validator_last_update_block 5.0",
         f"factory_horde_chain_incentive{label} 1.0",
@@ -185,6 +187,30 @@ def test_latest_usable_round_includes_successful_zero_scores(sampler: HealthSamp
     assert "job_id=" not in metrics and "round_id=" not in metrics
     sampler.chain_sample = ChainSample(datetime.now(UTC) - timedelta(seconds=121), sampler.chain_sample.view)
     assert "factory_horde_chain_view" not in generate_latest(registry).decode()
+
+
+def test_scores_keep_the_factory_of_the_round_that_earned_them(
+    sampler: HealthSampler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = Fixture(sampler.repository, count=1)
+    plan = fixture.start()
+    member = plan.cohort[0]
+    fixture.status(request_for(plan, member, "factory"))
+    fixture.coordinator().tick(plan.deadlines.evaluation_start, BEAT)
+    fixture.status(request_for(plan, member, "judge"))
+    fixture.coordinator().tick(plan.deadlines.round_end - timedelta(seconds=1), BEAT)
+    # The miner commits a new package; its round is still running, so round one supplies the scores.
+    monkeypatch.setattr(test_coordinator, "IMAGE", "ghcr.io/example/renamed@sha256:" + "b" * 64)
+    now = START + test_coordinator.TIMING.interval
+    assert not fixture.coordinator().tick(now, BEAT).errors
+    renamed = next(r.plan for r in sampler.repository.rounds.rounds() if r.plan.sequence == 2)
+    assert renamed.cohort[0].image.startswith("ghcr.io/example/renamed@")
+    sampler.sample(now)
+    registry = CollectorRegistry()
+    registry.register(HealthCollector(sampler))
+    metrics = generate_latest(registry).decode()
+    assert f'factory_horde_usable_score{{factory="example/factory",miner_hotkey="{member.miner_hotkey}"}}' in metrics
+    assert "example/renamed" not in metrics
 
 
 def test_http_lifecycle_needs_current_chain_and_reconciliation_and_expires(sampler: HealthSampler) -> None:
