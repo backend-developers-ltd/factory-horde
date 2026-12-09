@@ -38,7 +38,7 @@ services:
 
   validator:
     # The environment's published release, bumped via knowledge/validator.deploy.md (Procedure 2).
-    image: "ghcr.io/backend-developers-ltd/factory-horde-validator-${ENVIRONMENT:?}@sha256:ef32137fd9bb1555415cfc2cc5e6c54c977b456a5e098aa90e51ac7d51735b2a"
+    image: "ghcr.io/backend-developers-ltd/factory-horde-validator-${ENVIRONMENT:?}@sha256:b1348bac29797241147ff7248e0a385f3e553c95cc8f6b059710aa43f3343a4b"
     platform: linux/amd64
     restart: unless-stopped
     user: "${CONTAINER_UID:?}:${CONTAINER_GID:?}"
