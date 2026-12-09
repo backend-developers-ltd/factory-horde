@@ -13,7 +13,7 @@ RUNNER_IMAGE=ghcr.io/backend-developers-ltd/fh-miner-pipeline@sha256:... python3
 | `RUNNER_MINER_HOTKEY` | none | The default factory's miner: shown with the builds that run the default and written into their `task.json`. |
 | `RUNNER_DATA` | `runner/data` | Conversations and builds. One runner per folder: a second runner on the same folder stops at start without touching anything. |
 | `RUNNER_HOST`, `RUNNER_PORT` | `127.0.0.1`, `8080` | The runner has no authentication: only the facilitator's backend may reach it (see below). |
-| `RUNNER_TURN_SECONDS`, `RUNNER_BUILD_SECONDS` | `180`, `3600` | Time limits for a turn and a build. |
+| `RUNNER_TURN_SECONDS`, `RUNNER_BUILD_SECONDS` | `420`, `3600` | Time limits for a turn and a build. |
 | `RUNNER_MAX_BUILDS` | `2` | Builds that run at once; the rest wait. |
 
 Every host that can reach the runner's address can run turns and builds on its Claude subscription, and read or delete conversations and projects. A private address alone does not stop the other hosts on that network. When the facilitator's backend runs on another machine, also allow the port only from the backend's address with a firewall rule or security group, or reach the runner through an authenticated tunnel such as SSH or WireGuard.
@@ -84,7 +84,16 @@ A turn's status:
 { "status": "running", "deadline": "2026-12-03T11:15:00Z" }
 ```
 
-- `status` is `running`, `completed` or `failed`. `completed` adds `reply`, the factory's `reply.json` exactly as in the interview contract. `failed` adds `error`: the image that could not be got ready (`the factory image could not be prepared: …`) or turned out not to interview, the exit code, a missing or broken reply, a bad state folder, the time limit, the runner stopping, or a status that could not be saved. A failed turn, whatever the reason, leaves the kept state as it was, so it can simply be sent again.
+- `status` is `running`, `completed` or `failed`. `completed` adds `reply`, the factory's `reply.json` exactly as in the interview contract, with only the contract's fields. `failed` adds `error`: the image that could not be got ready (`the factory image could not be prepared: …`) or turned out not to interview, the exit code, a missing or broken reply, a bad state folder, the time limit, the runner stopping, or a status that could not be saved. A failed turn, whatever the reason, leaves the kept state as it was, so it can simply be sent again.
+- A question may carry `suggestions`, a list of strings, and `options`, answers with a picture that the customer can pick as cards:
+
+  ```json
+  "options": [
+    { "label": "Warm and handmade", "description": "Calm and homely.", "image": { "media_type": "image/jpeg", "data": "<base64>" } }
+  ]
+  ```
+
+  At most 6 options. `label` is required: not blank, at most 80 characters, and unique within the reply, since picking a card sends its label back as the customer's message. `description` is optional, at most 300 characters. `image` is optional: `media_type` is `image/jpeg`, `image/png` or `image/webp`, and `data` is standard base64, padded and without line breaks, of 1 byte to 512 KiB that start with that format's signature. Anything else inside an option or its image is dropped, and so are an empty `options` and `options` on a proposal. A broken option fails the turn with `reply.json breaks the contract: ` and the rule it broke; the error never repeats the factory's text.
 - `deadline` is fixed when the POST is accepted, and it is the one enforced: getting the image ready, copying the kept state and setting up the container's network count against it. If it passes before the container starts, the turn fails with the usual time-limit error and no container runs.
 
 A build's status:
@@ -107,7 +116,7 @@ A build's status:
 - `paid_with` says what pays for the build's inference, decided from the `PUT` request's `api_key` when the build is created: `runner` without a key (the runner's `CLAUDE_CODE_OAUTH_TOKEN`), `subscription_token` for a key starting with `sk-ant-oat`, `openrouter_key` for one starting with `sk-or-` and `api_key` for any other key. A repeated `PUT` never changes it, and it never holds the key itself. It is missing for a build whose saved `status.json` does not hold it.
 - `progress` is what the factory reported while it ran, in the order it printed it, and `[]` when it reported nothing. A factory reports progress by printing a line that is exactly one JSON object, `{"event": "progress", "text": "Planning the project"}`, on stdout or stderr; any other line only goes to `factory.log`, and so does a line longer than 64 KiB. `text` is stripped of surrounding whitespace and cut to 500 characters, and must not be empty; `time` is when the runner saw the line, in UTC like `deadline`. A build keeps at most 500 entries and ignores later progress lines. The runner reads the log about twice a second and saves new entries in `status.json` before a `GET` shows them, so they stay with the finished build and after a restart. Only builds have progress; turns do not.
 - A build delivers when the command exits 0 and `/output` holds at least one file, and plain files and folders only.
-- Nothing limits the size of a request, a reply, a state folder or a project. Besides the two time limits, only the limits on `progress` apply.
+- A turn's `reply.json` may be at most 8 MiB, room for six pictures in base64; a larger one fails the turn before the runner reads it. Nothing limits the size of a request, a state folder or a project. Besides the two time limits, only the limits on `progress` and on a reply's `options` apply.
 - Restarting or stopping the runner fails the turns and builds that were still waiting or running. Finished ones stay in `RUNNER_DATA`, so a turn's reply can still be fetched.
 - A build whose folder exists but whose status cannot be read keeps its ID: `PUT` answers 409 and the other calls 500 until the status reads again. A build's files are never replaced.
 
