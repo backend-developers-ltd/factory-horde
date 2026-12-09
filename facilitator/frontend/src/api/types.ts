@@ -76,12 +76,22 @@ export interface Money {
   currency: string;
 }
 
+/** An answer with a picture that a factory question offers; picking it sends its label as the customer's message. */
+export interface InterviewOption {
+  label: string;
+  description: string | null;
+  /** The picture's own address; null when the option has none. */
+  image_url: string | null;
+}
+
 export interface InterviewMessage {
   id: number;
   author: MessageAuthor;
   kind: MessageKind;
   text: string;
   suggestions: string[];
+  /** A question's answers with a picture, `[]` for any other message. */
+  options: InterviewOption[];
   is_current_proposal: boolean;
   created_at: Timestamp;
 }

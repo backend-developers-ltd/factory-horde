@@ -6,6 +6,7 @@ does. A runner change that breaks the facilitator fails these tests; the same re
 check that it still answers like the real one.
 """
 
+import base64
 import http.client
 import importlib.util
 import io
@@ -46,11 +47,13 @@ from facilitator.factory.values import (
     ConversationId,
     CustomerMessage,
     Factory,
+    FactoryOption,
     FactoryProposal,
     FactoryQuestion,
     FactoryReadiness,
     FactoryReadinessStatus,
     InterviewTurn,
+    OptionImage,
     PaidWith,
     RunnerBuildStatus,
 )
@@ -83,6 +86,31 @@ PROPOSAL = FactoryProposal(
     estimated_cost=None,
 )
 SPECIFICATION = "# Maple Street Bakery\n\nOpening hours.\n"
+# a picture as a factory writes it: the first bytes of a JPEG file, then some of the picture
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00warm front page"
+LOOKS_REPLY = {
+    "version": 1,
+    "kind": "question",
+    "text": "Which of these feels most like your bakery?",
+    "suggestions": ["Warm and handmade", "Plain", "Show me others"],
+    "options": [
+        {
+            "label": "Warm and handmade",
+            "description": "Calm and homely.",
+            "image": {"media_type": "image/jpeg", "data": base64.b64encode(JPEG).decode(), "alt": "a page"},
+            "url": "https://example.com",
+        },
+        {"label": "Plain"},
+    ],
+}
+LOOKS = FactoryQuestion(
+    text="Which of these feels most like your bakery?",
+    suggestions=("Warm and handmade", "Plain", "Show me others"),
+    options=(
+        FactoryOption(label="Warm and handmade", description="Calm and homely.", image=OptionImage("image/jpeg", JPEG)),
+        FactoryOption(label="Plain", description=None, image=None),
+    ),
+)
 # an image besides the runner's default, which the fake `docker` knows as `OTHER_ID`
 OTHER_IMAGE = "ghcr.io/example/other-factory@sha256:" + "1" * 64
 OTHER_ID = "second"
@@ -300,6 +328,75 @@ def test_an_interview_keeps_the_factorys_state_while_the_history_is_unchanged(co
             {"role": "customer", "text": ANSWER.text},
         ],
     }
+
+
+def test_options_reach_the_facilitator_with_their_pictures_and_go_back_without_them(contact, real_runner, fake_docker):
+    fake_docker.plan_turn(files={"/output/reply.json": LOOKS_REPLY})
+    looks = contact.next_interview_reply(CONVERSATION, turn(BRIEF))
+    fake_docker.plan_turn(files={"/output/reply.json": PROPOSAL_REPLY})
+    with serving(FakeRunner(factory_outcomes=[LOOKS_REPLY])) as fake_runner_url:
+        looks_from_the_fake = contact_for(fake_runner_url).next_interview_reply(CONVERSATION, turn(BRIEF))
+
+    contact.next_interview_reply(CONVERSATION, turn(BRIEF, looks, CustomerMessage("Plain")))
+
+    assert (looks, looks_from_the_fake) == (LOOKS, LOOKS)
+    assert real_runner.conversation_sent(CONVERSATION)["messages"][1] == {
+        "role": "factory",
+        "kind": "question",
+        "text": LOOKS_REPLY["text"],
+        "suggestions": LOOKS_REPLY["suggestions"],
+        "options": [{"label": "Warm and handmade", "description": "Calm and homely."}, {"label": "Plain"}],
+    }
+
+
+def _looks_with(*options: object) -> dict[str, object]:
+    return {**LOOKS_REPLY, "options": list(options)}
+
+
+def _looks_with_image(media_type: str, data: str) -> dict[str, object]:
+    return _looks_with({"label": "Warm", "image": {"media_type": media_type, "data": data}})
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _looks_with(*({"label": f"{index}"} for index in range(7))),
+        {**LOOKS_REPLY, "options": "Warm"},
+        _looks_with("Warm"),
+        _looks_with({"label": " "}),
+        _looks_with({"label": "x" * 81}),
+        _looks_with({"label": "Warm"}, {"label": "Warm"}),
+        _looks_with({"label": "Warm", "description": "d" * 301}),
+        _looks_with_image("image/svg+xml", base64.b64encode(b"<svg/>").decode()),
+        _looks_with_image("image/png", "iVBORw0KGgo"),
+        _looks_with_image("image/png", ""),
+        _looks_with_image("image/png", base64.b64encode(JPEG).decode()),
+    ],
+    ids=[
+        "seven",
+        "not-a-list",
+        "not-an-object",
+        "blank-label",
+        "long-label",
+        "same-label",
+        "long-description",
+        "svg",
+        "unpadded-base64",
+        "empty-image",
+        "jpeg-called-png",
+    ],
+)
+def test_the_fake_runner_fails_a_turn_with_broken_options_like_the_real_one(contact, fake_docker, reply):
+    fake_docker.plan_turn(files={"/output/reply.json": reply})
+
+    with pytest.raises(FactoryTurnFailedError) as real:
+        contact.next_interview_reply(CONVERSATION, turn(BRIEF))
+    with serving(FakeRunner(factory_outcomes=[reply])) as fake_runner_url:
+        with pytest.raises(FactoryTurnFailedError) as fake:
+            contact_for(fake_runner_url).next_interview_reply(CONVERSATION, turn(BRIEF))
+
+    assert str(real.value).startswith("reply.json breaks the contract: ")
+    assert str(fake.value) == str(real.value)
 
 
 def test_a_finish_turn_returns_a_proposal(contact, fake_docker):

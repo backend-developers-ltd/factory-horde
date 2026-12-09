@@ -14,8 +14,8 @@ part of its conversation, and a build's status shows the factory it named, else 
 scripted factory answers it:
 
 - Interview: each turn takes `reply_duration`; the factory asks three generic questions with suggested
-  answers, then proposes a plan, at once after `finish`. Tests can queue other outcomes of the factory's
-  run in `factory_outcomes`.
+  answers, the second one also with options that carry a picture, then proposes a plan, at once after `finish`.
+  Tests can queue other outcomes of the factory's run in `factory_outcomes`.
 - Build: running from the start, completed after `build_duration` with an archive holding `README.md`
   and `index.html`, or failed with `build_error` when that is set. Over the build's run the factory prints
   the progress lines of `progress_steps`, which the fake reports with the real runner's limits.
@@ -24,14 +24,18 @@ Every answer's `Date` header is the runner's own time, as `BaseHTTPRequestHandle
 """
 
 import argparse
+import base64
+import binascii
 import email.utils
 import io
 import json
 import re
+import struct
 import threading
 import time
 import uuid
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -46,12 +50,21 @@ QUESTIONS = (
         "What should visitors be able to do in your application?",
         ["Read about us", "Get in touch", "Buy something"],
     ),
-    ("How should it look and feel?", ["Simple and clean", "Warm and friendly", "Bold and colourful"]),
+    (
+        "How should it look and feel?",
+        ["Simple and clean", "Warm and friendly", "Bold and colourful", "Show me others"],
+    ),
     ("Is there anything it must not do?", ["No, that's all", "Nothing comes to mind"]),
+)
+# the options of the second question: label, description, and the colours of the page's header and body in its picture
+LOOKS = (
+    ("Simple and clean", "Lots of white space and plain, dark letters.", (40, 40, 40), (250, 250, 250)),
+    ("Warm and friendly", "Soft cream and brown, like a corner bakery.", (120, 72, 40), (246, 232, 210)),
+    ("Bold and colourful", "Strong colours and big headings.", (200, 30, 90), (255, 214, 0)),
 )
 APP_TYPE_NAMES = {"static_website": "a static website", "full_stack_web_app": "a full-stack web app"}
 # the real runner's defaults for RUNNER_TURN_SECONDS and RUNNER_BUILD_SECONDS
-TURN_SECONDS = 180
+TURN_SECONDS = 420
 BUILD_SECONDS = 3_600
 FACTORY = {"miner_hotkey": None, "image": "fake-factory:dev"}
 # the image references a request may name, and the real runner's answers to a malformed one
@@ -73,6 +86,18 @@ PROGRESS_STEPS = (
 # the real runner's limits on a build's progress
 MAX_PROGRESS_ENTRIES = 500
 MAX_PROGRESS_TEXT_LENGTH = 500
+# the real runner's limits on a reply and a question's options, and the first bytes of each picture format
+MAX_REPLY_BYTES = 8 * 1024 * 1024
+MAX_OPTIONS = 6
+MAX_LABEL = 80
+MAX_DESCRIPTION = 300
+MAX_IMAGE_BYTES = 512 * 1024
+SIGNATURES: dict[str, Callable[[bytes], bool]] = {
+    "image/jpeg": lambda data: data.startswith(b"\xff\xd8\xff"),
+    "image/png": lambda data: data.startswith(b"\x89PNG\r\n\x1a\n"),
+    "image/webp": lambda data: data.startswith(b"RIFF") and data[8:12] == b"WEBP",
+}
+BROKEN = "reply.json breaks the contract"
 # the real runner reads a key with SUBSCRIPTION_TOKEN_PREFIX as a Claude subscription token, one with
 # OPENROUTER_KEY_PREFIX as an OpenRouter API key and any other as an API key
 SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
@@ -574,6 +599,9 @@ def _checked_reply(reply: Document, finish: bool) -> Document:
     Raises:
         _BrokenReply: The reply breaks the interview contract.
     """
+    # the real runner measures reply.json on disk, which the factory writes as JSON too
+    if len(json.dumps(reply).encode()) > MAX_REPLY_BYTES:
+        raise _BrokenReply("reply.json is larger than 8 MiB")
     version, kind, text = reply.get("version"), reply.get("kind"), reply.get("text")
     if version != 1 or type(version) is not int or not isinstance(text, str) or not text.strip():
         raise _BrokenReply("reply.json breaks the contract")
@@ -586,6 +614,9 @@ def _checked_reply(reply: Document, finish: bool) -> Document:
             if not isinstance(suggestions, list) or not all(isinstance(item, str) for item in suggestions):
                 raise _BrokenReply("reply.json breaks the contract")
             kept["suggestions"] = suggestions
+        options = reply.get("options")
+        if options is not None and options != []:
+            kept["options"] = _checked_options(options)
     elif kind == "proposal":
         specification = reply.get("specification")
         if not isinstance(specification, str) or not specification.strip():
@@ -596,13 +627,72 @@ def _checked_reply(reply: Document, finish: bool) -> Document:
     return kept
 
 
+def _checked_options(options: object) -> list[Document]:
+    """A question's options with only the contract's fields, checked as the real runner checks them.
+
+    Raises:
+        _BrokenReply: An option breaks the contract.
+    """
+    if not isinstance(options, list) or len(options) > MAX_OPTIONS:
+        raise _BrokenReply(f"{BROKEN}: options must be a list of at most {MAX_OPTIONS}")
+    kept: list[Document] = []
+    for option in options:
+        if not isinstance(option, dict):
+            raise _BrokenReply(f"{BROKEN}: every option must be an object")
+        label = option.get("label")
+        if not isinstance(label, str) or not label.strip() or len(label) > MAX_LABEL:
+            raise _BrokenReply(f"{BROKEN}: every option needs a label of at most {MAX_LABEL} characters")
+        if any(other["label"] == label for other in kept):
+            raise _BrokenReply(f"{BROKEN}: option labels must be unique")
+        checked: Document = {"label": label}
+        description = option.get("description")
+        if description is not None:
+            if not isinstance(description, str) or len(description) > MAX_DESCRIPTION:
+                raise _BrokenReply(
+                    f"{BROKEN}: an option's description must be text of at most {MAX_DESCRIPTION} characters"
+                )
+            checked["description"] = description
+        image = option.get("image")
+        if image is not None:
+            checked["image"] = _checked_image(image)
+        kept.append(checked)
+    return kept
+
+
+def _checked_image(image: object) -> Document:
+    """An option's image with only media_type and data, as the real runner checks it.
+
+    Raises:
+        _BrokenReply: The image breaks the contract.
+    """
+    fields = image if isinstance(image, dict) else {}
+    media_type, data = fields.get("media_type"), fields.get("data")
+    if not isinstance(media_type, str) or media_type not in SIGNATURES:
+        raise _BrokenReply(f"{BROKEN}: an option's image must be a JPEG, PNG or WebP")
+    bad_data = f"{BROKEN}: an option's image data must be valid base64"
+    if not isinstance(data, str):
+        raise _BrokenReply(bad_data)
+    try:
+        picture = binascii.a2b_base64(data, strict_mode=True)
+    except ValueError:
+        raise _BrokenReply(bad_data) from None
+    if not 0 < len(picture) <= MAX_IMAGE_BYTES:
+        raise _BrokenReply(f"{BROKEN}: an option's image must be 1 byte to 512 KiB")
+    if not SIGNATURES[media_type](picture):
+        raise _BrokenReply(f"{BROKEN}: an option's image is not of its media_type")
+    return {"media_type": media_type, "data": data}
+
+
 def _scripted_reply(conversation: Document) -> Document:
     customer_texts = [message["text"] for message in conversation["messages"] if message["role"] == "customer"]
     answers = len(customer_texts) - 1
     if conversation.get("finish") is True or answers >= len(QUESTIONS):
         return _proposal(conversation.get("app_type"), customer_texts)
     text, suggestions = QUESTIONS[answers]
-    return {"version": 1, "kind": "question", "text": text, "suggestions": suggestions}
+    question: Document = {"version": 1, "kind": "question", "text": text, "suggestions": suggestions}
+    if answers == 1:
+        question["options"] = LOOK_OPTIONS
+    return question
 
 
 def _proposal(app_type: object, customer_texts: list[str]) -> Document:
@@ -619,6 +709,41 @@ def _proposal(app_type: object, customer_texts: list[str]) -> Document:
         "## Not included\n\n- Anything the brief and the answers do not mention\n"
     )
     return {"version": 1, "kind": "proposal", "text": f"{product} for {name}.", "specification": specification}
+
+
+def _page_picture(header: tuple[int, int, int], body: tuple[int, int, int]) -> bytes:
+    """A 1280 × 800 PNG of a page: a coloured header band over a body of another colour, with two text-like bars."""
+    width, height = 1280, 800
+
+    def row(*bands: tuple[int, tuple[int, int, int]]) -> bytes:
+        pixels = b"".join(bytes(colour) * length for length, colour in bands)
+        return b"\x00" + pixels + bytes(body) * (width - len(pixels) // 3)
+
+    plain, header_row = row(), row((width, header))
+    heading, text = row((96, body), (560, header)), row((96, body), (880, header))
+    rows = [header_row] * 120 + [plain] * 120 + [heading] * 56 + [plain] * 48
+    rows += ([text] * 14 + [plain] * 22) * 12
+    rows += [plain] * (height - len(rows))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+LOOK_OPTIONS = [
+    {
+        "label": label,
+        "description": description,
+        "image": {"media_type": "image/png", "data": base64.b64encode(_page_picture(header, body)).decode()},
+    }
+    for label, description, header, body in LOOKS
+]
 
 
 def _archive() -> bytes:

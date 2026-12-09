@@ -1,8 +1,11 @@
 """The web client's API; every view delegates to a domain service and returns the resulting state."""
 
+import io
 from uuid import UUID
 
-from django.http import HttpResponseBase, JsonResponse
+from csp.constants import NONE
+from csp.decorators import csp
+from django.http import FileResponse, HttpResponseBase, JsonResponse
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
@@ -18,7 +21,7 @@ from facilitator.builds.downloads import archive_response
 from facilitator.builds.models import Build
 from facilitator.chain.selection import chain_overview
 from facilitator.core.identifiers import ShareToken
-from facilitator.projects import editing, interview, lifecycle
+from facilitator.projects import conversation, editing, interview, lifecycle
 from facilitator.projects.models import Project
 from facilitator.projects.state import ProjectState
 from facilitator.scores import reports
@@ -45,6 +48,15 @@ ARCHIVE_NOT_AVAILABLE = "The application files are not available."
 UNKNOWN_SHARE_LINK = "No build has this link."
 NO_CHAIN = "This facilitator follows no chain."
 OTHER_VALIDATOR = "This token belongs to another validator."
+NO_SUCH_PICTURE = "Your conversation has no such picture."
+# An option's picture is untrusted bytes from a miner's image: it may be shown only as the picture it claims to be.
+# Its policy lets it load nothing and run nothing even when opened on its own, and it never changes, so the
+# visitor's browser may keep it.
+OPTION_IMAGE_POLICY = {"default-src": [NONE], "frame-ancestors": [NONE], "sandbox": True}
+OPTION_IMAGE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "private, max-age=31536000, immutable",
+}
 
 
 class PublicView(APIView):
@@ -154,6 +166,23 @@ class InterviewRetryView(PublicView):
         project_id = require_session_project_id(request)
         interview.retry(project_id)
         return project_response(request, project_id)
+
+
+class InterviewOptionImageView(PublicView):
+    """The picture of an option in the session's own conversation, with exactly its stored media type."""
+
+    @method_decorator(csp(OPTION_IMAGE_POLICY))
+    def get(self, request: Request, version: str, option_id: int) -> HttpResponseBase:
+        picture = conversation.option_picture(require_session_project_id(request), option_id)
+        if picture is None:
+            raise NotFound(NO_SUCH_PICTURE)
+        # Streamed, so that ConditionalGetMiddleware gives it no ETag: it would answer a revalidation with a new 304
+        # response, which loses the policy set here and gets the site-wide one, and browsers keep the headers of a
+        # 304 for the cached picture.
+        response = FileResponse(io.BytesIO(picture.data), content_type=picture.media_type)
+        for header, value in OPTION_IMAGE_HEADERS.items():
+            response[header] = value
+        return response
 
 
 class ProjectBuildView(PublicView):

@@ -8,6 +8,7 @@ from facilitator.builds.models import LOCKING_STATUSES, Build
 from facilitator.core.errors import ConflictError
 
 from .brief import Brief
+from .conversation import options_without_pictures
 from .models import Author, InterviewStatus, Message, MessageKind, Project, Step
 
 ADDITIONAL_DETAILS_HEADING = "## Additional details from the customer"
@@ -50,7 +51,7 @@ class ProjectState:
         return cls(
             project=project,
             # only the current proposal's specification is ever read, and superseded ones can be large
-            messages=tuple(project.messages.defer("specification")),
+            messages=tuple(project.messages.defer("specification").prefetch_related(options_without_pictures())),
             latest_build=project.builds.order_by("-created_at").first(),
         )
 
