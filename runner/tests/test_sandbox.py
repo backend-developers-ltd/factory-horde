@@ -84,6 +84,10 @@ class SandboxTests(RunnerCase):
         self.assertLess(calls.index(create), calls.index(["start", "--attach", "--interactive", sandbox.proxy]))
         self.assertEqual(create[create.index("--network") + 1], sandbox.egress)
         self.assertIn(f"{SUBSCRIPTION_PROXY.caddyfile}:/etc/caddy/Caddyfile:ro", create)
+        # Exactly one secret, the token: the runner has no image key to hand over.
+        self.assertTrue(
+            create[-1].startswith(f"read -r {SUBSCRIPTION_PROXY.variable} && export {SUBSCRIPTION_PROXY.variable} &&")
+        )
         self.assertEqual(self.proxy_record(sandbox.proxy), {"sha256": sha256("runner-token"), "exposed": False})
         self.assertFalse(any("runner-token" in argument for call in calls for argument in call))
         self.assertFalse((self.fake / "token-variable-seen").exists())
@@ -123,6 +127,23 @@ class SandboxTests(RunnerCase):
                 self.assertNotIn(key, json.dumps(self.call("GET", f"/builds/{build_id}")[1]))
                 self.assertNotIn(key, self.log.getvalue())
                 self.assertEqual(self.log_count(event="build_started", build=build_id, paid_by="customer"), 1)
+
+    def test_only_the_openrouter_proxy_forwards_images(self):
+        text = OPENROUTER_PROXY.caddyfile.read_text()
+        # Exactly this method and path; the 404 catch-all stays last, so anything else under /v1/images gets it.
+        self.assertIn("\t@images {\n\t\tmethod POST\n\t\tpath /v1/images\n\t}\n", text)
+        route = text[text.index("handle @images {") :]
+        route = route[: route.index("\n\t}\n")]
+        self.assertIn("rewrite * /api{uri}", route)
+        self.assertIn("reverse_proxy https://openrouter.ai {", route)
+        self.assertIn("header_up Host openrouter.ai", route)
+        self.assertIn("header_up -x-api-key", route)
+        self.assertIn(f'header_up Authorization "Bearer {{env.{OPENROUTER_PROXY.variable}}}"', route)
+        self.assertLess(text.index("handle @images {"), text.index("\thandle {\n\t\trespond 404"))
+        self.assertTrue(text.rstrip().endswith("handle {\n\t\trespond 404\n\t}\n}"))
+        for kind in (SUBSCRIPTION_PROXY, API_KEY_PROXY):
+            with self.subTest(kind.caddyfile.name):
+                self.assertNotIn("/v1/images", kind.caddyfile.read_text())
 
     def test_build_without_a_key_uses_the_shared_proxy(self):
         self.start()

@@ -53,7 +53,7 @@ SUBSCRIPTION_PROXY = ProxyKind(HERE / "Caddyfile", "CLAUDE_CODE_OAUTH_TOKEN")
 # Holds a customer's Claude Console API key, sent upstream as `x-api-key`.
 API_KEY_PROXY = ProxyKind(HERE / "api-key.Caddyfile", "ANTHROPIC_API_KEY")
 # Holds a customer's OpenRouter API key, sent as `Authorization: Bearer` to OpenRouter's Anthropic-compatible
-# endpoint.
+# endpoint and to its Image API, the only proxy with an image route.
 OPENROUTER_PROXY = ProxyKind(HERE / "openrouter.Caddyfile", "OPENROUTER_API_KEY")
 # Claude subscription tokens from `claude setup-token` start with this and OpenRouter API keys with
 # OPENROUTER_KEY_PREFIX; any other key is a Claude Console API key.
