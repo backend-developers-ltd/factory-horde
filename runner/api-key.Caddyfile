@@ -1,5 +1,6 @@
 # A build's own inference proxy, for a customer who pays with a Claude Console API key: the routes of the
-# runner's Caddyfile, but the key goes upstream as x-api-key instead of a subscription token.
+# runner's Caddyfile, but the key goes upstream as x-api-key instead of a subscription token. Images are paid with
+# the runner's image key, as in the Caddyfile.
 {
 	admin off
 	auto_https off
@@ -18,6 +19,21 @@
 			header_up anthropic-beta "\s*oauth-[0-9-]+\s*(,|$)" ""
 			header_up anthropic-beta ",\s*$" ""
 			flush_interval -1
+		}
+	}
+	# OpenRouter's Image API, exactly POST /v1/images, and only while the proxy holds an image key: without one it
+	# answers 404, like any unknown path, which tells the factory that this proxy makes no images.
+	@images {
+		method POST
+		path /v1/images
+		expression `{env.OPENROUTER_API_KEY} != ""`
+	}
+	handle @images {
+		rewrite * /api{uri}
+		reverse_proxy https://openrouter.ai {
+			header_up Host openrouter.ai
+			header_up -x-api-key
+			header_up Authorization "Bearer {env.OPENROUTER_API_KEY}"
 		}
 	}
 	handle {
