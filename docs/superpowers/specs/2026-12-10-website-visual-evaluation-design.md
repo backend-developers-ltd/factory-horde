@@ -82,6 +82,39 @@ Four fixture sites for one bakery brief live in `localnet/fixtures/behavioral/vi
 
 The selection stage determines which checklist questions are used at all, and the user sees its numbers before anything further is built. If no usable set remains for a criterion, the choices are to reword and select again, to decide that criterion by script only, or to drop it; if the vision part fails altogether, the visual score falls back to the scripted checks and comparison against fixed reference pages becomes the next candidate. The tolerance gates the visual criteria; the tool also reports the spread of the whole score, whose functional part still comes from the adaptive agent.
 
+## A scoring round, step by step
+
+The intended end state. Steps 7 to 11 are new; the rest is existing behaviour.
+
+Round setup and build:
+
+1. Admission: the validator freezes every task's brief and requirements (including tagged visual ones and any weights), the judge model, the judge image and the deadlines.
+2. Discovery: it reads the miners' commitments to find their factory images.
+3. Generation: the executor runs every factory on every task in its own container with access only to the model proxy; each factory writes its project.
+4. Stop: factories are stopped and the stop is confirmed; late output does not count.
+
+Judging, once per miner and task:
+
+5. Start: the executor starts a judge controller and a separate networkless sandbox holding the submitted project.
+6. Intake: the judge reads the frozen inputs and checks the project files; an unsafe or empty project is an invalid submission.
+7. Audit: the fixed script finds `index.html`, serves the site, renders it with pinned settings at desktop and mobile widths, measures defects and image presence, and saves three screenshots.
+8. Screenshots: the three screenshots are copied out of the sandbox and retained.
+9. Checklist: the judge model answers the selected yes/no questions five times, each time from the same prompt, brief and screenshots.
+10. Majority: each question is decided by the majority of the five answers.
+11. Visual verdicts: fixed rules give met, partial or unmet for rendering, layout, finish and imagery; script findings can cap or override the checklist.
+12. Other requirements: the adaptive agent tests the untagged requirements as today.
+13. Score: all verdicts are merged in the frozen order and averaged, with weights where the task sets them.
+14. Records: the judge writes the review, the report and all evidence, including every checklist answer.
+
+A site that is missing, blank or hangs the browser gets its visual requirements unmet. A judge-side failure (browser, sandbox or model) makes that evaluation unavailable and gives the miner no score. A task without visual tags skips steps 7 to 11 entirely.
+
+After judging:
+
+15. Verification: the validator checks each report's identity, requirement order, arithmetic, judge model and judge image before accepting the score.
+16. Round score: a miner's round score is the mean of its task scores; a miner without an accepted score for every task is left out of that round.
+17. Weights: the newest completed round sets the weights, 90/10 in favour of the winner.
+18. Dashboard: if configured, the round's scores are sent to the facilitator's public dashboard.
+
 ## Out of scope
 
 Comparison against fixed reference pages, a human-rated calibration set, a second judge family, per-brief rubrics, judge-selected routines for non-website tasks, validator-side validation of tags, and giving factories a way to obtain real images.

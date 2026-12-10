@@ -12,6 +12,68 @@
 
 ---
 
+## Start here (handoff from the planning session of 2026-12-10)
+
+This plan was written in one session and is executed in another. Everything a new session needs is in this file, the design document and the research report; nothing depends on the earlier conversation.
+
+### State of the work
+
+- Branch `website-visual-evaluation` exists locally only (not pushed), based on `master` at `3f8145c`. It contains the design document, this plan and its `.tasks.json`. No implementation has started; every task is pending.
+- Check before starting: `git branch --show-current` prints `website-visual-evaluation` and `git status --short` shows only untracked files.
+- Untracked files that belong to the user and stay untracked and untouched: `docs/software-factory-*.md`, `tasks/`, `reports/`, `research_notes/`. Task 1 adds `reports/visual-fixtures/`, also untracked.
+- Local tools confirmed on this machine: Docker 28.5.1, `uv`, the `claude` CLI.
+
+### Read in this order
+
+1. `docs/superpowers/specs/2026-12-10-website-visual-evaluation-design.md`: the design, including "A scoring round, step by step" for the intended end state.
+2. This plan: "Background and decisions", "Execution and models", then the tasks in order.
+3. Only when a question about a method comes up: `reports/Website visual quality evaluation methods.md` (research with sources and an addendum that cross-checks `reports/Website visual quality evaluation methods (Codex).md`); the detailed notes are in `research_notes/Website visual quality evaluation methods/`.
+4. `AGENTS.md`, `judge/README.md` and `knowledge/guidelines.coding-and-qa.md` for the repository's own rules, as for any work here.
+
+### Decisions the user has taken (do not reopen them)
+
+- Scripts decide defects and image presence; the vision model decides appeal in coarse tiers on identical screenshots. Aesthetics formulas, Lighthouse scores and learned scorers such as UIClip are not used.
+- Judging the same output again must give the same or a sufficiently similar score. This is tested on fixture sites that include a deliberately mediocre one, so that the score is neither perfect nor zero.
+- The checklist questions are not assumed to work: Task 4 selects them by measurement, and the user decides on the result.
+- The user inspects screenshots of the fixture sites and confirms their classification before anything is built on them (Task 1).
+- Three screenshots per site (desktop first screen, mobile first screen, desktop second screen). Five were offered and declined.
+- The routine runs only for tasks whose requirements carry `[visual-v1:…]` tags, set by the task author and frozen at admission. The judge does not decide per submission whether to run it, and no general routine framework is built.
+- Imagery means SVG or CSS graphics written by the factory, or assets bundled in the factory image. Factories and the judge sandbox have no internet access (verified in `executor/executor.py`, `runner/sandbox.py` and by a local Docker test).
+- Requirements are averaged equally for now; weights become configurable (Task 8).
+- No real factory outputs from Refinery are used in Task 4 for now.
+- Models for the implementation: Fable coordinates; Opus or Sonnet do subtasks that need little thinking (see "Execution and models").
+
+### Inputs still needed from the user
+
+| When | What |
+|---|---|
+| End of Task 1 | Confirmation of each fixture site's class from the screenshots |
+| Before Task 4 Step 4 | The judge model Refinery uses. `JUDGE_MODEL` is empty in `refinery/validator.env.example`, which means the image default `sonnet`; the live setting was not checked. Ask, and use `sonnet` if the user has no other answer |
+| Before Task 4 Step 4 | Agreement to spend about 280 model calls on the user's Claude login on this machine (80 for selection, 200 for confirmation). The planning session hit the five-hour usage limit once; offer to split the runs |
+| Task 4 Step 5 | A decision on the selection table, in particular for any criterion with fewer than three kept questions |
+| After the pull request | The live localnet behavioral round and the Refinery rollout. Image builds on `deploy-build-*` are triggered by the user, not by Claude |
+
+### Where this plan is least certain
+
+All code in this plan was written without being run. Treat it as a strong draft: keep the interfaces, names and acceptance criteria, and fix the code where a test or a type check shows it is wrong. Known weak points:
+
+- `judge/site_audit.py` (Task 2): the CDP calls for the isolated world (`Page.getFrameTree`, `Page.createIsolatedWorld`, `Runtime.evaluate` with `contextId`) and running axe-core inside it are untested with Playwright 1.65.3. If the isolated world cannot be made to work, say so to the user before falling back to `page.evaluate`, because that weakens the protection against page scripts.
+- The fixtures (Task 1) are expected to need tuning so that each triggers exactly its planted defect classes (Task 2 Step 7). Change the HTML, not the thresholds, and capture changed sites again for the user if their look changes.
+- Whether a screenshot of an image-heavy page stays under the 2 MiB view limit is unmeasured; the half-scale fallback in `shoot` covers it.
+- `uv add --dev playwright==1.65.3` in `validator/` must respect that project's `exclude-newer` rule; if it refuses, type-check `judge/site_audit.py` another way and tell the user instead of relaxing the rule.
+- The axe-core version (`4.14.1`) comes from research notes; confirm it with `npm view` (Task 2 Step 6).
+- Test snippets refer to helpers by assumed names: `claude.arguments()` for `FakeClaude` (Task 3), `IDENTITY` in `validator/tests/test_records.py` (Task 8), the exception type that propagates from an interrupted model call and exit status 75 for an unavailable review (Task 5). Read the neighbouring tests and adapt.
+- `localnet/check_behavioral.py` was read only up to the per-member loop; find the exact insertion points when implementing Task 7, and check whether a test file for the checker already exists.
+- The tolerance of Task 4 gates the visual criteria only. The functional requirements are still graded by the adaptive agent, whose consistency this work does not change; the tool does not measure it.
+
+### Working rules worth repeating
+
+- Never push to `master`; confirm the branch before any push; one pull request against `master` at the end (Task 9).
+- Commits have a short title, no body and no `Co-Authored-By`.
+- Markdown files have no hard line breaks inside paragraphs.
+- Edit this plan and other Markdown with the file editing tools, not with shell heredocs: text containing backticks is executed by the shell when a heredoc ends early.
+- When a task is done, set its status in `docs/superpowers/plans/2026-12-10-website-visual-evaluation.md.tasks.json`.
+
 ## Background and decisions
 
 - The application sandbox runs the judge image itself (`executor/executor.py:1008-1050`), networkless, with `/submission` read-only and `/tmp` writable. Captured stdout is limited to 16 KiB (`CAPTURE_LIMIT`), a viewed PNG to 2 MiB and 8000 px per side.
