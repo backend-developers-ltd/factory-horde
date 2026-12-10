@@ -30,7 +30,7 @@ PYTHON = str(Path(sys.executable).resolve())
 @pytest.fixture
 def source(tmp_path: Path) -> Path:
     source = tmp_path / "source"
-    for name in (*release.ASSETS, release.MANIFEST):
+    for name in (*release.SOURCE_FILES, release.MANIFEST, release.MINER_MANIFEST):
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / name, target)
@@ -190,7 +190,7 @@ def test_repository_manifest_matches_committed_asset_bytes() -> None:
 def test_one_resolved_revision_supplies_every_asset(source: Path, releases: Releases, tmp_path: Path) -> None:
     repository = tmp_path / "configuration"
     repository.mkdir()
-    git(repository, "init", "--quiet", "--initial-branch", "deploy-config-candidate")
+    git(repository, "init", "--quiet", "--initial-branch", "deploy-validator-candidate")
     git(repository, "commit", "--quiet", "--allow-empty", "--message", "release")
     revision = git(repository, "rev-parse", "HEAD")
     releases.publish(revision, source)
@@ -201,7 +201,7 @@ def test_one_resolved_revision_supplies_every_asset(source: Path, releases: Rele
             git(repository, "commit", "--quiet", "--allow-empty", "--message", "next release")
 
     releases.on_request = push
-    selection = release.Selection("deploy-config-candidate", releases.url, git_url=str(repository))
+    selection = release.Selection("deploy-validator-candidate", releases.url, git_url=str(repository))
     selected, _ = release.stage_release(selection, tmp_path / "stage")
     assert selected == revision and git(repository, "rev-parse", "HEAD") != revision
     assert sorted(releases.requests) == sorted(f"/{revision}/{name}" for name in (release.MANIFEST, *release.ASSETS))
@@ -254,6 +254,48 @@ def test_validation_failures_leave_installed_executor_untouched(source: Path, tm
     assert installed.read_bytes() == b"original installed executor\n"
     assert installed.stat().st_ino == before.st_ino and installed.stat().st_mtime_ns == before.st_mtime_ns
     assert not list(destination.glob(".release-*"))
+
+
+@pytest.mark.parametrize(
+    ("role", "accepted", "refused"),
+    [
+        (release.VALIDATOR, ["deploy-validator-refinery", "deploy-config-production"], ["deploy-miner-refinery"]),
+        (release.MINER, ["deploy-miner-refinery"], ["deploy-validator-refinery", "deploy-config-refinery"]),
+    ],
+)
+def test_each_role_follows_only_its_own_branches(
+    role: release.Role, accepted: list[str], refused: list[str], tmp_path: Path
+) -> None:
+    repository = tmp_path / "configuration"
+    repository.mkdir()
+    git(repository, "init", "--quiet")
+    git(repository, "commit", "--quiet", "--allow-empty", "--message", "release")
+    revision = git(repository, "rev-parse", "HEAD")
+    for branch in (*accepted, *refused):
+        git(repository, "branch", branch)
+    for branch in accepted:
+        selection = release.Selection(branch, "https://releases.invalid", git_url=str(repository))
+        assert selection.resolve(role) == (f"https://releases.invalid/{revision}", revision)
+    for branch in refused:
+        with pytest.raises(release.ReleaseError, match="Select a full commit SHA"):
+            release.Selection(branch, git_url=str(repository)).resolve(role)
+
+
+@pytest.mark.parametrize("role", [release.VALIDATOR, release.MINER])
+def test_rendering_pins_the_release_image_in_the_installed_compose_file(
+    role: release.Role, source: Path, tmp_path: Path
+) -> None:
+    repository_path = next(name for name, installed in role.assets.items() if installed == role.compose)
+    staged = tmp_path / "stage" / role.compose
+    staged.parent.mkdir(parents=True)
+    shutil.copyfile(source / repository_path, staged)
+    reference = f"{release.REGISTRY}/{role.image}@sha256:" + "a" * 64
+    release.render_image(staged, role, reference)
+    content = staged.read_text()
+    assert f'image: "{reference}"' in content and role.placeholder not in content
+    # A rendered file has no placeholder left, so a second rendering is refused.
+    with pytest.raises(release.ReleaseError, match="exactly once"):
+        release.render_image(staged, role, reference)
 
 
 def test_atomic_replacement_keeps_open_old_file_and_no_change_preserves_inode(tmp_path: Path) -> None:
@@ -559,7 +601,7 @@ def test_update_command_hands_off_to_the_selected_updater(source: Path, tmp_path
     assert sorted(path.name for path in directory.iterdir()) == ["installation.json"]
 
 
-# registry:3.1.3. Judges are pushed to it the way publish-judge.yml pushes them to GHCR.
+# registry:3.1.3. Release images are pushed to it the way the deploy workflows push them to GHCR.
 REGISTRY_IMAGE = "docker.io/library/registry@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469"
 
 
@@ -569,13 +611,13 @@ def docker(*args: str) -> str:
 
 @pytest.fixture(scope="module")
 def registry() -> Generator[str]:
-    """A real image registry on loopback; yields the judge repository in it.
+    """A real image registry on loopback; yields the owner the release images are pushed under.
 
     Raises:
         OSError: The registry did not start answering in time.
     """
     if os.environ.get("FH_REGISTRY_TEST") != "1":
-        pytest.skip("Set FH_REGISTRY_TEST=1 to test the judge lookup against a local registry in Docker")
+        pytest.skip("Set FH_REGISTRY_TEST=1 to test release image lookups against a local registry in Docker")
     name = f"fh-test-registry-{os.getpid()}"
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -594,27 +636,27 @@ def registry() -> Generator[str]:
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(0.2)
-        yield f"{address}/backend-developers-ltd/factory-horde-judge"
+        yield f"{address}/backend-developers-ltd"
     finally:
         subprocess.run(["docker", "rm", "--force", name], capture_output=True, check=False)
-        # The updater pulled the published judges by digest; remove them with the registry.
+        # The updater pulled the published images by digest; remove them with the registry.
         pulled = docker("image", "ls", "--quiet", "--filter", f"reference={address}/*/*").split()
         if pulled:
             subprocess.run(["docker", "image", "rm", "--force", *pulled], capture_output=True, check=False)
 
 
-def publish_judge(repository: str, revision: str, content: str, workspace: Path) -> str:
-    """Push a small image as the judge of one release commit and return its digest reference."""
-    context = workspace / f"judge-{revision[:4]}-{content}"
+def publish_image(registry: str, image: str, revision: str, content: str, workspace: Path) -> str:
+    """Push a small image as one release commit's image and return its digest reference."""
+    context = workspace / f"{image}-{revision[:4]}-{content}"
     context.mkdir()
-    (context / "judge.txt").write_text(content)
-    (context / "Dockerfile").write_text("FROM scratch\nCOPY judge.txt /\n")
-    tag = f"{repository}:sha-{revision}"
+    (context / "content.txt").write_text(f"{image} {content}")
+    (context / "Dockerfile").write_text("FROM scratch\nCOPY content.txt /\n")
+    tag = f"{registry}/{image}:sha-{revision}"
     docker("build", "--quiet", "--platform", "linux/amd64", "--tag", tag, str(context))
     pushed = docker("push", tag)
     digest = re.search(r"digest: (sha256:[a-f0-9]{64})", pushed)
     assert digest, pushed
-    reference = f"{repository}@{digest.group(1)}"
+    reference = f"{registry}/{image}@{digest.group(1)}"
     # Servers start without the image, so the updater has to pull it.
     subprocess.run(["docker", "image", "rm", tag, reference], capture_output=True, check=False)
     return reference
@@ -624,18 +666,19 @@ def pulled(reference: str) -> bool:
     return subprocess.run(["docker", "image", "inspect", reference], capture_output=True, check=False).returncode == 0
 
 
-def test_published_judge_is_the_digest_the_release_tag_names(registry: str, tmp_path: Path) -> None:
+def test_published_image_is_the_digest_the_release_tag_names(registry: str, tmp_path: Path) -> None:
     revision = "1" * 40
-    with pytest.raises(release.ReleaseError, match="No judge is published"):
-        release.published_judge(revision, registry)
-    judge = publish_judge(registry, revision, "first", tmp_path)
-    assert release.published_judge(revision, registry) == judge
+    repository = f"{registry}/factory-horde-judge"
+    with pytest.raises(release.ReleaseError, match="is published for release"):
+        release.published_image(revision, repository)
+    judge = publish_image(registry, "factory-horde-judge", revision, "first", tmp_path)
+    assert release.published_image(revision, repository) == judge
     # A republished tag names other bytes; servers read the tag once, when they apply the release.
-    republished = publish_judge(registry, revision, "second", tmp_path)
-    assert republished != judge and release.published_judge(revision, registry) == republished
+    republished = publish_image(registry, "factory-horde-judge", revision, "second", tmp_path)
+    assert republished != judge and release.published_image(revision, repository) == republished
 
 
-def test_application_runs_the_judge_published_for_its_release(
+def test_application_runs_the_images_published_for_its_release(
     source: Path, releases: Releases, registry: str, tmp_path: Path
 ) -> None:
     revision = "e" * 40
@@ -655,7 +698,7 @@ def test_application_runs_the_judge_published_for_its_release(
         "factory-horde-test",
         "test",
         False,
-        release.Selection(revision, releases.url, judge=registry),
+        release.Selection(revision, releases.url, registry=registry),
         {key: config[key] for key in release.IDENTITY_KEYS},
     )
     host = SimulatedHost(tmp_path / "units", Path(config["FACTORY_HORDE_DATA_ROOT"]))
@@ -672,24 +715,37 @@ def test_application_runs_the_judge_published_for_its_release(
     def installed_judge() -> str:
         return release.read_env(destination / release.JUDGE_FILE)["VALIDATOR_JUDGE_IMAGE"]
 
-    # Before its judge is published, a release changes nothing.
-    with pytest.raises(release.ReleaseError, match="No judge is published"):
+    def installed_validator() -> str:
+        compose = (destination / release.VALIDATOR.compose).read_text()
+        match = re.search(r'image: "([^"]*factory-horde-validator[^"]*)"', compose)
+        assert match, compose
+        return match.group(1)
+
+    # Before both of its images are published, a release changes nothing.
+    with pytest.raises(release.ReleaseError, match="factory-horde-validator is published"):
+        apply(installation)
+    validator = publish_image(registry, "factory-horde-validator", revision, "first", tmp_path)
+    with pytest.raises(release.ReleaseError, match="factory-horde-judge is published"):
         apply(installation)
     assert not (destination / "envs").exists() and not (destination / "applied-release.json").exists()
-    judge = publish_judge(registry, revision, "first", tmp_path)
-    assert not pulled(judge)
+    judge = publish_image(registry, "factory-horde-judge", revision, "first", tmp_path)
+    assert not pulled(judge) and not pulled(validator)
     apply(installation)
-    assert installed_judge() == judge and pulled(judge)
-    assert json.loads((destination / "applied-release.json").read_bytes())["judge_image"] == judge
+    assert installed_judge() == judge and installed_validator() == validator and pulled(judge) and pulled(validator)
+    state = json.loads((destination / "applied-release.json").read_bytes())
+    assert state["judge_image"] == judge and state["validator_image"] == validator
     assert starts() == 1
-    # The same release with the same judge leaves the application running.
+    # The same release with the same images leaves the application running.
     apply(installation)
     assert starts() == 1
-    # A judge republished for the same commit restarts the application with it.
-    republished = publish_judge(registry, revision, "second", tmp_path)
+    # A judge or validator republished for the same commit restarts the application with it.
+    republished = publish_image(registry, "factory-horde-judge", revision, "second", tmp_path)
     apply(installation)
     assert starts() == 2 and installed_judge() == republished
-    # A newer release waits for its judge, then applies as a whole.
+    rebuilt = publish_image(registry, "factory-horde-validator", revision, "second", tmp_path)
+    apply(installation)
+    assert starts() == 3 and installed_validator() == rebuilt
+    # A newer release waits for its images, then applies as a whole.
     pending = "f" * 40
     candidate = releases.publish(pending, source) / "envs/deployed/docker-compose.yml"
     candidate.write_text(candidate.read_text() + "\n# Updated release configuration\n")
@@ -697,15 +753,109 @@ def test_application_runs_the_judge_published_for_its_release(
     installed = {name: (destination / name).read_bytes() for name in (*release.ASSETS, release.JUDGE_FILE)}
     record = (destination / "applied-release.json").read_bytes()
     waiting = replace(installation, selection=replace(installation.selection, ref=pending))
-    with pytest.raises(release.ReleaseError, match="No judge is published"):
+    publish_image(registry, "factory-horde-validator", pending, "third", tmp_path)
+    with pytest.raises(release.ReleaseError, match="factory-horde-judge is published"):
         apply(waiting)
     assert {name: (destination / name).read_bytes() for name in installed} == installed
     assert (destination / "applied-release.json").read_bytes() == record
-    newer = publish_judge(registry, pending, "third", tmp_path)
+    newer = publish_image(registry, "factory-horde-judge", pending, "third", tmp_path)
     apply(waiting)
-    assert starts() == 3 and installed_judge() == newer
-    assert (destination / "envs/deployed/docker-compose.yml").read_bytes() == candidate.read_bytes()
-    # Only localnet, which selects its judge in .env, may install a local snapshot.
-    snapshot = replace(installation, selection=release.Selection("snapshot", source.as_uri(), judge=registry))
+    assert starts() == 4 and installed_judge() == newer
+    assert (destination / "envs/deployed/docker-compose.yml").read_text().endswith("# Updated release configuration\n")
+    # Only localnet, which selects its images in .env, may install a local snapshot.
+    snapshot = replace(installation, selection=release.Selection("snapshot", source.as_uri(), registry=registry))
     with pytest.raises(release.ReleaseError, match="Only localnet"):
         apply(snapshot)
+
+
+def miner_installation(tmp_path: Path) -> Path:
+    """A miner's installation directory holding only the .env its operator prepared."""
+    directory = tmp_path / "miner"
+    directory.mkdir()
+    wallets = tmp_path / "wallets"
+    wallets.mkdir()
+    (directory / ".env").write_text(
+        f"ENVIRONMENT=production\nNETUID=11\nBITTENSOR_NETWORK=ws://chain:9944\nHOST_WALLET_DIR={wallets}\n"
+        "BITTENSOR_WALLET_NAME=miner\nMINER_PYLON_TOKEN=a\nPYLON_OPEN_ACCESS_TOKEN=b\nPYLON_METRICS_TOKEN=c\n"
+    )
+    return directory
+
+
+class MinerHost(SimulatedHost):
+    """Records the miner's cron file instead of installing it into /etc/cron.d."""
+
+    def __init__(self, units: Path, data_root: Path) -> None:
+        super().__init__(units, data_root)
+        self.crons: dict[str, str] = {}
+
+    def install_cron(self, source: Path, name: str) -> None:
+        self.crons[name] = source.read_text()
+
+
+def test_miner_runs_the_miner_image_published_for_its_release(
+    source: Path, releases: Releases, registry: str, tmp_path: Path
+) -> None:
+    revision = "a" * 40
+    releases.publish(revision, source)
+    directory = miner_installation(tmp_path)
+    env = (directory / ".env").read_bytes()
+    host = MinerHost(tmp_path / "units", tmp_path / "data")
+    selection = release.Selection(revision, releases.url, registry=registry)
+
+    def pylon_starts() -> int:
+        return sum(command[-1] == "pylon" and "up" in command for command in host.commands)
+
+    # Before its miner image is published, a release changes nothing.
+    with pytest.raises(release.ReleaseError, match="factory-horde-miner is published"):
+        release.apply_miner(directory, selection, install=True, host=host)
+    assert sorted(path.name for path in directory.iterdir()) == [".env"]
+    image = publish_image(registry, "factory-horde-miner", revision, "first", tmp_path)
+    release.apply_miner(directory, selection, install=True, host=host)
+    compose = (directory / "docker-compose.yml").read_text()
+    assert f'image: "{image}"' in compose and pulled(image)
+    assert (directory / "installer/update_miner.sh").stat().st_mode & 0o777 == 0o555
+    assert (directory / ".env").read_bytes() == env
+    assert json.loads((directory / "installation.json").read_bytes())["selection"]["ref"] == revision
+    state = json.loads((directory / "applied-release.json").read_bytes())
+    assert state["miner_image"] == image and state["pylon"] == "healthy" and pylon_starts() == 1
+    cron = host.crons[release.MINER_CRON]
+    assert f"{directory}/installer/update_miner.sh {directory} >>" in cron and "run --rm -T submit" in cron
+    # An update leaves the cron entry alone and only asks Compose to keep Pylon up.
+    release.apply_miner(directory, selection, install=False, host=host)
+    assert pylon_starts() == 2 and list(host.crons) == [release.MINER_CRON]
+    # A failed Pylon start is recorded and fails the update.
+    host.compose_fails = "pylon"
+    with pytest.raises(release.ReleaseError):
+        release.apply_miner(directory, selection, install=False, host=host)
+    assert json.loads((directory / "applied-release.json").read_bytes())["pylon"].startswith("failed")
+
+
+def test_miner_requires_its_chain_settings(source: Path, releases: Releases, tmp_path: Path) -> None:
+    directory = miner_installation(tmp_path)
+    (directory / ".env").write_text("ENVIRONMENT=production\n")
+    revision = "b" * 40
+    releases.publish(revision, source)
+    with pytest.raises(release.ReleaseError, match="NETUID, BITTENSOR_NETWORK, HOST_WALLET_DIR"):
+        release.apply_miner(directory, release.Selection(revision, releases.url), install=True)
+    assert not releases.requests
+
+
+def test_miner_update_hands_off_to_the_selected_updater(source: Path, releases: Releases, tmp_path: Path) -> None:
+    revision = "9" * 40
+    tree = releases.publish(revision, source)
+    updater = b"import os\nprint('handed off', os.environ['FACTORY_HORDE_UPDATER_REVISION'])\nraise SystemExit(7)\n"
+    (tree / "installer/release.py").write_bytes(updater)
+    manifest = json.loads((tree / release.MINER_MANIFEST).read_text())
+    manifest["files"]["installer/release.py"] = release.hashlib.sha256(updater).hexdigest()
+    (tree / release.MINER_MANIFEST).write_text(json.dumps(manifest))
+    directory = miner_installation(tmp_path)
+    selection = {"ref": revision, "source": releases.url, "git_url": release.GIT_URL}
+    (directory / "installation.json").write_text(json.dumps({"selection": selection}))
+    result = subprocess.run(
+        [PYTHON, "-I", str(REPO / "installer/release.py"), "miner-update", str(directory)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 7 and result.stdout == f"handed off {revision}\n", result.stderr
+    assert releases.requests == [f"/{revision}/{release.MINER_MANIFEST}", f"/{revision}/installer/release.py"]

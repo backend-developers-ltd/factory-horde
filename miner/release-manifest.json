@@ -1,0 +1,9 @@
+{
+  "files": {
+    "installer/release.py": "4734b4771e20eb378caa1cecd3ad6e2894e6ae03fc0d440db2dda9716d935bd3",
+    "installer/update_miner.sh": "0e1b6b95c74348669b8cf9347a5b435db167f488e0d0dc453f54b0cde66a5eeb",
+    "miner/docker-compose.yml": "d6341a9a2fab4af285989f1735baf659ed06fd17cf71fb9c80d7a3926495cc2b"
+  },
+  "platform": "linux/amd64",
+  "schema": 1
+}

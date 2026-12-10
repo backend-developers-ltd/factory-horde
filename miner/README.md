@@ -23,8 +23,8 @@ for a complete token/configuration fixture. Python development uses `uv sync` in
 ## Submitting from a server
 
 [`docker-compose.yml`](docker-compose.yml) runs a Pylon with one `miner` identity on
-loopback and offers the published submitter as a one-shot service. It reads `.env`
-beside it (never committed):
+loopback and offers the published miner image, which holds the submitter, as a one-shot
+service. It reads `.env` beside it (never committed):
 
 | Setting | Meaning |
 | --- | --- |
@@ -36,33 +36,29 @@ beside it (never committed):
 | `COMMITMENT_MAX_BYTES` | Optional cap on the whole commitment, at most the chain's 512 bytes (default); use 200 on a hotkey shared with ComputeHorde |
 | `PYLON_HOST_PORT` | Optional override (8000) |
 
-For an operator installation, resolve the reviewed configuration branch once, download the Compose file and verify it against that release's manifest. Use `deploy-config-production`, or `deploy-config-refinery` on Refinery. Repeat this sequence for upgrades; retain `.env` and the Pylon volume.
+The installation follows a `deploy-miner-<chain>` branch: `deploy-miner-production`, or `deploy-miner-refinery` on Refinery. Its updater (`installer/release.py`, the validator's updater in its miner role) resolves the branch to one commit, verifies the commit's Compose file against `miner/release-manifest.json`, and looks up the miner image that `.github/workflows/deploy-miner.yml` published for the commit. It writes that image's digest into the installed `docker-compose.yml`, in place of the `factory-horde-miner:release` placeholder, and keeps Pylon running with `docker compose up -d --wait pylon`, which recreates Pylon only when its configuration changed. Until the image is published, an update changes nothing. `applied-release.json` records the applied commit and `miner_image`.
+
+The host needs Linux amd64, Python 3.14 at `/usr/bin/python3.14`, Docker with Compose 2.24 or newer, cron and sudo, and an operator account in the `docker` group. Prepare `.env` in the installation directory, then install the release as that operator:
 
 ```sh
-mkdir -p ~/factory-horde/miner
-cd ~/factory-horde/miner
-RELEASE_REF=deploy-config-production
+mkdir -p ~/factory-horde/miner   # holds .env; an existing installation keeps its .env and Pylon volume
+RELEASE_REF=deploy-miner-production
 RELEASE_SHA=$(git ls-remote https://github.com/backend-developers-ltd/factory-horde.git "refs/heads/$RELEASE_REF" | cut -f1)
 test "${#RELEASE_SHA}" -eq 40
 RELEASE_URL="https://raw.githubusercontent.com/backend-developers-ltd/factory-horde/$RELEASE_SHA"
-curl -fsSL "$RELEASE_URL/installer/release-manifest.json" -o release-manifest.json
-curl -fsSL "$RELEASE_URL/miner/docker-compose.yml" -o docker-compose.yml.next
-printf '%s  %s\n' "$(jq -r '.files["miner/docker-compose.yml"]' release-manifest.json)" docker-compose.yml.next | sha256sum --check -
-# Prepare .env on first installation before validating the configuration.
-docker compose -f docker-compose.yml.next config --quiet
-mv docker-compose.yml.next docker-compose.yml
+BOOTSTRAP=$(mktemp -d)
+curl -fsSL "$RELEASE_URL/installer/install_miner.sh" -o "$BOOTSTRAP/install_miner.sh"
+curl -fsSL "$RELEASE_URL/installer/release.py" -o "$BOOTSTRAP/release.py"
+bash "$BOOTSTRAP/install_miner.sh" "$HOME/factory-horde/miner" --ref "$RELEASE_REF"
 ```
+
+Installation uses `sudo` once, to install `/etc/cron.d/factory-horde-miner`. Every five minutes, as the operator, that entry runs the updater (`installer/update_miner.sh`, logging to `update.log`) and then the submitter (`docker compose run --rm -T submit`, logging to `submit.log`), which commits `FACTORY_IMAGE`. The submitter runs even when an update fails. The chain has no compare-and-set for commitments, so another writer of the same hotkey's commitment (ComputeHorde's miner) can drop the envelope from a stale read after the submitter has confirmed it; the next run restores it, and a run that finds its envelope in place reports `unchanged` and writes nothing. Remove an older cron entry that only ran the submitter.
+
+The submitter can also run by hand in the installation directory:
 
 ```sh
-docker compose up -d --wait             # Pylon
 docker compose run --rm submit          # commit FACTORY_IMAGE
 docker compose run --rm submit IMAGE    # commit another image once
-```
-
-The chain has no compare-and-set for commitments, so another writer of the same hotkey's commitment (ComputeHorde's miner) can drop the envelope from a stale read after the submitter has confirmed it. Schedule the submitter, for example with cron; a run that finds its envelope in place reports `unchanged` and writes nothing:
-
-```cron
-*/5 * * * * cd $HOME/factory-horde/miner && docker compose run --rm -T submit >> submit.log 2>&1
 ```
 
 Commitment writes of one hotkey share one quota per tempo across both mechanisms (see [the commitment format](#commitment-format)). A ComputeHorde miner on the same hotkey must therefore run a release that accepts 512-byte commitments ([ComputeHorde#880](https://github.com/backend-developers-ltd/ComputeHorde/pull/880) or newer) before the submitter commits a full reference, and the submitter there needs `COMMITMENT_MAX_BYTES=200`. An older ComputeHorde release either erases `<F:…>` every 5 minutes, so the repeated repairs exhaust the quota, or stops updating its manifest beside a commitment over 128 bytes. [Refinery](../refinery/README.md) supplies a filled-in example of these settings.

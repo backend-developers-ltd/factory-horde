@@ -1,0 +1,30 @@
+name: Deploy validator
+
+# A push to deploy-validator-<chain> is a validator release for that chain. Its servers follow the branch
+# (installer/release.py): they apply the commit's checksummed files, including the executor, and run the
+# validator and the judge this workflow publishes for the commit, by digest. Until both are published, the
+# servers wait and change nothing.
+on:
+  push:
+    branches: ['deploy-validator-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  validator:
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      image: factory-horde-validator
+      context: validator
+      smoke: >-
+        docker run --rm --network none "$REFERENCE" /opt/venv/bin/python -c
+        'import validator.main; from nexus.v1 import NexusTask, SetWeightsBeatNode, WeightSetterNode'
+
+  judge:
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      image: factory-horde-judge
+      context: judge

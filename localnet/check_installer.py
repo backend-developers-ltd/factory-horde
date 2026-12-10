@@ -121,7 +121,7 @@ class Check:
         revision = hashlib.sha256(name.encode()).hexdigest()[:40]
         self.revisions[name] = revision
         source = self.sources / revision
-        for asset in release.ASSETS:
+        for asset in release.SOURCE_FILES:
             destination = source / asset
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / asset, destination)

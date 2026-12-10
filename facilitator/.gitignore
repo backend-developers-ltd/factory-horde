@@ -3,6 +3,8 @@
 *~
 *.egg-info/
 /docker-compose.yml
+# the release's image digests, which bin/follow-release.sh writes on the server
+/docker-compose.override.yml
 /.idea/
 /redis/
 /db/data/

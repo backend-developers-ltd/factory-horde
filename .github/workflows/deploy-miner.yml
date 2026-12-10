@@ -1,0 +1,21 @@
+name: Deploy miner
+
+# A push to deploy-miner-<chain> is a miner release for that chain. Miner servers follow the branch
+# (installer/release.py miner-update): they apply the commit's Compose file and run the miner image this
+# workflow publishes for the commit, by digest. Until it is published, the servers wait and change nothing.
+on:
+  push:
+    branches: ['deploy-miner-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  miner:
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      image: factory-horde-miner
+      context: miner
+      smoke: docker run --rm --network none "$REFERENCE" --help

@@ -28,8 +28,11 @@ usermod -aG docker fh-runner
 export UV_PYTHON_INSTALL_DIR=/opt/factory-horde-runner/python
 uv python install 3.14
 uv venv --python 3.14 /opt/factory-horde-runner/venv
-git clone https://github.com/backend-developers-ltd/factory-horde /opt/factory-horde-runner/src
+git clone --branch deploy-facilitator-production https://github.com/backend-developers-ltd/factory-horde /opt/factory-horde-runner/src
 ```
+
+Run these as root: the checkout must belong to root and be writable only by root, so that the runner, and a factory
+that broke out into it, cannot change the code that root's release follower later moves and the service runs.
 
 Keep the settings and the token in `/etc/factory-horde-runner/runner.env`, readable by root only, with `RUNNER_DATA=/var/lib/factory-horde-runner/data`, and start the service from `/etc/systemd/system/factory-horde-runner.service`:
 
@@ -61,7 +64,7 @@ ReadWritePaths=/var/lib/factory-horde-runner
 WantedBy=multi-user.target
 ```
 
-To update the runner, check out another commit in `/opt/factory-horde-runner/src`, then `systemctl restart factory-horde-runner`. The factory needs no restart: each call names its own, which the facilitator picks. Changing `RUNNER_IMAGE` (and its restart) only switches the default for calls that name none. The runner logs to the journal (`journalctl -u factory-horde-runner`). When the facilitator runs on another machine, it reaches the runner over a private network or WireGuard, as the facilitator's README describes in [Reaching the factory runner](../facilitator/README.md#reaching-the-factory-runner).
+The runner ships with the facilitator: [the facilitator's release follower](../facilitator/README.md#2-follow-the-release-branch) (`--runner /opt/factory-horde-runner/src`) moves the checkout to each commit of `deploy-facilitator-<chain>` and restarts `factory-horde-runner` when `runner/` changed, on the facilitator's host or, run with `--runner` alone, on the runner's own. It refuses a checkout that anything but root owns or can write. The factory needs no restart: each call names its own, which the facilitator picks. Changing `RUNNER_IMAGE` (and its restart) only switches the default for calls that name none. The runner logs to the journal (`journalctl -u factory-horde-runner`). When the facilitator runs on another machine, it reaches the runner over a private network or WireGuard, as the facilitator's README describes in [Reaching the factory runner](../facilitator/README.md#reaching-the-factory-runner).
 
 ## API
 
