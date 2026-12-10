@@ -9,6 +9,29 @@ accepted scores across restarts and executor updates.
 
 The baseline remains an offline orchestration fixture. The adaptive judge uses Claude to inspect the submitted project, choose tests, run them in an executor-owned networkless application container and evaluate the results against frozen criteria. Trusted packaged guides cover Python libraries, CLIs, local HTTP services and static websites, which the judge drives in headless Chromium with Playwright and inspects through screenshots; the judge can write its own harnesses and choose follow-up checks without an action-count cap. It retains decisions, observations and reasons, and computes the mean of met/partial/unmet verdicts. A miner whose judging is unavailable for any task is excluded from that round; the other miners are still weighted. Every discovered task JSON runs for every miner in each round, and round scores average the per-task scores. Task files can change future admissions without rebuilding images. The winner receives 90% of requested weight and the other eligible miners share 10%, with deterministic round-based ties. Explicit fixture mode still supplies random orchestration scores.
 
+## Deployment branches
+
+Merging to `master` deploys nothing. A release is a push of a reviewed `master` commit to a deployment branch;
+its workflow publishes the images built from that commit, tagged `sha-<commit>`, and the servers that follow the
+branch apply the commit once those images exist, running them by digest.
+
+| Branch | Publishes | Followed by |
+|---|---|---|
+| `deploy-validator-refinery`, `deploy-validator-production` | validator and judge images | each chain's validator updater (`installer/`, cron every 15 minutes), which also ships the executor and the validator's Compose stack |
+| `deploy-facilitator-refinery`, `deploy-facilitator-production` | facilitator image | `facilitator/bin/follow-release.sh` (root cron every 5 minutes) on the facilitator's host and on the runner's, which moves the runner to the same commit |
+| `deploy-miner` | miner image (the submitter) | nobody: miners pin a published digest, such as `SUBMITTER_IMAGE` in factory-horde-demo-miners |
+
+Release to Refinery first and then the same commit to production:
+
+```sh
+git fetch origin
+git push origin origin/master:deploy-validator-refinery    # or deploy-facilitator-refinery, deploy-miner
+git push origin origin/deploy-validator-refinery:deploy-validator-production
+```
+
+[The deploy procedures](knowledge/validator.deploy.md) cover checking a release, rolling back and the
+third-party image pins.
+
 ## Run the accepted prototype
 
 Follow the [packaged localnet acceptance procedure](localnet/README.md#packaged-candidate-acceptance-on-this-vm)
