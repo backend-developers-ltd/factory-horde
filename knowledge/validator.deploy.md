@@ -5,13 +5,14 @@ servers.
 
 ## One branch per deployable and chain
 
-Each deployable follows its own branch on each chain. A push to the branch is the release: a workflow publishes
-the images built from that commit, and the servers following the branch apply the commit once its images exist.
+The validator and the facilitator follow their own branch on each chain. A push to the branch is the release: a
+workflow publishes the images built from that commit, and the servers following the branch apply the commit once
+its images exist. The miner image is published from one `deploy-miner` branch that no server follows.
 
 | Branch | Workflow | Images published for the commit | Who follows it |
 |---|---|---|---|
 | `deploy-validator-<chain>` | `deploy-validator.yml` | `factory-horde-validator`, `factory-horde-judge` | the validator updater (`installer/release.py`, cron every 15 minutes) |
-| `deploy-miner-<chain>` | `deploy-miner.yml` | `factory-horde-miner` | the miner updater (`installer/release.py miner-update`, cron every 5 minutes) |
+| `deploy-miner` | `deploy-miner.yml` | `factory-horde-miner` | nobody: miners pin a published digest (`MINER_IMAGE`, or `SUBMITTER_IMAGE` in factory-horde-demo-miners) |
 | `deploy-facilitator-<chain>` | `deploy-facilitator.yml` | `factory-horde-facilitator` | `facilitator/bin/follow-release.sh` (root cron every 5 minutes) |
 
 `<chain>` is `refinery` (Refinery, subnet 11) or `production` (mainnet subnet 12, mechanism 1). Both chains run
@@ -22,8 +23,8 @@ Everything a deployable uses ships with it:
 - **validator**: the validator and judge images, the host executor (`executor/executor.py`), the installer and
   updater, `envs/deployed/docker-compose.yml` with its Alloy configuration, and every third-party image pinned in
   that file (Pylon, Prometheus, node-exporter, Alloy, Caddy, Squid, Python).
-- **miner**: the miner image, which holds the submitter, `miner/docker-compose.yml` with its Pylon pin, and the
-  miner updater.
+- **miner**: the miner image, which holds the submitter. `miner/docker-compose.yml` is fetched by hand (see
+  `miner/README.md`).
 - **facilitator**: the facilitator image, the files of `facilitator/` (Compose, nginx and the rest), and the
   runner (`runner/`), which the same follower moves to the same commit, on the facilitator's host or its own.
 
@@ -44,11 +45,12 @@ Third-party images are pinned by digest in the repository's Compose files. The i
 repository cannot be pinned in the commit they are built from, so the deploy workflows tag each one
 `sha-<commit>`, and the server's updater reads that tag **once**, when it applies the commit:
 
-- The validator and miner updaters replace the `ghcr.io/backend-developers-ltd/<image>:release` placeholder in the
-  installed Compose file with the digest reference. The installed file therefore pins the image, and manual
+- The validator updater replaces the `ghcr.io/backend-developers-ltd/factory-horde-validator:release` placeholder
+  in the installed Compose file with the digest reference. The installed file therefore pins the image, and manual
   `docker compose` commands on the server use it. `applied-release.json` records the digests.
 - The facilitator's follower writes the digest into `facilitator/docker-compose.override.yml`, which Compose
   reads next to `docker-compose.yml`.
+- A miner copies the digest from the `deploy-miner` run's summary into its own configuration.
 - Each image is built once per source tree (`<image>:tree-<git tree hash>` of its build context) and retagged
   for every commit (`.github/workflows/publish-image.yml`). A release that leaves a component's sources
   unchanged keeps its digest, so the component is not restarted, and the same commit on two branches gets the
@@ -65,7 +67,7 @@ anonymously. Make a package public in its GitHub package settings after its firs
 ## Releasing
 
 1. Merge the change to `master` through a pull request. If it changes any file a release manifest lists, the
-   pull request regenerates the manifests (both roles' manifests come from one command):
+   pull request regenerates the manifest:
 
    ```sh
    env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py manifest "$PWD"
@@ -78,16 +80,19 @@ anonymously. Make a package public in its GitHub package settings after its firs
    ```sh
    git branch --show-current
    git push origin HEAD:deploy-validator-refinery
-   git push origin HEAD:deploy-miner-refinery
    git push origin HEAD:deploy-facilitator-refinery
    ```
 
-3. Check the Refinery servers once their cron has run: `applied-release.json` (validator and miner
-   installations), `update.log`, and the facilitator's follower log and `https://<host>/alive/`.
+3. Check the Refinery servers once their cron has run: the validator's `applied-release.json` and `update.log`,
+   and the facilitator's follower log and `https://<host>/alive/`.
 4. Push the same commit to the production branches. Pushing both chains at once skips the Refinery trial.
 
+A submitter change is released by pushing the commit to `deploy-miner` (`git push origin HEAD:deploy-miner`) and
+then changing the miners' pinned digest: `SUBMITTER_IMAGE` in factory-horde-demo-miners' server `.env`, or
+`MINER_IMAGE` for a miner using `miner/docker-compose.yml`.
+
 A branch that is not pushed keeps its servers on the release they run. To return to an earlier release, push
-that commit to the branch (`git push --force-with-lease origin <commit>:deploy-<deployable>-<chain>`): its images
+that commit to the branch (`git push --force-with-lease origin <commit>:deploy-<validator|facilitator>-<chain>`): its images
 are still published under its `sha-<commit>` tags, so the updater applies it like any other.
 
 ### Third-party images

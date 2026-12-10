@@ -19,7 +19,7 @@ Follow [published operator installation](../installer/README.md#published-operat
 
 ## Miners
 
-The miner server runs the `oneshot` and `openhands` demo miners from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) (its `server/` folder, with `MINERS='["oneshot", "openhands"]'`). Another miner installs [the miner release](../miner/README.md#submitting-from-a-server) from `deploy-miner-production` with [`miner.env.example`](miner.env.example) as its `.env`.
+The miner server runs the `oneshot` and `openhands` demo miners from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) (its `server/` folder, with `MINERS='["oneshot", "openhands"]'`). Another miner uses [`miner.env.example`](miner.env.example) with [the miner's Compose file](../miner/README.md#submitting-from-a-server) and schedules `docker compose run --rm -T submit`.
 
 ## Before the first commitment
 

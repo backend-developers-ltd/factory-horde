@@ -8,8 +8,6 @@ on:
       - 'executor/**'
       - 'envs/**'
       - 'localnet/compose.yml'
-      - 'miner/docker-compose.yml'
-      - 'miner/release-manifest.json'
       - 'refinery/**'
       - 'production/**'
       - 'validator/pyproject.toml'

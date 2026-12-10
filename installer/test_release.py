@@ -30,7 +30,7 @@ PYTHON = str(Path(sys.executable).resolve())
 @pytest.fixture
 def source(tmp_path: Path) -> Path:
     source = tmp_path / "source"
-    for name in (*release.SOURCE_FILES, release.MANIFEST, release.MINER_MANIFEST):
+    for name in (*release.ASSETS, release.MANIFEST):
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / name, target)
@@ -256,46 +256,38 @@ def test_validation_failures_leave_installed_executor_untouched(source: Path, tm
     assert not list(destination.glob(".release-*"))
 
 
-@pytest.mark.parametrize(
-    ("role", "accepted", "refused"),
-    [
-        (release.VALIDATOR, ["deploy-validator-refinery", "deploy-config-production"], ["deploy-miner-refinery"]),
-        (release.MINER, ["deploy-miner-refinery"], ["deploy-validator-refinery", "deploy-config-refinery"]),
-    ],
-)
-def test_each_role_follows_only_its_own_branches(
-    role: release.Role, accepted: list[str], refused: list[str], tmp_path: Path
-) -> None:
+def test_installations_follow_only_validator_release_branches(tmp_path: Path) -> None:
     repository = tmp_path / "configuration"
     repository.mkdir()
     git(repository, "init", "--quiet")
     git(repository, "commit", "--quiet", "--allow-empty", "--message", "release")
     revision = git(repository, "rev-parse", "HEAD")
+    # deploy-config-* is the previous release branch, still followed until an installation is switched.
+    accepted, refused = (
+        ["deploy-validator-refinery", "deploy-config-production"],
+        ["deploy-miner", "deploy-facilitator-refinery"],
+    )
     for branch in (*accepted, *refused):
         git(repository, "branch", branch)
     for branch in accepted:
         selection = release.Selection(branch, "https://releases.invalid", git_url=str(repository))
-        assert selection.resolve(role) == (f"https://releases.invalid/{revision}", revision)
+        assert selection.resolve() == (f"https://releases.invalid/{revision}", revision)
     for branch in refused:
         with pytest.raises(release.ReleaseError, match="Select a full commit SHA"):
-            release.Selection(branch, git_url=str(repository)).resolve(role)
+            release.Selection(branch, git_url=str(repository)).resolve()
 
 
-@pytest.mark.parametrize("role", [release.VALIDATOR, release.MINER])
-def test_rendering_pins_the_release_image_in_the_installed_compose_file(
-    role: release.Role, source: Path, tmp_path: Path
-) -> None:
-    repository_path = next(name for name, installed in role.assets.items() if installed == role.compose)
-    staged = tmp_path / "stage" / role.compose
+def test_rendering_pins_the_release_image_in_the_installed_compose_file(source: Path, tmp_path: Path) -> None:
+    staged = tmp_path / "stage" / release.COMPOSE_FILE
     staged.parent.mkdir(parents=True)
-    shutil.copyfile(source / repository_path, staged)
-    reference = f"{release.REGISTRY}/{role.image}@sha256:" + "a" * 64
-    release.render_image(staged, role, reference)
+    shutil.copyfile(source / release.COMPOSE_FILE, staged)
+    reference = f"{release.REGISTRY}/{release.VALIDATOR_REPOSITORY}@sha256:" + "a" * 64
+    release.render_image(staged, reference)
     content = staged.read_text()
-    assert f'image: "{reference}"' in content and role.placeholder not in content
+    assert f'image: "{reference}"' in content and release.PLACEHOLDER not in content
     # A rendered file has no placeholder left, so a second rendering is refused.
     with pytest.raises(release.ReleaseError, match="exactly once"):
-        release.render_image(staged, role, reference)
+        release.render_image(staged, reference)
 
 
 def test_atomic_replacement_keeps_open_old_file_and_no_change_preserves_inode(tmp_path: Path) -> None:
@@ -716,7 +708,7 @@ def test_application_runs_the_images_published_for_its_release(
         return release.read_env(destination / release.JUDGE_FILE)["VALIDATOR_JUDGE_IMAGE"]
 
     def installed_validator() -> str:
-        compose = (destination / release.VALIDATOR.compose).read_text()
+        compose = (destination / release.COMPOSE_FILE).read_text()
         match = re.search(r'image: "([^"]*factory-horde-validator[^"]*)"', compose)
         assert match, compose
         return match.group(1)
@@ -766,96 +758,3 @@ def test_application_runs_the_images_published_for_its_release(
     snapshot = replace(installation, selection=release.Selection("snapshot", source.as_uri(), registry=registry))
     with pytest.raises(release.ReleaseError, match="Only localnet"):
         apply(snapshot)
-
-
-def miner_installation(tmp_path: Path) -> Path:
-    """A miner's installation directory holding only the .env its operator prepared."""
-    directory = tmp_path / "miner"
-    directory.mkdir()
-    wallets = tmp_path / "wallets"
-    wallets.mkdir()
-    (directory / ".env").write_text(
-        f"ENVIRONMENT=production\nNETUID=11\nBITTENSOR_NETWORK=ws://chain:9944\nHOST_WALLET_DIR={wallets}\n"
-        "BITTENSOR_WALLET_NAME=miner\nMINER_PYLON_TOKEN=a\nPYLON_OPEN_ACCESS_TOKEN=b\nPYLON_METRICS_TOKEN=c\n"
-    )
-    return directory
-
-
-class MinerHost(SimulatedHost):
-    """Records the miner's cron file instead of installing it into /etc/cron.d."""
-
-    def __init__(self, units: Path, data_root: Path) -> None:
-        super().__init__(units, data_root)
-        self.crons: dict[str, str] = {}
-
-    def install_cron(self, source: Path, name: str) -> None:
-        self.crons[name] = source.read_text()
-
-
-def test_miner_runs_the_miner_image_published_for_its_release(
-    source: Path, releases: Releases, registry: str, tmp_path: Path
-) -> None:
-    revision = "a" * 40
-    releases.publish(revision, source)
-    directory = miner_installation(tmp_path)
-    env = (directory / ".env").read_bytes()
-    host = MinerHost(tmp_path / "units", tmp_path / "data")
-    selection = release.Selection(revision, releases.url, registry=registry)
-
-    def pylon_starts() -> int:
-        return sum(command[-1] == "pylon" and "up" in command for command in host.commands)
-
-    # Before its miner image is published, a release changes nothing.
-    with pytest.raises(release.ReleaseError, match="factory-horde-miner is published"):
-        release.apply_miner(directory, selection, install=True, host=host)
-    assert sorted(path.name for path in directory.iterdir()) == [".env"]
-    image = publish_image(registry, "factory-horde-miner", revision, "first", tmp_path)
-    release.apply_miner(directory, selection, install=True, host=host)
-    compose = (directory / "docker-compose.yml").read_text()
-    assert f'image: "{image}"' in compose and pulled(image)
-    assert (directory / "installer/update_miner.sh").stat().st_mode & 0o777 == 0o555
-    assert (directory / ".env").read_bytes() == env
-    assert json.loads((directory / "installation.json").read_bytes())["selection"]["ref"] == revision
-    state = json.loads((directory / "applied-release.json").read_bytes())
-    assert state["miner_image"] == image and state["pylon"] == "healthy" and pylon_starts() == 1
-    cron = host.crons[release.MINER_CRON]
-    assert f"{directory}/installer/update_miner.sh {directory} >>" in cron and "run --rm -T submit" in cron
-    # An update leaves the cron entry alone and only asks Compose to keep Pylon up.
-    release.apply_miner(directory, selection, install=False, host=host)
-    assert pylon_starts() == 2 and list(host.crons) == [release.MINER_CRON]
-    # A failed Pylon start is recorded and fails the update.
-    host.compose_fails = "pylon"
-    with pytest.raises(release.ReleaseError):
-        release.apply_miner(directory, selection, install=False, host=host)
-    assert json.loads((directory / "applied-release.json").read_bytes())["pylon"].startswith("failed")
-
-
-def test_miner_requires_its_chain_settings(source: Path, releases: Releases, tmp_path: Path) -> None:
-    directory = miner_installation(tmp_path)
-    (directory / ".env").write_text("ENVIRONMENT=production\n")
-    revision = "b" * 40
-    releases.publish(revision, source)
-    with pytest.raises(release.ReleaseError, match="NETUID, BITTENSOR_NETWORK, HOST_WALLET_DIR"):
-        release.apply_miner(directory, release.Selection(revision, releases.url), install=True)
-    assert not releases.requests
-
-
-def test_miner_update_hands_off_to_the_selected_updater(source: Path, releases: Releases, tmp_path: Path) -> None:
-    revision = "9" * 40
-    tree = releases.publish(revision, source)
-    updater = b"import os\nprint('handed off', os.environ['FACTORY_HORDE_UPDATER_REVISION'])\nraise SystemExit(7)\n"
-    (tree / "installer/release.py").write_bytes(updater)
-    manifest = json.loads((tree / release.MINER_MANIFEST).read_text())
-    manifest["files"]["installer/release.py"] = release.hashlib.sha256(updater).hexdigest()
-    (tree / release.MINER_MANIFEST).write_text(json.dumps(manifest))
-    directory = miner_installation(tmp_path)
-    selection = {"ref": revision, "source": releases.url, "git_url": release.GIT_URL}
-    (directory / "installation.json").write_text(json.dumps({"selection": selection}))
-    result = subprocess.run(
-        [PYTHON, "-I", str(REPO / "installer/release.py"), "miner-update", str(directory)],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert result.returncode == 7 and result.stdout == f"handed off {revision}\n", result.stderr
-    assert releases.requests == [f"/{revision}/{release.MINER_MANIFEST}", f"/{revision}/installer/release.py"]

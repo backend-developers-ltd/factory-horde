@@ -57,17 +57,17 @@ Factories call Claude through the validator's [inference proxy](../installer/REA
 
 ## Miner
 
-Prepare `.env`, then install the miner release from `deploy-miner-refinery` as [the miner instructions](../miner/README.md#submitting-from-a-server) describe:
+Prepare `.env`, then fetch the Compose file and start Pylon as [the miner instructions](../miner/README.md#submitting-from-a-server) describe:
 
 ```bash
 mkdir -p ~/factory-horde/miner
 cd ~/factory-horde/miner
 umask 077
 curl -fsSL "$RELEASE_URL/refinery/miner.env.example" -o .env
-# Fill in HOST_WALLET_DIR, the three tokens and FACTORY_IMAGE in .env; set COMMITMENT_MAX_BYTES if the hotkey also runs ComputeHorde.
+# Fill in HOST_WALLET_DIR, the three tokens, MINER_IMAGE and FACTORY_IMAGE in .env; set COMMITMENT_MAX_BYTES if the hotkey also runs ComputeHorde.
 ```
 
-Its cron entry keeps the installation on the newest release and runs the submitter every five minutes, so a commitment another writer dropped is restored. The validator admits the miner from the first round that starts after its commitment.
+Schedule the submitter every five minutes, as the miner instructions describe, so a commitment another writer dropped is restored. The validator admits the miner from the first round that starts after its commitment.
 
 The Refinery miner server runs three demo miners. Their factories are built and documented in [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners).
 
@@ -81,8 +81,8 @@ The deployment changes no subnet setting. It expects subnet 11 to allow registra
 ## Differences from a real deployment
 
 - **Development chain and keys.** Refinery is a private development chain. Wallets are funded from the public `//Alice` key, and coldkeys are stored unencrypted in the wallet directory that Pylon mounts read-only. A real deployment uses funded, encrypted coldkeys kept off the servers, with only hotkeys on the hosts.
-- **Release selection.** Refinery is a production deployment on another chain, so `ENVIRONMENT=production` and it runs the same images as mainnet. Its servers follow their own branches, `deploy-validator-refinery` and `deploy-miner-refinery`. A release usually goes there first and, once it works on Refinery, the same commit goes to the production branches; it can also go to both at once (see [releasing](../knowledge/validator.deploy.md#releasing)). Neither server deploys source checkouts.
-- **Images.** Refinery runs the validator, judge and miner images published for the commit of each applied release, by digest. The miners commit demo factories from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) rather than the baseline factory; the earlier localnet candidate is historical acceptance evidence, not the active application release.
+- **Release selection.** Refinery is a production deployment on another chain, so `ENVIRONMENT=production` and it runs the same images as mainnet. Its validator follows its own branch, `deploy-validator-refinery`. A release usually goes there first and, once it works on Refinery, the same commit goes to the production branch; it can also go to both at once (see [releasing](../knowledge/validator.deploy.md#releasing)). Neither server deploys source checkouts.
+- **Images.** Refinery runs the validator and judge published for the commit of each applied release, by digest; miners choose the published miner image they run. The miners commit demo factories from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) rather than the baseline factory; the earlier localnet candidate is historical acceptance evidence, not the active application release.
 - **Mining.** Three demo miners on one server commit factories that write the requested program with Claude. The historical fixture judge draws random scores. Review scoring uses the judge of the applied release. The example selects `JUDGE_MODE=review` and provides one list of criteria for all miners. Review weights start with the first eligible review round.
 - **Inference.** All factories and judges use one Claude subscription through the validator's proxy, without a per-workload quota; peer workloads use separate isolated networks.
 - **Round length.** Rounds last 60 minutes (30/5/25 minutes) instead of the default two hours (60/5/55 minutes).

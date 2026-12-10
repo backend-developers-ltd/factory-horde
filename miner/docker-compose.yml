@@ -41,9 +41,8 @@ services:
 
   # Not started by "up". Run: docker compose run --rm submit [IMAGE]
   submit:
-    # The miner updater (installer/release.py) replaces this placeholder in the installed file with the miner
-    # image that .github/workflows/deploy-miner.yml published for the applied release commit, by digest.
-    image: "ghcr.io/backend-developers-ltd/factory-horde-miner:release"
+    # A miner image published by .github/workflows/deploy-miner.yml, by digest (see miner/README.md).
+    image: "${MINER_IMAGE:?Set MINER_IMAGE in .env to a published ghcr.io/backend-developers-ltd/factory-horde-miner@sha256:... reference}"
     platform: linux/amd64
     profiles: [submit]
     environment:

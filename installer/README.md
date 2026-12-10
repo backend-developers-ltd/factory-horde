@@ -69,12 +69,10 @@ installer with administrator privileges. Runtime resource changes in `.env` upda
 ## Release assets and update behavior
 
 `installer/release.py` is the standard-library helper behind the existing shell
-entrypoints, for validator installations and [miner installations](../miner/README.md#submitting-from-a-server)
-alike. A remote selection is either a full Git commit SHA or an explicit
-`deploy-validator-*` branch (`deploy-miner-*` for a miner). A branch resolves once with `git ls-remote`; all downloads
+entrypoints. A remote selection is either a full Git commit SHA or an explicit
+`deploy-validator-*` branch. A branch resolves once with `git ls-remote`; all downloads
 then use that same SHA. When that release ships a different `installer/release.py`, the installed updater checks it against the release manifest and lets it apply the same SHA, so a release's own update logic, such as new executor settings, takes effect in one run. `installer/release-manifest.json` lists the complete fixed
-asset set and its SHA-256 hashes, protocol 1, Linux amd64 and Python 3.14 minimum;
-`miner/release-manifest.json` does the same for a miner installation.
+asset set and its SHA-256 hashes, protocol 1, Linux amd64 and Python 3.14 minimum.
 `executor/executor.sha256` publishes the standalone checksum too.
 
 Outside localnet, the release's validator and review judge come from the registry rather
@@ -145,14 +143,14 @@ env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py m
 env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py manifest "$PWD" --check
 ```
 
-The updater's tests, for validator and miner installations, need a Linux amd64 host; they run the updater and executor with the Python 3.14 that runs them:
+The updater's tests need a Linux amd64 host; they run the updater and executor with the Python 3.14 that runs them:
 `env -u UV_EXCLUDE_NEWER uv run --frozen --project validator pytest installer -q`. Nothing in the
 updater is patched: releases download from a loopback HTTP server, branches resolve in a real Git
 repository, and newer updaters really take over. Updates get a simulated host (`Host` in `release.py`)
 instead of systemd, sudo and Compose; its executor publishes health, so the updater's health check runs
 unchanged, and it can fail a restart, stay silent or fail Compose. With `FH_REGISTRY_TEST=1` and Docker,
 the image tests also run: they start a local registry on the host network, push small images as a release's
-validator, judge and miner images, and let the updater look them up and pull them.
+validator and judge, and let the updater look them up and pull them.
 CI runs them all on GitHub's latest Ubuntu runner.
 
 A `file://` source with `--ref snapshot` is available for source-checkout development.
