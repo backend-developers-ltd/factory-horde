@@ -2,9 +2,9 @@
 # Copyright 2024, Reef Technologies (reef.pl), All rights reserved.
 set -eux
 
-# Run one deployment at a time: pushes and manual runs share this checkout, the app image and the
-# Compose project. The push hook locks this directory before checking out and passes the lock on
-# file descriptor 9; a manual run takes the lock here.
+# Run one deployment at a time: the release follower and manual runs share this checkout and the
+# Compose project. bin/follow-release.sh locks this directory before checking out and passes the
+# lock on file descriptor 9; a manual run takes the lock here.
 if [ -z "${DEPLOY_LOCK_HELD:-}" ]; then
     exec 9<.
 fi
@@ -40,10 +40,13 @@ if [ -n "$NGINX_BASIC_AUTH" ] && [ "$NGINX_BASIC_AUTH" != off ] && [ ! -f nginx/
     exit 1
 fi
 
-GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || printf "%s" "unknown")
-export GIT_SHA
+# The application image is the one published for the deployed commit; bin/follow-release.sh pins its digest.
+if [ ! -f docker-compose.override.yml ]; then
+    echo "Missing docker-compose.override.yml, which bin/follow-release.sh writes; see README.md" >&2
+    exit 1
+fi
 
-docker compose build --pull --build-arg GIT_SHA="$GIT_SHA"
+docker compose build --pull
 docker compose pull --ignore-buildable
 
 # start db in case it hasn't been launched before, and wait until it accepts connections

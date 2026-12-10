@@ -1,294 +1,128 @@
-# Validator deploy procedures
+# Deploy procedures
 
-This document describes how the **subnet developer** ships changes to operators.
+This document describes how the **subnet developer** ships changes to the validator, miner and facilitator
+servers.
 
-The deploy is split into **three independent procedures**:
+## One branch per deployable and chain
 
-1. **Build a new validator image** — pure CI action, produces an artifact in
-   the registry. Nothing changes for the operator. Can be run many times
-   without ever promoting.
-2. **Promote a validator build** — pins a specific built image into
-   `envs/deployed/docker-compose.yml` and ships it to operators. Comes after
-   procedure 1.
-3. **Promote a non-validator service** (e.g. pylon) — pins a new version of
-   another service in `envs/deployed/docker-compose.yml` and ships it. Fully
-   independent of procedures 1 and 2; can be triggered by an upstream hotfix
-   or required by procedure 2 (when the new validator uses features from a
-   newer pylon).
+The validator and the facilitator follow their own branch on each chain. A push to the branch is the release: a
+workflow publishes the images built from that commit, and the servers following the branch apply the commit once
+its images exist. The miner image is published from one `deploy-miner` branch that no server follows.
 
-In a typical release that introduces a validator-side feature requiring a new
-pylon you run procedure 1, then procedure 3 (to land the pylon bump), then
-procedure 2 (to land the validator bump with smoke test on the new pylon). In
-the most common case — a plain validator bump — you run procedure 1 followed
-by procedure 2 only. A pure pylon hotfix is procedure 3 alone.
+| Branch | Workflow | Images published for the commit | Who follows it |
+|---|---|---|---|
+| `deploy-validator-<chain>` | `deploy-validator.yml` | `factory-horde-validator`, `factory-horde-judge` | the validator updater (`installer/release.py`, cron every 15 minutes) |
+| `deploy-miner` | `deploy-miner.yml` | `factory-horde-miner` | nobody: miners pin a published digest (`MINER_IMAGE`, or `SUBMITTER_IMAGE` in factory-horde-demo-miners) |
+| `deploy-facilitator-<chain>` | `deploy-facilitator.yml` | `factory-horde-facilitator` | `facilitator/bin/follow-release.sh` (root cron every 5 minutes) |
 
-## The pinning rule (read this first)
+`<chain>` is `refinery` (Refinery, subnet 11) or `production` (mainnet subnet 12, mechanism 1). Both chains run
+the same images: a release that works on Refinery goes to production as the same commit, with the same digests.
 
-> **All image references — in `envs/deployed/docker-compose.yml`, in `docker
-> pull` commands, in smoke tests, anywhere — must use `@sha256:<digest>`, the
-> Docker manifest digest reported by the registry.**
->
-> Tags like `:v0-latest`, `:sha-<commit>`, `:1.4.0`, `:latest` are **mutable
-> from the registry's perspective** — anyone with push rights to that
-> repository can later re-point the tag at different bytes. They are used
-> **once**, to look up the corresponding digest, and then thrown away. Once
-> you have a digest, the registry is contractually obliged to serve those
-> exact bytes forever.
+Everything a deployable uses ships with it:
 
-This rule applies to the validator image we build ourselves **and** to every
-third-party image in the stack (pylon, anything else). There is no "but this
-tag is semver, so it's safe" exception — the registry doesn't care about
-semver.
+- **validator**: the validator and judge images, the host executor (`executor/executor.py`), the installer and
+  updater, `envs/deployed/docker-compose.yml` with its Alloy configuration, and every third-party image pinned in
+  that file (Pylon, Prometheus, node-exporter, Alloy, Caddy, Squid, Python).
+- **miner**: the miner image, which holds the submitter. `miner/docker-compose.yml` is fetched by hand (see
+  `miner/README.md`).
+- **facilitator**: the facilitator image, the files of `facilitator/` (Compose, nginx and the rest), and the
+  runner (`runner/`), which the same follower moves to the same commit, on the facilitator's host or its own.
 
-The one image not pinned in the repository is the review judge (see
-[the judge](#the-judge-follows-the-release)): each server reads its
-`sha-<release commit>` tag once, when it applies that release, and from then on
-uses only the digest it got.
+Pushing a branch publishes nothing for the others. The localnet fixtures (`build-executor-fixture.yml`,
+`build-baselines.yml`: the baseline factory and the behavioral control images) are not deployments; they are
+published when a change to them reaches `master`.
 
-## V2 topology and release assets
+There is no CI gate in the deploy workflows: a branch receives only commits that were reviewed and merged to
+`master`, where the QA workflows run.
 
-The prototype currently uses pinned official Prometheus and node-exporter images,
-authenticated Pylon scraping and the validator's actor-owned metrics/readiness
-endpoint. Tracing and remote-write are disabled.
+## Images are pinned by digest
 
-Grafana Alloy is the opt-in `alloy` Compose profile of the same file (`COMPOSE_PROFILES=alloy`,
-`METRICS_UPSTREAM_USER`/`METRICS_UPSTREAM_PASSWORD` in `.env`), pinned by digest like every other service.
-It scrapes the same targets as Prometheus and pushes OTLP to the company monitoring stack, whose central
-Grafana holds the dashboards. Its `envs/deployed/alloy/config.alloy` is a release asset.
+> **Every image a server runs is named by `@sha256:<digest>`**, the manifest digest the registry reports.
+> Tags like `:sha-<commit>`, `:tree-<hash>`, `:1.4.0` or `:latest` can be moved by anyone with push rights to
+> the package, so they are read once, to learn the digest, and never used again.
 
-The maintained installer consumes `installer/release-manifest.json`, the standalone
-executor/checksum, common Compose and installer assets from one resolved Git
-revision. A moving `deploy-config-*` branch resolves once before downloading any
-asset. Operator updates serialize, verify every checksum and protocol compatibility,
-atomically replace the executor on its destination filesystem and restart its exact
-system unit. The operator's cron has only that restart sudo grant. A changed system
-unit requires installation privileges; unhealthy replacement requires ordinary
-repair and is not rolled back automatically. See [installer instructions](../installer/README.md).
+Third-party images are pinned by digest in the repository's Compose files. The images built from this
+repository cannot be pinned in the commit they are built from, so the deploy workflows tag each one
+`sha-<commit>`, and the server's updater reads that tag **once**, when it applies the commit:
 
-Refinery is a production deployment on another chain: it runs the `production` images and sets only its chain, subnet and mechanism differently in `.env`, but follows its own configuration branch, `deploy-config-refinery`, so a release can reach it before mainnet. Its servers consume published assets without a source checkout, using the same installer, configuration and promotion flow as production; see [the Refinery guide](../refinery/README.md).
+- The validator updater replaces the `ghcr.io/backend-developers-ltd/factory-horde-validator:release` placeholder
+  in the installed Compose file with the digest reference. The installed file therefore pins the image, and manual
+  `docker compose` commands on the server use it. `applied-release.json` records the digests.
+- The facilitator's follower writes the digest into `facilitator/docker-compose.override.yml`, which Compose
+  reads next to `docker-compose.yml`.
+- A miner copies the digest from the `deploy-miner` run's summary into its own configuration.
+- Each image is built once per source tree (`<image>:tree-<git tree hash>` of its build context) and retagged
+  for every commit (`.github/workflows/publish-image.yml`). A release that leaves a component's sources
+  unchanged keeps its digest, so the component is not restarted, and the same commit on two branches gets the
+  same bytes. A `sha-<commit>` tag, once published, is never moved by the workflow: a run that cannot tell
+  whether the image is published, because the registry failed to answer, stops without building, and a later
+  push or a re-run of the workflow publishes the commit. Runs for the same image and commit wait for each
+  other; runs for different commits are independent, so none is dropped while another is queued.
 
-[Task 16's candidate](../envs/candidate/README.md) uses this build/promotion structure. Production
-configuration promotion, subnet-12 deployment and emissions changes remain outside
-the prototype. The promotion commands below describe a separate, later authorized
-operator release; they are not part of localnet acceptance.
+Until every image of a commit is published, an updater changes nothing and retries on its next run. A
+deployable's servers therefore never run a half-published release. The new GHCR packages
+(`factory-horde-validator`, `factory-horde-miner`, `factory-horde-facilitator`) must be public: the updaters pull
+anonymously. Make a package public in its GitHub package settings after its first publication.
 
-## Branches and what they do
+## Releasing
 
-Two independent branches drive the deploy. They are **not** the same thing —
-different consumers, different roles:
-
-- `deploy-build-<env>` — triggers the `build-validator.yml` GitHub Actions
-  workflow, which builds validator and submitter images and pushes them to the configured
-  registry as `<image_registry>/<github_org>/<image_basename>-<env>:v0-latest`
-  and `...:sha-<commit>`. Nothing else reads this branch — it exists to fire CI.
-  Used by procedure 1. Both builds use pinned base/uv images and frozen project
-  locks, then smoke-test each published digest and upload its source/digest metadata.
-- `deploy-config-<env>` — the source of truth for what the **operator** pulls.
-  Their cron-driven `update_compose.sh` resolves this branch to one SHA, verifies
-  the release manifest and applies compatible application/executor assets. The first-time
-  `installer/install.sh` is also fetched from here. Used by procedures 2 and 3. A push
-  to any `deploy-config-*` branch also runs `publish-judge.yml`, which publishes the
-  judge for that commit.
-
-## The judge follows the release
-
-The review judge is built from the release commit itself; nothing pins it and no
-procedure promotes it. When a commit reaches a `deploy-config-*` branch,
-`.github/workflows/publish-judge.yml` builds `judge/` (once per `judge/` tree, tagged
-`factory-horde-judge:tree-<tree hash>`) and tags that image
-`factory-horde-judge:sha-<commit>`. A release that leaves `judge/` unchanged therefore
-keeps the same judge digest.
-
-When a server's updater applies a release, it looks up `sha-<release commit>` in the
-registry, pulls that digest and writes it to `judge.env` in the installation; Compose
-passes it to the validator as `VALIDATOR_JUDGE_IMAGE`, and each round freezes it at
-admission. If the tag is not published yet, the updater changes nothing and applies
-the whole release at its next run. It replaces the executor and waits for its health
-before it restarts Compose, so a judge that needs a newer executor, such as for a new
-runner action, never runs under an older one; rounds admitted earlier finish with
-their own judge. `applied-release.json` records the applied `judge_image`.
-
-A changed judge pauses weights briefly: they use only the newest completed round
-judged by the configured judge, so none are set until the first round admitted after
-the update completes (up to two round lengths), and the chain keeps the previous
-weights meanwhile. A release pinned to a commit that never reached a `deploy-config-*`
-branch has no judge until `publish-judge.yml` is run for it (`workflow_dispatch` on a
-branch at that commit). Localnet selects its judge with `JUDGE_IMAGE` in `.env`.
-
-## Procedure 1 — Build a new validator image
-
-Trigger: the developer wants CI to produce a fresh validator image from
-`master` (or any working branch). This is just CI — nothing is decided about
-operators here.
-
-The default environment is `production` (the branch suffix and the validator's
-OTel `deployment.environment.name` attribute share this single value); for other
-environments substitute `<env>` consistently.
-
-1. Confirm the source branch is green locally (QA gates), `validator/Dockerfile`
-   builds, and the container starts.
-2. Fast-forward push the source branch to `deploy-build-<env>`:
-
-   ```sh
-   git branch --show-current
-   git push origin HEAD:deploy-build-production
-   ```
-
-   The `build-validator.yml` workflow (triggered on `deploy-build-*`) builds
-   the image and pushes it to the registry as `:v0-latest` and `:sha-<commit>`.
-3. Verify in GitHub Actions that the job succeeded and the image landed in the
-   registry under `:sha-<commit>`.
-
-Procedure ends here. The artifact exists in the registry; the operator sees
-nothing new.
-
-## Procedure 2 — Promote a validator build
-
-Trigger: the developer wants operators to start running a specific image that
-was already built in procedure 1.
-
-**Prerequisite:** if this validator release relies on a feature only present
-in a newer pylon (or any other service), run **procedure 3 first** for that
-service. Otherwise the smoke test in step 2 below would test against the wrong
-stack.
-
-1. **Look up the Docker digest of the image built in procedure 1** — without
-   pulling it:
-
-   ```sh
-   docker buildx imagetools inspect \
-     <image_registry>/<github_org>/<image_basename>-production:sha-<commit> \
-     --format '{{json .Manifest.Digest}}'
-   ```
-
-   Save the resulting `sha256:<digest>`. From this point on, the tag
-   `:sha-<commit>` is **never used again** — every subsequent command refers
-   to the image by its digest.
-
-2. Smoke test under `envs/deployed/docker-compose.yml` with a real `.env`.
-   Pull and run **by digest only**:
-
-   ```sh
-   docker pull <image_registry>/<github_org>/<image_basename>-production@sha256:<digest>
-   ```
-
-   Bring up the full stack and confirm validator and pylon are healthy. This
-   is where you decide whether this particular image is promotable.
-
-3. On a feature branch, edit `envs/deployed/docker-compose.yml`, the `validator`
-   service's `image:` field:
-
-   ```yaml
-   image: <image_registry>/<github_org>/<image_basename>-${ENVIRONMENT:?}@sha256:<digest>
-   ```
-
-   This line is the only place the validator image is selected. Operator `.env` files carry no image setting, so promoting the pin is all it takes for every server to move to the new image.
-
-   For a submitter release, pin the published submitter digest in `miner/docker-compose.yml` as part of the same configuration release. Miner operators download and verify that file from the selected revision, then run the new submitter on demand; see [miner installation](../miner/README.md#submitting-from-a-server).
-
-4. Regenerate/check release metadata after changing any listed asset:
+1. Merge the change to `master` through a pull request. If it changes any file a release manifest lists, the
+   pull request regenerates the manifest:
 
    ```sh
    env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py manifest "$PWD"
    env -u UV_EXCLUDE_NEWER uv run --project validator python installer/release.py manifest "$PWD" --check
    ```
 
-   Commit (e.g. `chore(deploy): pin production validator to <digest-prefix>`), open a PR against `master`, and promote the reviewed release commit. Usually it goes to Refinery first and, once it works there, the same commit goes to mainnet; pushing both branches at once skips the Refinery trial. Confirm the current branch before every push; never push directly to `master`:
+2. Push the reviewed commit to the Refinery branch of each deployable it changes, and watch its workflow
+   publish the images (the run's summary names each digest). Confirm the current branch before every push:
 
    ```sh
    git branch --show-current
-   git push origin HEAD:deploy-config-refinery    # Refinery
-   git push origin HEAD:deploy-config-production  # mainnet, once Refinery runs it
+   git push origin HEAD:deploy-validator-refinery
+   git push origin HEAD:deploy-facilitator-refinery
    ```
 
-   A branch that is not pushed keeps its servers on the release they run.
+3. Check the Refinery servers once their cron has run: the validator's `applied-release.json` and `update.log`,
+   and the facilitator's follower log and `https://<host>/alive/`.
+4. Push the same commit to the production branches. Pushing both chains at once skips the Refinery trial.
 
-   From this point, the cron-driven `update_compose.sh` on operator hosts will
-   pick up the new `docker-compose.yml` and — because the `image:` digest
-   changed — restart the stack onto the pinned image.
+A submitter change is released by pushing the commit to `deploy-miner` (`git push origin HEAD:deploy-miner`) and
+then changing the miners' pinned digest: `SUBMITTER_IMAGE` in factory-horde-demo-miners' server `.env`, or
+`MINER_IMAGE` for a miner using `miner/docker-compose.yml`.
 
-5. Smoke test on a clean Linux host using the explicit environment/revision
-   procedure in `installer/README.md`. Confirm validator and Pylon readiness,
-   the operator-owned command in `/etc/cron.d/<executor-service>`, executor health
-   and the exact selected validator image digest. The initial prototype performs
-   this on isolated localnet only.
+A branch that is not pushed keeps its servers on the release they run. To return to an earlier release, push
+that commit to the branch (`git push --force-with-lease origin <commit>:deploy-<validator|facilitator>-<chain>`): its images
+are still published under its `sha-<commit>` tags, so the updater applies it like any other.
 
-## Procedure 3 — Promote a non-validator service (e.g. pylon)
+### Third-party images
 
-Trigger is one of:
+To change a pinned third-party image (Pylon, Prometheus, Alloy, …), look up its digest without pulling it, pin
+it, and release as above:
 
-- Procedure 2 needs a newer pylon (or other service) — validator started using
-  a feature available from, say, `pylon 1.4.0`.
-- The developer explicitly wants to bump a service (e.g. upstream CVE hotfix
-  for pylon), independently of any validator build.
+```sh
+docker buildx imagetools inspect backenddevelopersltd/bittensor-pylon:2.5.0 --format '{{json .Manifest.Digest}}'
+```
 
-This procedure does not depend on procedures 1 or 2 and can be run on its own.
+Edit the service's `image:` field (`image: backenddevelopersltd/bittensor-pylon@sha256:<digest>`) in each Compose
+file that uses it: `envs/deployed/docker-compose.yml`, `miner/docker-compose.yml` and
+`facilitator/envs/prod/docker-compose.yml` share the Pylon pin. Smoke-test the stack locally with the new digest
+before merging.
 
-Note: `envs/deployed/docker-compose.yml` ships from this template with a real
-pylon digest already pinned (not a placeholder). At template bootstrap time
-this procedure is therefore optional — only run it if the freshly built
-validator needs a newer pylon than the one the template ships with.
+## The judge follows the validator release
 
-1. Pick the target upstream tag (e.g. `backenddevelopersltd/bittensor-pylon:1.4.0`).
-2. **Look up the Docker digest for that tag** — without pulling it:
+The judge is published with the validator for the same commit, and the updater writes its digest to `judge.env`
+in the installation; Compose passes it to the validator as `VALIDATOR_JUDGE_IMAGE`, and each round freezes it at
+admission. The updater replaces the executor and waits for its health before it restarts Compose, so a judge
+that needs a newer executor, such as for a new runner action, never runs under an older one; rounds admitted
+earlier finish with their own judge.
 
-   ```sh
-   docker buildx imagetools inspect \
-     backenddevelopersltd/bittensor-pylon:1.4.0 \
-     --format '{{json .Manifest.Digest}}'
-   ```
+A changed judge pauses weights briefly: they use only the newest completed round judged by the configured
+judge, so none are set until the first round admitted after the update completes (up to two round lengths), and
+the chain keeps the previous weights meanwhile. Localnet selects its validator and judge with `VALIDATOR_IMAGE`
+and `JUDGE_IMAGE` in `.env`.
 
-   Save the resulting `sha256:<digest>`. From here on, the tag `:1.4.0` is
-   **never used again**.
+## Adding an environment
 
-3. Smoke test the full stack under `envs/deployed/docker-compose.yml` with a
-   real `.env`, pulling the new service **by digest only**:
-
-   ```sh
-   docker pull backenddevelopersltd/bittensor-pylon@sha256:<digest>
-   ```
-
-   Use the currently pinned validator and any other currently pinned services.
-   For pylon, confirm basic health endpoints respond and that the validator
-   can talk to it under the operator's open-access token.
-
-4. On a feature branch, edit `envs/deployed/docker-compose.yml`, the relevant service's
-   `image:` field:
-
-   ```yaml
-   image: backenddevelopersltd/bittensor-pylon@sha256:<digest>
-   ```
-
-5. Regenerate/check the release manifest as in Procedure 2, step 4.
-   Commit (e.g. `chore(deploy): pin production pylon to <digest-prefix>`), open a PR against `master`, then promote the reviewed release commit as in Procedure 2, step 4:
-
-   ```sh
-   git branch --show-current
-   git push origin HEAD:deploy-config-refinery    # Refinery
-   git push origin HEAD:deploy-config-production  # mainnet, once Refinery runs it
-   ```
-
-If procedure 2 needs an accompanying service bump, run procedure 3 first
-(landing the service digest commit on `master`), then procedure 2 (the smoke
-test runs against the already-pinned new service). If you prefer, both digest
-edits can sit in a single commit; the requirement is that the smoke test in
-procedure 2 step 2 happens against the stack the operator will end up running.
-
-## Other environments
-
-`production` is the only environment: mainnet and Refinery both run the `-production` images, differing only in the chain, subnet and mechanism settings of their `.env`. They follow separate configuration branches, `deploy-config-production` and `deploy-config-refinery`, so that a release can be tried on Refinery first; both branches only ever receive release commits from `master`.
-
-The branch and image names keep the template's `<env>` suffix so that another environment can be added later with its own `deploy-build-<env>`, `deploy-config-<env>` and `ENVIRONMENT=<env>`. The Compose files hold a single pin, and each environment's images are separate packages with their own digests, so adding one also requires a way to pin each environment separately.
-
-## After done
-
-The template-bootstrap workflow is complete. Day-to-day releases are
-independent runs of procedures 1, 2, and 3 — not always in a fixed pair. Pick
-the procedures the change actually requires:
-
-- New validator code only → 1 then 2.
-- New validator code that depends on a newer pylon → 1, 3, 2.
-- Pylon hotfix only → 3.
-- Test build, not yet promoting → 1.
-
-Further changes to the subnet itself fall outside this document.
+`ENVIRONMENT=production` remains in each server's `.env` for Pylon and OpenTelemetry; it no longer selects
+images. Another chain needs only its own branches (`deploy-<deployable>-<chain>`) and servers that follow them.

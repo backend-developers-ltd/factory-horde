@@ -8,10 +8,10 @@ Mainnet subnet 12 uses [`production/`](../production/README.md).
 
 ## Published operator installation
 
-Build and promote images through [the deployment procedures](../knowledge/validator.deploy.md). On the operator host, select the configuration branch explicitly and resolve it once before downloading the installer. The installation directory is runtime state, not a Git checkout.
+Releases are pushed to `deploy-validator-<chain>` branches, as [the deployment procedures](../knowledge/validator.deploy.md) describe. On the operator host, select the branch explicitly and resolve it once before downloading the installer. The installation directory is runtime state, not a Git checkout.
 
 ```sh
-RELEASE_REF=deploy-config-production # deploy-config-refinery on Refinery
+RELEASE_REF=deploy-validator-production # deploy-validator-refinery on Refinery
 RELEASE_SHA=$(git ls-remote https://github.com/backend-developers-ltd/factory-horde.git "refs/heads/$RELEASE_REF" | cut -f1)
 test "${#RELEASE_SHA}" -eq 40
 RELEASE_URL="https://raw.githubusercontent.com/backend-developers-ltd/factory-horde/$RELEASE_SHA"
@@ -22,7 +22,9 @@ curl -fsSL "$RELEASE_URL/installer/release.py" -o "$BOOTSTRAP/release.py"
 bash "$BOOTSTRAP/install.sh" "$HOME/factory-horde" --env-file "$HOME/operator.env" --ref "$RELEASE_REF"
 ```
 
-The validator digest is pinned only in the release's Compose file, and the updater selects the judge published for the release commit, so no image setting exists on the server and a promoted release needs no change there. Installations from before this may still have a `JUDGE_IMAGE` line in `.env`; it is no longer read, so delete it.
+The updater selects the validator and the judge published for the release commit, so no image setting exists on the server and a release needs no change there. Installations from before this may still have a `JUDGE_IMAGE` line in `.env`; it is no longer read, so delete it.
+
+An installation that follows the previous release branch (`deploy-config-<chain>`) keeps following it until it is switched once, after it has applied a release with this updater: `~/factory-horde/installer/update_compose.sh ~/factory-horde --ref deploy-validator-<chain>`.
 
 The first installation validates and applies a complete release; subsequent cron runs follow the chosen configuration branch. If a release changes the manifest's asset set, bootstrap the new installer as above and rerun installation against the existing directory; its `.env`, wallet paths and data are preserved.
 
@@ -68,21 +70,24 @@ installer with administrator privileges. Runtime resource changes in `.env` upda
 
 `installer/release.py` is the standard-library helper behind the existing shell
 entrypoints. A remote selection is either a full Git commit SHA or an explicit
-`deploy-config-*` branch. A branch resolves once with `git ls-remote`; all downloads
+`deploy-validator-*` branch. A branch resolves once with `git ls-remote`; all downloads
 then use that same SHA. When that release ships a different `installer/release.py`, the installed updater checks it against the release manifest and lets it apply the same SHA, so a release's own update logic, such as new executor settings, takes effect in one run. `installer/release-manifest.json` lists the complete fixed
 asset set and its SHA-256 hashes, protocol 1, Linux amd64 and Python 3.14 minimum.
 `executor/executor.sha256` publishes the standalone checksum too.
 
-Outside localnet, the release's review judge comes from the registry rather than the
-manifest. Before changing anything, the updater asks `ghcr.io` (anonymously) for the
-digest of `factory-horde-judge:sha-<release commit>`, which `publish-judge.yml`
-publishes for every `deploy-config-*` commit, and pulls it. If it is not published
-yet, the update stops without changes and the next run retries. The digest is written
+Outside localnet, the release's validator and review judge come from the registry rather
+than the manifest. Before changing anything, the updater asks `ghcr.io` (anonymously) for
+the digests of `factory-horde-validator:sha-<release commit>` and
+`factory-horde-judge:sha-<release commit>`, which `deploy-validator.yml` publishes for
+every `deploy-validator-*` commit, and pulls both. If either is not published yet, the
+update stops without changes and the next run retries. The validator's digest replaces
+the `factory-horde-validator:release` placeholder in the installed
+`envs/deployed/docker-compose.yml`, so the installed file pins it; the judge's is written
 to `<installation>/judge.env`, which Compose passes to the validator as
-`VALIDATOR_JUDGE_IMAGE`, and recorded as `judge_image` in `applied-release.json`; a
-changed judge restarts the application like a changed asset. Only localnet may install
-a `file://` snapshot, since a snapshot has no published judge; localnet selects its judge
-with `JUDGE_IMAGE`.
+`VALIDATOR_JUDGE_IMAGE`. `applied-release.json` records both as `validator_image` and
+`judge_image`; a changed image restarts the application like a changed asset. Only
+localnet may install a `file://` snapshot, since a snapshot has no published images;
+localnet selects its validator and judge with `VALIDATOR_IMAGE` and `JUDGE_IMAGE`.
 
 The updater locks the installation before downloading release assets; only the updater comparison happens earlier. A concurrent invocation exits
 75 without changing installed assets. All downloads, checksums, executor protocol,
@@ -125,8 +130,8 @@ force progress.
 installations generate distinct Pylon identity, open-access and metrics tokens;
 localnet also generates five miner tokens. Configuration is literal `KEY=value`,
 optionally shell-quoted, without duplicate keys or variable/command expansions.
-`installation.json` records the selected source/ref, the judge repository (GHCR's
-`factory-horde-judge` unless set otherwise), service, Compose project and
+`installation.json` records the selected source/ref, the registry owner the release images
+are published under (`ghcr.io/backend-developers-ltd` unless set otherwise), service, Compose project and
 fixed service identity; `applied-release.json` records the applied manifest/revision
 and health outcome. Do not edit downloaded Compose files: change repository sources
 and regenerate their manifest before selecting a release.
@@ -144,15 +149,14 @@ updater is patched: releases download from a loopback HTTP server, branches reso
 repository, and newer updaters really take over. Updates get a simulated host (`Host` in `release.py`)
 instead of systemd, sudo and Compose; its executor publishes health, so the updater's health check runs
 unchanged, and it can fail a restart, stay silent or fail Compose. With `FH_REGISTRY_TEST=1` and Docker,
-the judge tests also run: they start a local registry on the host network, push small images as release
-judges, and let the updater look them up and pull them.
+the image tests also run: they start a local registry on the host network, push small images as a release's
+validator and judge, and let the updater look them up and pull them.
 CI runs them all on GitHub's latest Ubuntu runner.
 
 A `file://` source with `--ref snapshot` is available for source-checkout development.
 It has the same checksum validation but is not an immutable published candidate.
 For remote operation, `--ref <full-commit-sha>` selects a fixed release; a
-`deploy-config-*` ref opts into following that configuration branch on subsequent
-cron checks. Build/publish and configuration promotion stay separate.
+`deploy-validator-*` ref opts into following that branch on subsequent cron checks.
 
 ## Isolated installation from a source checkout
 

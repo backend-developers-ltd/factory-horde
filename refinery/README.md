@@ -12,10 +12,10 @@ The current deployment has one validator server and one miner server, both Ubunt
 
 ## Wallets
 
-Refinery wallets are created on the server that uses them and funded from `//Alice` with `fund-from-alice.sh`, downloaded from the selected configuration release; the helper is not part of the runtime installation. This needs uv, jq and btcli (`uv tool install --python /usr/bin/python3.14 'bittensor==11.3.0'`). For the validator wallet:
+Refinery wallets are created on the server that uses them and funded from `//Alice` with `fund-from-alice.sh`, downloaded from the selected release; the helper is not part of the runtime installation. This needs uv, jq and btcli (`uv tool install --python /usr/bin/python3.14 'bittensor==11.3.0'`). For the validator wallet:
 
 ```bash
-RELEASE_REF=deploy-config-refinery
+RELEASE_REF=deploy-validator-refinery
 RELEASE_SHA=$(git ls-remote https://github.com/backend-developers-ltd/factory-horde.git "refs/heads/$RELEASE_REF" | cut -f1)
 test "${#RELEASE_SHA}" -eq 40
 RELEASE_URL="https://raw.githubusercontent.com/backend-developers-ltd/factory-horde/$RELEASE_SHA"
@@ -36,7 +36,7 @@ The miner wallet (`miner1`) takes the same steps without the stake. btcli 11.3.0
 
 ## Validator
 
-Follow [published operator installation](../installer/README.md#published-operator-installation), selecting `RELEASE_REF=deploy-config-refinery`. After resolving `RELEASE_SHA` and downloading the bootstrap installer, prepare the Refinery environment:
+Follow [published operator installation](../installer/README.md#published-operator-installation), selecting `RELEASE_REF=deploy-validator-refinery`. After resolving `RELEASE_SHA` and downloading the bootstrap installer, prepare the Refinery environment:
 
 ```bash
 umask 077
@@ -49,7 +49,7 @@ The metrics login comes from the company monitoring stack: see [monitoring](../i
 
 To show this validator's rounds on the Refinery facilitator's subnet dashboard, agree a token with that facilitator's operator, who sets it with `VALIDATOR_HOTKEY` in its settings ([subnet dashboard](../facilitator/README.md#subnet-dashboard)), and set `SCORE_REPORT_URL` and `SCORE_REPORT_TOKEN` in `.env` ([score reports](../installer/README.md#score-reports)). Rounds already kept are backfilled.
 
-`.env` is the server's only settings file and `envs/deployed/docker-compose.yml` its only Compose file (project `factory-horde`, with the `alloy` and `inference` profiles enabled). Because `.env` names both, plain `docker compose` commands work in `~/factory-horde`. The updater applies `.env` edits and releases promoted to `deploy-config-refinery` within 15 minutes; `installer/update_compose.sh ~/factory-horde` does so immediately.
+`.env` is the server's only settings file and `envs/deployed/docker-compose.yml` its only Compose file (project `factory-horde`, with the `alloy` and `inference` profiles enabled). Because `.env` names both, plain `docker compose` commands work in `~/factory-horde`. The updater applies `.env` edits and releases pushed to `deploy-validator-refinery` within 15 minutes; `installer/update_compose.sh ~/factory-horde` does so immediately.
 
 Rounds last 60 minutes: 30 minutes generation, 5 minutes stop confirmation and 25 minutes evaluation. Every factory gets each task in `TASK_DIRECTORY` ([server task files](../installer/README.md#server-task-files)); the directory must contain at least one task before rounds are admitted.
 
@@ -57,20 +57,17 @@ Factories call Claude through the validator's [inference proxy](../installer/REA
 
 ## Miner
 
-Follow [the miner instructions](../miner/README.md#submitting-from-a-server):
+Prepare `.env`, then fetch the Compose file and start Pylon as [the miner instructions](../miner/README.md#submitting-from-a-server) describe:
 
 ```bash
 mkdir -p ~/factory-horde/miner
 cd ~/factory-horde/miner
-# Use the miner instructions to download the verified Compose file from deploy-config-refinery.
 umask 077
 curl -fsSL "$RELEASE_URL/refinery/miner.env.example" -o .env
-# Fill in HOST_WALLET_DIR and the three tokens in .env; set COMMITMENT_MAX_BYTES if the hotkey also runs ComputeHorde.
-docker compose up -d --wait
-docker compose run --rm submit
+# Fill in HOST_WALLET_DIR, the three tokens, MINER_IMAGE and FACTORY_IMAGE in .env; set COMMITMENT_MAX_BYTES if the hotkey also runs ComputeHorde.
 ```
 
-The validator admits the miner from the first round that starts after its commitment. Schedule the submitter as [the miner instructions](../miner/README.md#submitting-from-a-server) describe, so a commitment another writer dropped is restored.
+Schedule the submitter every five minutes, as the miner instructions describe, so a commitment another writer dropped is restored. The validator admits the miner from the first round that starts after its commitment.
 
 The Refinery miner server runs three demo miners. Their factories are built and documented in [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners).
 
@@ -84,8 +81,8 @@ The deployment changes no subnet setting. It expects subnet 11 to allow registra
 ## Differences from a real deployment
 
 - **Development chain and keys.** Refinery is a private development chain. Wallets are funded from the public `//Alice` key, and coldkeys are stored unencrypted in the wallet directory that Pylon mounts read-only. A real deployment uses funded, encrypted coldkeys kept off the servers, with only hotkeys on the hosts.
-- **Release selection.** Refinery is a production deployment on another chain, so `ENVIRONMENT=production` and it runs the production images. It follows its own configuration branch, `deploy-config-refinery`: the validator's updater tracks it and the miner downloads its checksummed Compose file from it. A release usually goes there first and, once it works on Refinery, the same commit goes to `deploy-config-production`; it can also go to both at once (see [promotion](../knowledge/validator.deploy.md#procedure-2--promote-a-validator-build)). Neither server deploys source checkouts.
-- **Images.** Refinery runs the production validator and submitter images pinned by digest in the configuration release, with the judge published for the release commit. The miners commit demo factories from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) rather than the baseline factory; the earlier localnet candidate is historical acceptance evidence, not the active application release.
+- **Release selection.** Refinery is a production deployment on another chain, so `ENVIRONMENT=production` and it runs the same images as mainnet. Its validator follows its own branch, `deploy-validator-refinery`. A release usually goes there first and, once it works on Refinery, the same commit goes to the production branch; it can also go to both at once (see [releasing](../knowledge/validator.deploy.md#releasing)). Neither server deploys source checkouts.
+- **Images.** Refinery runs the validator and judge published for the commit of each applied release, by digest; miners choose the published miner image they run. The miners commit demo factories from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) rather than the baseline factory; the earlier localnet candidate is historical acceptance evidence, not the active application release.
 - **Mining.** Three demo miners on one server commit factories that write the requested program with Claude. The historical fixture judge draws random scores. Review scoring uses the judge of the applied release. The example selects `JUDGE_MODE=review` and provides one list of criteria for all miners. Review weights start with the first eligible review round.
 - **Inference.** All factories and judges use one Claude subscription through the validator's proxy, without a per-workload quota; peer workloads use separate isolated networks.
 - **Round length.** Rounds last 60 minutes (30/5/25 minutes) instead of the default two hours (60/5/55 minutes).

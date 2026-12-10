@@ -23,8 +23,8 @@ for a complete token/configuration fixture. Python development uses `uv sync` in
 ## Submitting from a server
 
 [`docker-compose.yml`](docker-compose.yml) runs a Pylon with one `miner` identity on
-loopback and offers the published submitter as a one-shot service. It reads `.env`
-beside it (never committed):
+loopback and offers the published miner image, which holds the submitter, as a one-shot
+service. It reads `.env` beside it (never committed):
 
 | Setting | Meaning |
 | --- | --- |
@@ -32,38 +32,26 @@ beside it (never committed):
 | `BITTENSOR_ARCHIVE_NETWORK` | Optional node for historical reads, default `BITTENSOR_NETWORK`; `archive` on mainnet |
 | `BITTENSOR_WALLET_NAME`, `BITTENSOR_WALLET_HOTKEY_NAME`, `HOST_WALLET_DIR` | Registered miner wallet, mounted read-only into Pylon |
 | `MINER_PYLON_TOKEN`, `PYLON_OPEN_ACCESS_TOKEN`, `PYLON_METRICS_TOKEN` | Three distinct secrets, e.g. `openssl rand -hex 24` |
+| `MINER_IMAGE` | The submitter to run: a published `ghcr.io/backend-developers-ltd/factory-horde-miner@sha256:…` reference (see below) |
 | `FACTORY_IMAGE` | Default image to commit: any public `ghcr.io/OWNER/PACKAGE@sha256:…` reference |
 | `COMMITMENT_MAX_BYTES` | Optional cap on the whole commitment, at most the chain's 512 bytes (default); use 200 on a hotkey shared with ComputeHorde |
 | `PYLON_HOST_PORT` | Optional override (8000) |
 
-For an operator installation, resolve the reviewed configuration branch once, download the Compose file and verify it against that release's manifest. Use `deploy-config-production`, or `deploy-config-refinery` on Refinery. Repeat this sequence for upgrades; retain `.env` and the Pylon volume.
+A push to the `deploy-miner` branch publishes the miner image of that commit: `.github/workflows/deploy-miner.yml` tags it `factory-horde-miner:sha-<commit>` and shows its digest in the run's summary. Set `MINER_IMAGE` to that digest reference; to move to a newer submitter, change it. Nothing on the server follows the branch.
+
+Fetch the Compose file of the same commit, with `.env` beside it, and start Pylon:
 
 ```sh
-mkdir -p ~/factory-horde/miner
-cd ~/factory-horde/miner
-RELEASE_REF=deploy-config-production
-RELEASE_SHA=$(git ls-remote https://github.com/backend-developers-ltd/factory-horde.git "refs/heads/$RELEASE_REF" | cut -f1)
+mkdir -p ~/factory-horde/miner && cd ~/factory-horde/miner
+RELEASE_SHA=$(git ls-remote https://github.com/backend-developers-ltd/factory-horde.git refs/heads/deploy-miner | cut -f1)
 test "${#RELEASE_SHA}" -eq 40
-RELEASE_URL="https://raw.githubusercontent.com/backend-developers-ltd/factory-horde/$RELEASE_SHA"
-curl -fsSL "$RELEASE_URL/installer/release-manifest.json" -o release-manifest.json
-curl -fsSL "$RELEASE_URL/miner/docker-compose.yml" -o docker-compose.yml.next
-printf '%s  %s\n' "$(jq -r '.files["miner/docker-compose.yml"]' release-manifest.json)" docker-compose.yml.next | sha256sum --check -
-# Prepare .env on first installation before validating the configuration.
-docker compose -f docker-compose.yml.next config --quiet
-mv docker-compose.yml.next docker-compose.yml
-```
-
-```sh
-docker compose up -d --wait             # Pylon
+curl -fsSL "https://raw.githubusercontent.com/backend-developers-ltd/factory-horde/$RELEASE_SHA/miner/docker-compose.yml" -o docker-compose.yml
+docker compose up -d --wait
 docker compose run --rm submit          # commit FACTORY_IMAGE
 docker compose run --rm submit IMAGE    # commit another image once
 ```
 
-The chain has no compare-and-set for commitments, so another writer of the same hotkey's commitment (ComputeHorde's miner) can drop the envelope from a stale read after the submitter has confirmed it. Schedule the submitter, for example with cron; a run that finds its envelope in place reports `unchanged` and writes nothing:
-
-```cron
-*/5 * * * * cd $HOME/factory-horde/miner && docker compose run --rm -T submit >> submit.log 2>&1
-```
+Repeat the download for a newer Compose file; `.env` and the Pylon volume stay. Run the submitter every five minutes from the operator's crontab, for example `*/5 * * * * cd $HOME/factory-horde/miner && docker compose run --rm -T submit >> submit.log 2>&1`. The chain has no compare-and-set for commitments, so another writer of the same hotkey's commitment (ComputeHorde's miner) can drop the envelope from a stale read after the submitter has confirmed it; the next run restores it, and a run that finds its envelope in place reports `unchanged` and writes nothing.
 
 Commitment writes of one hotkey share one quota per tempo across both mechanisms (see [the commitment format](#commitment-format)). A ComputeHorde miner on the same hotkey must therefore run a release that accepts 512-byte commitments ([ComputeHorde#880](https://github.com/backend-developers-ltd/ComputeHorde/pull/880) or newer) before the submitter commits a full reference, and the submitter there needs `COMMITMENT_MAX_BYTES=200`. An older ComputeHorde release either erases `<F:…>` every 5 minutes, so the repeated repairs exhaust the quota, or stops updating its manifest beside a commitment over 128 bytes. [Refinery](../refinery/README.md) supplies a filled-in example of these settings.
 

@@ -1,8 +1,9 @@
 name: Build localnet executor fixture
 
+# A localnet fixture, not a deployment: published when a change to it reaches master.
 on:
   push:
-    branches: ['deploy-build-*']
+    branches: [master]
     paths:
       - '.github/workflows/build-executor-fixture.yml'
       - 'localnet/fixtures/executor/**'

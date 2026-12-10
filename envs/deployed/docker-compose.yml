@@ -37,8 +37,9 @@ services:
       start_period: 30s
 
   validator:
-    # The environment's published release, bumped via knowledge/validator.deploy.md (Procedure 2).
-    image: "ghcr.io/backend-developers-ltd/factory-horde-validator-${ENVIRONMENT:?}@sha256:b1348bac29797241147ff7248e0a385f3e553c95cc8f6b059710aa43f3343a4b"
+    # The updater (installer/release.py) replaces this placeholder in the installed file with the validator that
+    # .github/workflows/deploy-validator.yml published for the applied release commit, by digest.
+    image: "ghcr.io/backend-developers-ltd/factory-horde-validator:release"
     platform: linux/amd64
     restart: unless-stopped
     user: "${CONTAINER_UID:?}:${CONTAINER_GID:?}"
