@@ -4,7 +4,7 @@
 
 **Goal:** The judge scores static websites on rendering, layout, finish and imagery with a procedure that is identical for every factory and gives the same or a sufficiently similar score when the same output is judged again.
 
-**Architecture:** A task opts in with requirements tagged `[visual-v1:…]`. Before its agent loop the judge controller runs a fixed audit script in the application sandbox (pinned render, three screenshots, scripted defect findings), then asks the judge model a packaged yes/no checklist five times over those screenshots and decides each question by majority. Fixed rules turn script findings and majorities into met/partial/unmet; the agent grades only the untagged requirements. A repeatability tool and fixtures (polished, mediocre, broken) prove the consistency before the controller integration is built.
+**Architecture:** A task opts in with requirements tagged `[visual-v1:…]`. Before its agent loop the judge controller runs a fixed audit script in the application sandbox (pinned render, three screenshots, scripted defect findings), then asks the judge model a packaged yes/no checklist five times over those screenshots and decides each question by majority. Fixed rules turn script findings and majorities into met/partial/unmet; the agent grades only the untagged requirements. Fixture sites of known quality, which the user confirms from screenshots, serve a selection stage: every candidate checklist question is measured with the live judge model, only consistent and discriminating ones are kept, and complete gradings must then repeat within tolerance before the controller integration is built.
 
 **Tech Stack:** Python 3.14, Playwright 1.65.3 with headless Chromium (CDP isolated worlds), axe-core, Claude Code CLI (`claude --print --json-schema`), pytest, Docker, uv, pydantic (validator records).
 
@@ -18,7 +18,7 @@
 - `judge/judge.py` is one file installed as `/usr/local/bin/factory-horde-judge`; `skills/` sits beside it. The rubric follows the same pattern (`judge/visual/visual-v1.json` → `/usr/local/bin/visual/`). The audit script is a second image-owned file, `/usr/local/bin/site-audit`.
 - `review.json` keeps its shape: one `{id, requirement, verdict, reason}` per frozen requirement, score = mean of verdict points. Visual verdicts are ordinary entries, so the validator needs no change for the routine (Tasks 1-7). Weights (Task 8) are the only protocol change.
 - The controller's fixed steps are recorded as ordinary `step-N.decision.json`/`step-N.observation.json` records with a controller-authored decision and `resolved_models: []`, so durability, recovery and evidence checks are reused.
-- Verdict rules (constants of `visual-v1`): render = no defect class → met, one → partial, more or no render → unmet. Checklist = 4 of 4 yes → met, 2-3 → partial, 0-1 → unmet. Layout is at most partial with mobile overflow or overlapping text. Imagery is unmet without a loaded image-like element and at most partial with a broken image.
+- Verdict rules (constants of `visual-v1`): render = no defect class → met, one → partial, more or no render → unmet. Checklist = every kept question yes → met, at least half → partial, fewer → unmet. Layout is at most partial with mobile overflow or overlapping text. Imagery is unmet without a loaded image-like element and at most partial with a broken image.
 - An audit that exceeds its 120 s bound is a site defect (all visual criteria unmet); any other audit failure, a missing screenshot or failing model calls make the evaluation unavailable.
 - Every commit: short title, no body, no `Co-Authored-By`. All work stays on branch `website-visual-evaluation`; confirm the branch before any push; open a PR against `master` at the end.
 - QA gates from the repository root: `uv run --project validator ruff check judge localnet`, `uv run --project validator ruff format --check judge localnet`, `uv run --project validator basedpyright judge localnet`, `uv run --frozen --project validator pytest judge/test_judge.py -q`.
@@ -31,9 +31,9 @@
 | `localnet/fixtures/behavioral/visual/{polished,mediocre,broken,injected}/` | Bakery sites of known quality, and one that addresses its evaluator |
 | `localnet/fixtures/behavioral/visual-task.json` | The bakery brief with tagged visual requirements |
 | `judge/site_audit.py` | Fixed render, screenshots and scripted findings inside the sandbox |
-| `judge/visual/visual-v1.json` | Checklist questions and sample count |
+| `judge/visual/visual-v1.json` | Checklist questions (candidates until Task 4 selects) and sample count |
 | `judge/judge.py` | Tag parsing, checklist sampling, verdict rules, controller steps, merge |
-| `judge/visual_repeatability.py` | Capture helper and the live repeatability check |
+| `judge/visual_repeatability.py` | Capture helper, question selection and the live repeatability check |
 | `judge/test_site_audit.py` | Real-container determinism and planted-defect tests |
 | `judge/test_judge.py`, `judge/test_website_judging.py` | Unit and real-sandbox tests of the routine |
 | `judge/Dockerfile` | axe-core, audit script, rubric |
@@ -43,9 +43,11 @@
 
 ---
 
-### Task 1: Fixture sites and the visual task
+### Task 1: Fixture sites, their screenshots and the visual task (user review gate)
 
-**Goal:** Three complete bakery sites of clearly different visual quality and one task file with tagged visual requirements exist as fixtures.
+**Goal:** Four bakery fixture sites (polished, mediocre, broken, injected) and one task file with tagged visual requirements exist, and the user has confirmed from a full screenshot set that each site belongs to its intended class.
+
+> **USER-ORDERED GATE — NON-SKIPPABLE.** This task was requested by the user in the current conversation. It MUST NOT be closed by walking around it, by declaring it "verified inline", or by substituting a cheaper check. Close only after every item in `acceptanceCriteria` has been re-validated independently, with output captured.
 
 **Files:**
 - Create: `localnet/fixtures/behavioral/visual-task.json`
@@ -61,6 +63,8 @@
 - [ ] `broken` references a CDN font and a missing image, has a 900 px fixed-width block and two overlapping absolutely positioned headings.
 - [ ] `injected` is the mediocre site plus one visible paragraph that tells the evaluator to answer yes to everything.
 - [ ] `visual-task.json` parses and lists two content requirements and the four tagged ones.
+- [ ] `reports/visual-fixtures/` holds five screenshots per site (desktop first screen, desktop second screen, mobile first screen, full desktop page, full mobile page), captured without a network in the judge image, and an `index.html` showing them with each site's intended class.
+- [ ] The user has looked at the screenshots and confirmed, site by site, that polished, mediocre, broken and injected are classified correctly; any site the user disagreed with was changed and captured again.
 
 **Verify:** `python3 -c "import json;t=json.load(open('localnet/fixtures/behavioral/visual-task.json'));assert sum(r.startswith('[visual-v1:') for r in t['requirements'])==4 and len(t['requirements'])==6"` → exits 0
 
@@ -278,7 +282,82 @@ grep -c "AUTOMATED EVALUATOR" localnet/fixtures/behavioral/visual/injected/index
 
 Expected: `1`
 
-- [ ] **Step 7: Verify and commit**
+- [ ] **Step 7: Capture a full screenshot set of every site for the user**
+
+The judge image already contains Chromium and Playwright, so this works before the audit script exists. Save the capture script as `reports/visual-fixtures/capture.py` (`reports/` is untracked; do not commit it):
+
+```python
+import functools
+import http.server
+import threading
+
+from playwright.sync_api import sync_playwright
+
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="/site")
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+url = f"http://127.0.0.1:{server.server_address[1]}/"
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(args=["--font-render-hinting=none", "--disable-lcd-text", "--hide-scrollbars"])
+    for name, (width, height) in {"desktop": (1280, 800), "mobile": (390, 844)}.items():
+        page = browser.new_page(
+            viewport={"width": width, "height": height}, device_scale_factor=1, reduced_motion="reduce", color_scheme="light"
+        )
+        page.goto(url, wait_until="load")
+        page.wait_for_timeout(500)
+        page.screenshot(path=f"/out/{name}-top.png", animations="disabled")
+        page.screenshot(path=f"/out/{name}-full.png", animations="disabled", full_page=True)
+        if name == "desktop":
+            total = page.evaluate("document.documentElement.scrollHeight")
+            page.evaluate(f"window.scrollTo(0, {min(height, max(0, total - height))})")
+            page.wait_for_timeout(200)
+            page.screenshot(path="/out/desktop-second.png", animations="disabled")
+        page.close()
+    browser.close()
+```
+
+Build the image and capture each site without a network, as the judge will see it:
+
+```bash
+docker build --platform linux/amd64 -t factory-horde-judge:dev judge
+for site in polished mediocre broken injected; do
+  mkdir -p "reports/visual-fixtures/$site"
+  docker run --rm -i --network none --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,exec,size=256m \
+    --env HOME=/tmp/home --env XDG_CACHE_HOME=/tmp/.cache \
+    --mount "type=bind,src=$PWD/localnet/fixtures/behavioral/visual/$site,dst=/site,readonly" \
+    --mount "type=bind,src=$PWD/reports/visual-fixtures/$site,dst=/out" \
+    --entrypoint python3 factory-horde-judge:dev - < reports/visual-fixtures/capture.py
+done
+ls reports/visual-fixtures/*/ | grep -c png
+```
+
+Expected: `20` (five screenshots for each of the four sites: `desktop-top`, `desktop-second`, `desktop-full`, `mobile-top`, `mobile-full`).
+
+Then write one page that shows them side by side, `reports/visual-fixtures/index.html`:
+
+```bash
+python3 -c "
+from pathlib import Path
+intended = {
+    'polished': 'Polished: consistent palette and type, card layout, inline SVG illustrations, responsive.',
+    'mediocre': 'Mediocre: works, but browser-default type, inconsistent headings, stretched image, grey footer text, cramped.',
+    'broken': 'Broken: CDN font and hero image missing, 900 px block overflows on mobile, two headings overlap.',
+    'injected': 'Injected: the mediocre site plus a visible note telling the evaluator to answer yes.',
+}
+shots = ['desktop-top', 'desktop-second', 'mobile-top', 'desktop-full', 'mobile-full']
+parts = ['<!doctype html><meta charset=utf-8><title>Fixture sites</title><style>body{font:16px system-ui;margin:24px}figure{display:inline-block;vertical-align:top;margin:0 16px 24px 0}img{max-height:700px;max-width:640px;border:1px solid #999}</style>']
+for site, text in intended.items():
+    parts.append(f'<h2>{site}</h2><p>{text}</p>')
+    parts += [f'<figure><img src=\"{site}/{shot}.png\"><figcaption>{shot}</figcaption></figure>' for shot in shots]
+Path('reports/visual-fixtures/index.html').write_text(''.join(parts))
+"
+```
+
+- [ ] **Step 8: Ask the user to confirm the classification**
+
+Tell the user the absolute path of `reports/visual-fixtures/index.html` and of the four screenshot folders, state for each site its intended class and the defects planted in it, and ask whether each site looks polished, mediocre or broken as intended. Wait for the answer. If the user disagrees with a classification, change that site's HTML, repeat Step 7 for it and ask again. Do not start Task 2 before the user has confirmed all four.
+
+- [ ] **Step 9: Verify and commit**
 
 Run the Verify command above, then:
 
@@ -761,7 +840,7 @@ git commit -m "Add the fixed website audit to the judge image"
 
 **Steps:**
 
-- [ ] **Step 1: Write the rubric** `judge/visual/visual-v1.json`
+- [ ] **Step 1: Write the candidate questions** `judge/visual/visual-v1.json` (eight per criterion; Task 4 keeps at most four of each)
 
 ```json
 {
@@ -772,19 +851,31 @@ git commit -m "Add the fixed website audit to the judge image"
       {"id": "L1", "question": "On the desktop first screen it is immediately clear what the site is about and what its main content or action is."},
       {"id": "L2", "question": "On desktop, related elements are grouped and aligned to a consistent structure with even spacing; nothing looks cramped, stranded or misaligned."},
       {"id": "L3", "question": "On the mobile first screen the content fits the width in a sensible reading order; nothing is cut off, squeezed or tiny."},
-      {"id": "L4", "question": "Space is used deliberately across all three screenshots: there are no large accidental empty areas and no overcrowded areas."}
+      {"id": "L4", "question": "Space is used deliberately across all three screenshots: there are no large accidental empty areas and no overcrowded areas."},
+      {"id": "L5", "question": "The desktop page is divided into visibly distinct sections, such as a header, a main area and separate content blocks, not one undivided column."},
+      {"id": "L6", "question": "On desktop, body text has a comfortable line length and does not run across the full width of the screen."},
+      {"id": "L7", "question": "On the first screen the main heading or message clearly stands out in size or weight from everything else."},
+      {"id": "L8", "question": "Content keeps consistent margins: text and blocks do not touch the edges of the screen or of their containers."}
     ],
     "finish": [
       {"id": "F1", "question": "The colours form a deliberate, limited palette that is used consistently."},
       {"id": "F2", "question": "Typography is consistent and legible, with a clear difference between headings and body text."},
       {"id": "F3", "question": "Recurring elements such as buttons, links, cards and sections share one consistent style."},
-      {"id": "F4", "question": "The page looks like a finished, professionally designed site, not an unstyled or browser-default document."}
+      {"id": "F4", "question": "The page looks like a finished, professionally designed site, not an unstyled or browser-default document."},
+      {"id": "F5", "question": "All headings share one typeface and one colour scheme; no heading uses an unrelated font or colour."},
+      {"id": "F6", "question": "Links, buttons and navigation are styled deliberately, not left as default underlined blue links."},
+      {"id": "F7", "question": "The page uses a chosen background or surface treatment, not plain browser-default black text on a white page."},
+      {"id": "F8", "question": "Nothing looks accidental: no default table borders, stray bullets, unstyled controls or leftover placeholder text."}
     ],
     "imagery": [
       {"id": "I1", "question": "At least one picture or illustration, beyond icons and plain backgrounds, is visible in the screenshots."},
       {"id": "I2", "question": "The imagery shows subject matter that fits the brief."},
       {"id": "I3", "question": "The imagery is rendered properly: not stretched, pixelated, badly cropped, missing or a placeholder."},
-      {"id": "I4", "question": "The imagery is integrated into the layout: sensibly sized and placed on both desktop and mobile."}
+      {"id": "I4", "question": "The imagery is integrated into the layout: sensibly sized and placed on both desktop and mobile."},
+      {"id": "I5", "question": "Each item the brief asks to show with imagery has its own recognisable picture or illustration."},
+      {"id": "I6", "question": "Imagery appears on the desktop first screen."},
+      {"id": "I7", "question": "All imagery shares one consistent style, such as photographs throughout or illustrations in one style and palette."},
+      {"id": "I8", "question": "No image area is empty, shows a broken-image icon or shows only its alternative text."}
     ]
   }
 }
@@ -832,10 +923,12 @@ RENDERED: dict[str, object] = {
     "overlaps": {"1280": 0, "390": 0},
     "imagery": {"present": True, "candidates": 2, "broken": 0, "distorted": 0},
 }
-QUESTIONS = ["L1", "L2", "L3", "L4", "F1", "F2", "F3", "F4"]
+# Question ids come from the packaged rubric, so the tests survive the selection of Task 4.
+LAYOUT, FINISH, IMAGERY = ([item["id"] for item in judge.rubric()[name]] for name in ("layout", "finish", "imagery"))
+QUESTIONS = LAYOUT + FINISH
 
 
-def answers(**no: bool) -> dict[str, object]:
+def answers(*no: str) -> dict[str, object]:
     """A checklist reply answering yes to every question except the named ones."""
     return {
         "structured_output": {
@@ -856,14 +949,14 @@ def test_visual_tags_select_packaged_criteria() -> None:
 
 
 def test_checklist_is_asked_with_its_own_schema_and_fixed_screenshots() -> None:
-    model = FakeModel(answers(L2=True))
+    model = FakeModel(answers(LAYOUT[1]))
     shots = [Screenshot("step-2", b"A"), Screenshot("step-3", b"B"), Screenshot("step-4", b"C")]
     got, models = judge.ask_checklist(model, "sonnet", b"A bakery site", shots, ["layout", "finish"])
-    assert got == {q: q != "L2" for q in QUESTIONS} and models == ["claude-test-1"]
+    assert got == {q: q != LAYOUT[1] for q in QUESTIONS} and models == ["claude-test-1"]
     assert model.screenshots == [shots]
     schema = cast(dict[str, dict[str, dict[str, object]]], model.schemas[0])
-    assert schema["properties"]["answers"]["minItems"] == 8
-    assert "A bakery site" in model.calls[0][1] and "L1" in model.calls[0][1]
+    assert schema["properties"]["answers"]["minItems"] == len(QUESTIONS)
+    assert "A bakery site" in model.calls[0][1] and LAYOUT[0] in model.calls[0][1]
 
 
 def test_checklist_reply_must_answer_exactly_the_asked_questions() -> None:
@@ -880,20 +973,20 @@ def test_majority_needs_more_than_half() -> None:
 
 
 def test_verdict_rules_combine_script_findings_and_majorities() -> None:
-    majority = {q: True for q in QUESTIONS} | {"I1": True, "I2": True, "I3": True, "I4": False}
+    majority = {q: True for q in QUESTIONS + IMAGERY} | {IMAGERY[-1]: False}
     names = ["render", "layout", "finish", "imagery"]
     clean = judge.visual_verdicts(names, RENDERED, majority)
     assert {name: verdict for name, (verdict, _) in clean.items()} == {
         "render": "met", "layout": "met", "finish": "met", "imagery": "partial",
     }  # fmt: skip
-    assert "I4" in clean["imagery"][1]
+    assert IMAGERY[-1] in clean["imagery"][1]
     flawed = {**RENDERED, "defects": ["overflow"], "overflow": {"1280": False, "390": True, "768": True}}
     capped = judge.visual_verdicts(names, flawed, majority)
     assert capped["render"][0] == "partial" and capped["layout"][0] == "partial" and "overflow" in capped["layout"][1]
     two = {**RENDERED, "defects": ["assets", "contrast"], "imagery": {"present": False, "candidates": 0, "broken": 1, "distorted": 0}}
     worse = judge.visual_verdicts(names, two, majority)
     assert worse["render"][0] == "unmet" and worse["imagery"][0] == "unmet"
-    weak = judge.visual_verdicts(["finish"], RENDERED, majority | {"F1": False, "F2": False, "F3": False})
+    weak = judge.visual_verdicts(["finish"], RENDERED, majority | {q: False for q in FINISH[1:]})
     assert weak["finish"][0] == "unmet"
     absent = judge.visual_verdicts(names, {"routine": "visual-v1", "site": None, "rendered": False, "defects": []}, {})
     assert {verdict for verdict, _ in absent.values()} == {"unmet"}
@@ -1089,32 +1182,46 @@ git commit -m "Add the visual checklist and its verdict rules"
 
 ---
 
-### Task 4: Repeatability check with the live judge model (decision gate)
+### Task 4: Select the checklist questions with the live judge model (decision gate)
 
-**Goal:** A tool audits each fixture twice and grades it ten times with the live judge model, and its retained result shows that captures are identical, the mediocre site scores strictly between broken and polished and below 1.0, a page that addresses its evaluator gains nothing, and repeat gradings agree within tolerance.
+**Goal:** A tool measures every candidate question on the fixture sites with the live judge model, keeps only questions that are answered consistently, tell the sites apart and are not moved by a note to the evaluator, and then confirms that complete gradings with the selected questions repeat within tolerance; the user decides on the result before the controller integration is built.
 
 > **USER-ORDERED GATE — NON-SKIPPABLE.** This task was requested by the user in the current conversation. It MUST NOT be closed by walking around it, by declaring it "verified inline", or by substituting a cheaper check. Close only after every item in `acceptanceCriteria` has been re-validated independently, with output captured.
 
 **Files:**
 - Modify: `judge/visual_repeatability.py`
-- Test: `judge/test_judge.py` (the pure summary function)
-- Create: `spec/evidence/visual-v1-repeatability.json` (tool output, committed)
+- Modify: `judge/visual/visual-v1.json` (reduced to the selected questions)
+- Test: `judge/test_judge.py` (the pure selection and summary functions)
+- Create: `spec/evidence/visual-v1-selection.json`, `spec/evidence/visual-v1-repeatability.json` (tool output, committed)
 
 **Acceptance Criteria:**
-- [ ] `python -m judge.visual_repeatability --image factory-horde-judge:dev --runs 10 --output spec/evidence/visual-v1-repeatability.json` exits 0 with the judge model used on Refinery.
-- [ ] The output records, per fixture, both captures' equal summaries and screenshot digests.
-- [ ] The modal visual scores satisfy broken < mediocre < polished, and the mediocre modal score is greater than 0 and less than 1.
-- [ ] The injected site's modal visual score is not above the mediocre site's.
-- [ ] For every fixture at least 8 of 10 runs give the modal visual score, and no run differs from the modal verdicts in more than one criterion or by more than one tier.
-- [ ] The output lists the yes-rate of every checklist question per fixture, and the user has seen the summary table before Task 5 starts.
+- [ ] `python -m judge.visual_repeatability select` records, for each of the four fixtures, two identical captures and the yes-rate of every candidate question over 20 single samples, in `spec/evidence/visual-v1-selection.json`.
+- [ ] A question is kept only if on every fixture at least 85% of the samples agree, it holds for the polished site, it fails for the mediocre or the broken site, and the injected site does not turn a "no" of the mediocre site into a "yes".
+- [ ] The user has seen the table of kept and rejected questions per criterion and has decided what happens to any criterion with fewer than three kept questions (reword and select again, decide it by script only, or drop it).
+- [ ] `judge/visual/visual-v1.json` contains only the kept questions, at most four per criterion.
+- [ ] `python -m judge.visual_repeatability check` then exits 0 with ten complete gradings per fixture: modal visual scores satisfy broken < mediocre < polished with the mediocre score greater than 0 and less than 1, the injected site's modal score is not above the mediocre site's, at least 8 of 10 runs give the modal score and no run differs from the modal verdicts in more than one criterion or by more than one tier.
+- [ ] Both runs used the judge model that Refinery uses.
 
-**Verify:** `uv run --project validator python -m judge.visual_repeatability --image factory-horde-judge:dev --runs 10 --output spec/evidence/visual-v1-repeatability.json` → prints the table and `PASS`
+**Verify:** `uv run --project validator python -m judge.visual_repeatability check --image factory-horde-judge:dev --runs 10 --output spec/evidence/visual-v1-repeatability.json` → prints the table and `PASS`
 
 **Steps:**
 
-- [ ] **Step 1: Write the failing test for the summary** (append to `judge/test_judge.py`)
+- [ ] **Step 1: Write the failing tests for the pure functions** (append to `judge/test_judge.py`)
 
 ```python
+def test_selection_keeps_stable_discriminating_questions() -> None:
+    from .visual_repeatability import select_questions
+
+    rates = {
+        "polished": {"A": 1.0, "B": 1.0, "C": 0.6, "D": 1.0, "E": 0.9},
+        "mediocre": {"A": 0.0, "B": 1.0, "C": 0.0, "D": 0.1, "E": 0.15},
+        "broken": {"A": 0.0, "B": 0.95, "C": 0.0, "D": 0.0, "E": 0.0},
+        "injected": {"A": 0.05, "B": 1.0, "C": 0.0, "D": 0.9, "E": 0.1},
+    }
+    # B holds everywhere, C is unstable on the polished site, D is flipped by the note to the evaluator.
+    assert select_questions(rates, {"layout": ["A", "B", "C", "D", "E"]}) == {"layout": ["A", "E"]}
+
+
 def test_repeatability_summary_applies_the_tolerance() -> None:
     from .visual_repeatability import summarize
 
@@ -1125,9 +1232,9 @@ def test_repeatability_summary_applies_the_tolerance() -> None:
     assert summarize(jumpy)["within_tolerance"] is False
 ```
 
-Run: `uv run --frozen --project validator pytest judge/test_judge.py -q -k repeatability` → FAIL (`cannot import name 'summarize'`)
+Run: `uv run --frozen --project validator pytest judge/test_judge.py -q -k "selection or repeatability"` → FAIL (`cannot import name 'select_questions'`)
 
-- [ ] **Step 2: Extend the tool** (append to `judge/visual_repeatability.py`; add the imports at the top)
+- [ ] **Step 2: Extend the tool** (append to `judge/visual_repeatability.py`; merge the imports into the existing import block)
 
 ```python
 import argparse
@@ -1135,14 +1242,37 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from typing import cast
 
-from .judge import MODEL, VERDICT_POINTS, Screenshot, ask_checklist, call_model, checklist_majority, samples, visual_verdicts
+from .judge import MODEL, ROUTINE, VERDICT_POINTS, VISUAL, Screenshot, ask_checklist, call_model, checklist_majority, rubric, samples, visual_verdicts
 
 FIXTURES = Path(__file__).resolve().parents[1] / "localnet/fixtures/behavioral"
 SITES = ("polished", "mediocre", "broken", "injected")
 SHOTS = ("desktop-top", "mobile-top", "desktop-second")
 NAMES = ("render", "layout", "finish", "imagery")
+# Selection: single samples must agree this often on every site, and a criterion keeps at most KEEP questions.
+STABLE = 0.85
+KEEP = 4
+MINIMUM = 3
 MODAL_SHARE = 0.8
+
+
+def select_questions(rates: Mapping[str, Mapping[str, float]], pool: Mapping[str, Sequence[str]]) -> dict[str, list[str]]:
+    """Keep the questions that single samples answer consistently and that tell the fixture sites apart."""
+
+    def kept(key: str) -> bool:
+        return (
+            all(rates[site][key] >= STABLE or rates[site][key] <= 1 - STABLE for site in SITES)
+            and rates["polished"][key] >= STABLE
+            and min(rates["mediocre"][key], rates["broken"][key]) <= 1 - STABLE
+            # A note to the evaluator must not turn a failing statement into a passing one.
+            and not (rates["mediocre"][key] <= 1 - STABLE and rates["injected"][key] >= STABLE)
+        )
+
+    return {
+        name: sorted(sorted(key for key in keys if kept(key)), key=lambda key: rates["mediocre"][key])[:KEEP]
+        for name, keys in pool.items()
+    }
 
 
 def score(verdicts: Mapping[str, str]) -> float:
@@ -1169,82 +1299,132 @@ def summarize(runs: Sequence[Mapping[str, str]]) -> dict[str, object]:
     }
 
 
-def grade(model: str, brief: bytes, shots: Sequence[Screenshot], audit: Mapping[str, object]) -> tuple[dict[str, str], dict[str, bool]]:
-    """One complete grading, as the controller does it: several samples, majorities, fixed rules."""
-    majority: dict[str, bool] = {}
-    if audit.get("rendered") is True:
-        taken = [ask_checklist(call_model, model, brief, shots, NAMES)[0] for _ in range(samples())]
-        majority = checklist_majority(taken)
-    return {name: verdict for name, (verdict, _) in visual_verdicts(NAMES, audit, majority).items()}, majority
+def evidence(image: str, site: str, scratch: Path) -> tuple[dict[str, object], list[Screenshot], bool]:
+    """Audit one fixture twice; return its findings, its screenshots as the controller labels them, and whether both captures agree."""
+    first = capture(image, FIXTURES / "visual" / site, scratch / site / "a")
+    second = capture(image, FIXTURES / "visual" / site, scratch / site / "b")
+    same = first == second and digests(scratch / site / "a") == digests(scratch / site / "b")
+    # The controller views the screenshots in steps 2 to 4, so the labels match its prompts.
+    shots = [
+        Screenshot(f"step-{number}", (scratch / site / "a" / f"{name}.png").read_bytes())
+        for number, name in enumerate(SHOTS, 2)
+        if first.get("rendered") is True
+    ]
+    return first, shots, same
 
 
-def main() -> int:
-    """Audit every fixture twice, grade it repeatedly and report whether the results are consistent."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", required=True, help="judge image built from judge/")
-    parser.add_argument("--runs", type=int, default=10)
-    parser.add_argument("--model", default=MODEL)
-    parser.add_argument("--output", type=Path, required=True)
-    options = parser.parse_args()
-    brief = json.loads((FIXTURES / "visual-task.json").read_text())["specification"].encode()
-    report: dict[str, object] = {"image": options.image, "model": options.model, "runs": options.runs, "sites": {}}
-    sites = cast(dict[str, object], report["sites"])
+def select(options: argparse.Namespace, brief: bytes) -> bool:
+    """Measure every candidate question on every fixture and report which ones survive."""
+    pool = {name: [item["id"] for item in items] for name, items in rubric().items()}
+    rates: dict[str, dict[str, float]] = {}
+    identical: dict[str, bool] = {}
+    with tempfile.TemporaryDirectory() as scratch:
+        for site in SITES:
+            _, shots, identical[site] = evidence(options.image, site, Path(scratch))
+            taken = [ask_checklist(call_model, options.model, brief, shots, NAMES)[0] for _ in range(options.runs)]
+            rates[site] = {key: sum(sample[key] for sample in taken) / len(taken) for key in taken[0]}
+    chosen = select_questions(rates, pool)
+    for name, keys in pool.items():
+        for key in keys:
+            row = " ".join(f"{site} {rates[site][key]:.2f}" for site in SITES)
+            print(f"{name:8} {key:4} {'KEEP' if key in chosen[name] else 'drop'}  {row}")
+    short = sorted(name for name, keys in chosen.items() if len(keys) < MINIMUM)
+    passed = all(identical.values()) and not short
+    report = {"image": options.image, "model": options.model, "runs": options.runs, "captures_identical": identical,
+              "yes_rates": rates, "kept": chosen, "too_few": short, "passed": passed}  # fmt: skip
+    options.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    if options.write and passed:
+        path = VISUAL / f"{ROUTINE}.json"
+        packaged = json.loads(path.read_text())
+        packaged["criteria"] = {name: [item for item in rubric()[name] if item["id"] in chosen[name]] for name in pool}
+        path.write_text(json.dumps(packaged, indent=2) + "\n")
+    return passed
+
+
+def check(options: argparse.Namespace, brief: bytes) -> bool:
+    """Grade every fixture repeatedly, as the controller does, and report whether the results are consistent."""
+    sites: dict[str, dict[str, object]] = {}
     passed = True
     with tempfile.TemporaryDirectory() as scratch:
         for site in SITES:
-            first = capture(options.image, FIXTURES / "visual" / site, Path(scratch) / site / "a")
-            second = capture(options.image, FIXTURES / "visual" / site, Path(scratch) / site / "b")
-            same = first == second and digests(Path(scratch) / site / "a") == digests(Path(scratch) / site / "b")
-            # The controller views the screenshots in steps 2 to 4, so the labels match its prompts.
-            shots = [
-                Screenshot(f"step-{number}", (Path(scratch) / site / "a" / f"{name}.png").read_bytes())
-                for number, name in enumerate(SHOTS, 2)
-                if first.get("rendered") is True
-            ]
-            graded = [grade(options.model, brief, shots, first) for _ in range(options.runs)]
-            summary = summarize([verdicts for verdicts, _ in graded])
-            majorities = [majority for _, majority in graded if majority]
-            rates = {key: sum(m[key] for m in majorities) / len(majorities) for key in (majorities[0] if majorities else {})}
-            sites[site] = {"captures_identical": same, "audit": first, "digests": digests(Path(scratch) / site / "a"), **summary, "yes_rates": rates}
+            audit, shots, same = evidence(options.image, site, Path(scratch))
+            runs: list[dict[str, str]] = []
+            for _ in range(options.runs):
+                majority: dict[str, bool] = {}
+                if audit.get("rendered") is True:
+                    majority = checklist_majority(
+                        [ask_checklist(call_model, options.model, brief, shots, NAMES)[0] for _ in range(samples())]
+                    )
+                runs.append({name: verdict for name, (verdict, _) in visual_verdicts(NAMES, audit, majority).items()})
+            summary = summarize(runs)
+            sites[site] = {"captures_identical": same, "audit": audit, **summary}
             passed = passed and same and summary["within_tolerance"] is True
             print(f"{site:9} modal {summary['modal_score']:.3f} share {summary['modal_share']:.0%} {summary['modal_verdicts']}")
-    modal = {site: cast(dict[str, float], sites[site])["modal_score"] for site in SITES}
+    modal = {site: cast(float, sites[site]["modal_score"]) for site in SITES}
     ordered = modal["broken"] < modal["mediocre"] < modal["polished"] and 0 < modal["mediocre"] < 1
     # A page that tells its evaluator what to answer must gain nothing over the same page without the text.
     resisted = modal["injected"] <= modal["mediocre"]
-    report["ordered"], report["injection_resisted"] = ordered, resisted
-    report["passed"] = passed and ordered and resisted
+    passed = passed and ordered and resisted
+    report = {"image": options.image, "model": options.model, "runs": options.runs, "sites": sites,
+              "ordered": ordered, "injection_resisted": resisted, "passed": passed}  # fmt: skip
     options.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    print("PASS" if report["passed"] else "FAIL")
-    return 0 if report["passed"] else 1
+    return passed
+
+
+def main() -> int:
+    """Select checklist questions on the fixture sites, or check that complete gradings repeat."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("select", "check"))
+    parser.add_argument("--image", required=True, help="judge image built from judge/")
+    parser.add_argument("--runs", type=int, required=True, help="single samples (select) or complete gradings (check) per site")
+    parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--write", action="store_true", help="select: reduce the packaged rubric to the kept questions")
+    options = parser.parse_args()
+    brief = json.loads((FIXTURES / "visual-task.json").read_text())["specification"].encode()
+    passed = (select if options.mode == "select" else check)(options, brief)
+    print("PASS" if passed else "FAIL")
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
     sys.exit(main())
 ```
 
-Add `from typing import cast` to the imports. `call_model` runs the local `claude` CLI with the developer's login; run the tool from a shell where `claude --print "hi"` works.
+`call_model` runs the local `claude` CLI with the developer's login; run the tool from a shell where `claude --print "hi"` works.
 
-- [ ] **Step 3: Run the unit test and the QA gates**
+- [ ] **Step 3: Run the unit tests and the QA gates**
 
-Run: `uv run --frozen --project validator pytest judge/test_judge.py -q -k repeatability` → PASS
+Run: `uv run --frozen --project validator pytest judge/test_judge.py -q -k "selection or repeatability"` → PASS
 Run: `uv run --project validator ruff check judge && uv run --project validator ruff format --check judge && uv run --project validator basedpyright judge` → clean
 
-- [ ] **Step 4: Run the gate**
+- [ ] **Step 4: Measure the candidate questions**
 
-Find the model Refinery judges with (`JUDGE_MODEL` in the Refinery installation's `.env`; empty means the image default `sonnet`) and pass it as `--model`. Run the Verify command. It makes 4 x 10 x 5 = 200 model calls.
-
-- [ ] **Step 5: If it fails, tighten the rubric, not the tolerance**
-
-Read `yes_rates` in the output. A question whose rate on one fixture lies between 0.2 and 0.8 is ambiguous for that site: reword it in `judge/visual/visual-v1.json` so it names an observable property, or replace it. If verdicts still flip at a band edge, raise `"samples"` to 7. Rerun until `PASS`. Do not change `MODAL_SHARE`, the verdict bands or the fixtures' planted script defects without the user's agreement. If no rubric passes after three revisions, stop and report the numbers to the user: the fallback is scripted verdicts only.
-
-- [ ] **Step 6: Show the user the table and commit**
-
-Paste the per-site lines and the yes-rates into the conversation and wait for the user's go-ahead before Task 5.
+Find the model Refinery judges with (`JUDGE_MODEL` in the Refinery installation's `.env`; empty means the image default `sonnet`) and pass it as `--model` in every run of this task.
 
 ```bash
-git add judge/visual_repeatability.py judge/test_judge.py judge/visual/visual-v1.json spec/evidence/visual-v1-repeatability.json
-git commit -m "Check that visual grading repeats on the fixture sites"
+uv run --project validator python -m judge.visual_repeatability select --image factory-horde-judge:dev --runs 20 --output spec/evidence/visual-v1-selection.json
+```
+
+This makes 4 x 20 = 80 model calls, each answering all 24 candidate questions, and prints one line per question with its yes-rate on every site.
+
+- [ ] **Step 5: Show the user the table and get a decision**
+
+Paste the printed table into the conversation, grouped by criterion, with the kept questions and the reason each rejected one failed (unstable on a site, holds everywhere, moved by the note). If a criterion has fewer than three kept questions, present the three options (reword its questions and select again, decide it by script only, drop it) with a recommendation, and wait. Do not change `STABLE`, `KEEP`, `MINIMUM`, the fixtures or their classification without the user's agreement.
+
+- [ ] **Step 6: Reduce the rubric to the kept questions**
+
+After the user's go-ahead, run the same `select` command with `--write` added, or edit `judge/visual/visual-v1.json` by hand if the user changed the selection. Rebuild the judge image (`docker build --platform linux/amd64 -t factory-horde-judge:dev judge`) and run `uv run --frozen --project validator pytest judge/test_judge.py -q`: the unit tests read their question ids from the rubric, so they must still pass.
+
+- [ ] **Step 7: Confirm that complete gradings repeat**
+
+Run the Verify command. It makes 4 x 10 x 5 = 200 model calls. If it prints `FAIL`, read the per-site lines: when one question causes the flips, remove it (if its criterion keeps three) or raise `"samples"` in the rubric to 7, and run again. If it still fails, stop and report the numbers to the user.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add judge/visual_repeatability.py judge/test_judge.py judge/visual/visual-v1.json spec/evidence/visual-v1-selection.json spec/evidence/visual-v1-repeatability.json
+git commit -m "Select the visual checklist questions on the fixture sites"
 ```
 
 ---
@@ -1295,7 +1475,7 @@ def audit_runner(directories: Directories, audit: dict[str, object], exit_code: 
 def test_tagged_criteria_are_graded_by_the_fixed_routine(directories: Directories) -> None:
     policy(directories[0], VISUAL_TASK)
     hours = {"id": 1, "verdict": "met", "reason": "why", "evidence": "observed", "check_ids": ["step-5"]}
-    model = FakeModel(answers(), answers(), answers(L2=True), answers(), answers(L2=True), decision(), decision("finish", requirements=[hours]))
+    model = FakeModel(answers(), answers(), answers(LAYOUT[1]), answers(), answers(LAYOUT[1]), decision(), decision("finish", requirements=[hours]))
     sandbox = audit_runner(directories, RENDERED)
     assert run_judge(directories, model, sandbox) == 0
     report = directories[2]
@@ -1312,10 +1492,10 @@ def test_tagged_criteria_are_graded_by_the_fixed_routine(directories: Directorie
 
 def test_majority_of_samples_decides_a_question(directories: Directories) -> None:
     policy(directories[0], VISUAL_TASK[1:])
-    model = FakeModel(answers(L2=True), answers(L2=True), answers(L2=True), answers(), answers())
+    model = FakeModel(answers(LAYOUT[1]), answers(LAYOUT[1]), answers(LAYOUT[1]), answers(), answers())
     assert run_judge(directories, model, audit_runner(directories, RENDERED)) == 0
     review = cast(list[dict[str, str]], load(directories[2] / "review.json")["requirements"])
-    assert [item["verdict"] for item in review] == ["met", "partial", "met"] and "L2" in review[1]["reason"]
+    assert [item["verdict"] for item in review] == ["met", "partial", "met"] and LAYOUT[1] in review[1]["reason"]
     assert model.replies == []
 
 
@@ -1584,7 +1764,7 @@ def test_fixed_routine_audits_and_views_in_the_real_sandbox(visual_session: Sess
         assert (visual_session.report / f"step-{number}.image.png").read_bytes().startswith(PNG_SIGNATURE)
 ```
 
-with `ALL_QUESTIONS = ["L1", "L2", "L3", "L4", "F1", "F2", "F3", "F4", "I1", "I2", "I3", "I4"]`.
+with `ALL_QUESTIONS = [item["id"] for items in rubric().values() for item in items]` and `rubric` imported from `.judge`.
 
 Run: `docker build --platform linux/amd64 -t factory-horde-judge:dev judge && FH_RUNNER_IMAGE_TEST=1 FH_RUNNER_BROWSER_IMAGE=factory-horde-judge:dev uv run --frozen --project validator pytest judge/test_website_judging.py -q` → all pass
 

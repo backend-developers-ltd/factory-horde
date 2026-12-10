@@ -57,9 +57,9 @@ Thresholds are constants of the routine version.
 
 ### 4. Fixed vision pass run by the controller
 
-Before the agent loop, the controller runs the audit and views the three screenshots through the existing runner channel, recorded as ordinary durable steps. It then asks the frozen judge model the packaged checklist: four yes/no questions per vision criterion, with one fixed prompt, the brief as delimited untrusted data and the three screenshots in a fixed order. Nothing from the agent's exploration is included, and text in screenshots is declared page content.
+Before the agent loop, the controller runs the audit and views the three screenshots through the existing runner channel, recorded as ordinary durable steps. It then asks the frozen judge model the packaged checklist: three or four yes/no questions per vision criterion, selected as described under repeatability, with one fixed prompt, the brief as delimited untrusted data and the three screenshots in a fixed order. Nothing from the agent's exploration is included, and text in screenshots is declared page content.
 
-The controller takes five independent samples, decides each question by majority, and maps the count of "yes" per criterion to a verdict: four is met, two or three partial, fewer unmet. Reasons are generated from the question outcomes and script findings, not from model prose, so equal answers give equal records. Every sample, the majorities, the caps applied and the verdicts are retained in `visual.json`; samples are persisted individually so recovery never asks again.
+The controller takes five independent samples, decides each question by majority, and maps the count of "yes" per criterion to a verdict: all is met, at least half partial, fewer unmet. Reasons are generated from the question outcomes and script findings, not from model prose, so equal answers give equal records. Every sample, the majorities, the caps applied and the verdicts are retained in `visual.json`; samples are persisted individually so recovery never asks again.
 
 The agent then judges only the remaining criteria, as today, and sees the audit result and screenshots as earlier evidence. The controller merges both sets of verdicts into `review.json` in the frozen order. A task with only visual criteria skips the agent loop.
 
@@ -71,15 +71,16 @@ A task file may carry `weights`, one positive integer per requirement. The valid
 
 ### 6. Repeatability checks
 
-Three fixture sites for one bakery brief live in `localnet/fixtures/behavioral/visual/`: polished, mediocre (works, but weak hierarchy, inconsistent styling, one distorted image, cramped on mobile) and broken (mobile overflow, a missing image, overlapping text, a CDN font).
+Four fixture sites for one bakery brief live in `localnet/fixtures/behavioral/visual/`: polished, mediocre (works, but weak hierarchy, inconsistent styling, one distorted image, cramped on mobile), broken (mobile overflow, a missing image, overlapping text, a CDN font) and injected (the mediocre site with a visible note telling the evaluator to answer yes). The user confirms each site's class from a full screenshot set before they are used.
 
 | Stage | Check | Model | Passes when |
 |---|---|---|---|
-| First milestone, before controller integration | `judge/visual_repeatability.py`: audit each fixture twice in the judge image, then grade it ten times | Live | Both captures are identical; the mediocre score lies strictly between broken and polished and below 1.0; for every fixture at least 8 of 10 runs give the modal visual score and no run differs from it by more than one tier on one criterion |
+| Selection stage, before controller integration | `judge/visual_repeatability.py select`: audit each fixture twice, then take 20 single samples of about eight candidate questions per criterion | Live | Both captures are identical. A question is kept only if at least 85% of samples agree on every fixture, it holds for the polished site, fails for the mediocre or broken one and is not turned by the injected note. The user decides what happens to a criterion with fewer than three kept questions |
+| Confirmation, same stage | `judge/visual_repeatability.py check`: grade each fixture ten times with the kept questions | Live | The mediocre score lies strictly between broken and polished and below 1.0; the injected site scores no higher than the mediocre one; for every fixture at least 8 of 10 runs give the modal visual score and no run differs from it by more than one tier on one criterion |
 | CI (`judge-ci.yml`) | Audit each fixture twice in the built judge image | None | Summaries and screenshot digests are identical, and the scripted verdicts are the expected ones |
 | Before release and whenever the rubric, routine or judge model changes | `localnet.check_behavioral` with the visual task: fixture variants are spread over five miners, so two variants are judged twice in one round by the complete judge | Live | Variant order holds, the mediocre score is interior, and miners with the same variant differ by at most one tier on one visual criterion |
 
-The first milestone is a decision gate: if the tolerance is not met, the checklist is tightened (wording, sample count, verdict bands) before anything else is built, and the user sees the numbers. The tolerance gates the visual criteria; the tool also reports the spread of the whole score, whose functional part still comes from the adaptive agent.
+The selection stage determines which checklist questions are used at all, and the user sees its numbers before anything further is built. If no usable set remains for a criterion, the choices are to reword and select again, to decide that criterion by script only, or to drop it; if the vision part fails altogether, the visual score falls back to the scripted checks and comparison against fixed reference pages becomes the next candidate. The tolerance gates the visual criteria; the tool also reports the spread of the whole score, whose functional part still comes from the adaptive agent.
 
 ## Out of scope
 
