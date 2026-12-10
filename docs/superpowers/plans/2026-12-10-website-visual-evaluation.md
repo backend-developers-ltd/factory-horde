@@ -24,6 +24,19 @@
 - QA gates from the repository root: `uv run --project validator ruff check judge localnet`, `uv run --project validator ruff format --check judge localnet`, `uv run --project validator basedpyright judge localnet`, `uv run --frozen --project validator pytest judge/test_judge.py -q`.
 - Real-container tests need a judge image: `docker build --platform linux/amd64 -t factory-horde-judge:dev judge`, then `FH_RUNNER_IMAGE_TEST=1 FH_RUNNER_BROWSER_IMAGE=factory-horde-judge:dev`.
 
+## Execution and models
+
+Execute the plan with a coordinator and one subagent per task (superpowers-extended-cc:subagent-driven-development). Use the model that fits the work, and state it explicitly when dispatching (`model` parameter of the Agent tool):
+
+- **Coordinator: Fable.** It dispatches the tasks, reviews every result against the acceptance criteria, holds both user gates (Task 1 and Task 4), interprets the selection results and talks to the user. It does not delegate a gate or a decision.
+- **Fable for subtasks that need real reasoning:** code that has not been run yet and must be debugged against a browser or a durable loop (Tasks 2 and 5).
+- **Opus for subtasks where the code is given but spans several modules or a protocol** (Tasks 3, 7 and 8, and the tool code of Task 4).
+- **Sonnet for mechanical subtasks:** writing given files, capturing screenshots, documentation and running checks (Tasks 1, 6 and 9).
+
+A subagent that gets stuck twice on the same problem hands back to the coordinator instead of continuing; the coordinator then takes the subtask over or dispatches it to a stronger model. Each task below names its model.
+
+These are the models that implement the plan. They are unrelated to the judge model, which grades websites at run time and is whatever the validator freezes for a round (`JUDGE_MODEL`); Task 4 measures with that model.
+
 ## File structure
 
 | File | Responsibility |
@@ -48,6 +61,8 @@
 **Goal:** Four bakery fixture sites (polished, mediocre, broken, injected) and one task file with tagged visual requirements exist, and the user has confirmed from a full screenshot set that each site belongs to its intended class.
 
 > **USER-ORDERED GATE — NON-SKIPPABLE.** This task was requested by the user in the current conversation. It MUST NOT be closed by walking around it, by declaring it "verified inline", or by substituting a cheaper check. Close only after every item in `acceptanceCriteria` has been re-validated independently, with output captured.
+
+**Model:** Sonnet writes the files and captures the screenshots; the Fable coordinator presents them and holds the user gate.
 
 **Files:**
 - Create: `localnet/fixtures/behavioral/visual-task.json`
@@ -371,6 +386,8 @@ git commit -m "Add bakery fixture sites for visual judging"
 ### Task 2: Fixed audit script in the judge image
 
 **Goal:** `site-audit` renders `/submission` identically on every run, saves three screenshots and prints sorted scripted findings; a real-container test proves identical repeat captures and the planted defects.
+
+**Model:** Fable: the audit script is unrun code that must be debugged against a real browser and tuned on the fixtures.
 
 **Files:**
 - Create: `judge/site_audit.py`
@@ -824,6 +841,8 @@ git commit -m "Add the fixed website audit to the judge image"
 
 **Goal:** `judge/judge.py` can parse visual tags, ask the packaged checklist once with a strict schema, take majorities over samples and turn audit findings plus majorities into verdicts with generated reasons.
 
+**Model:** Opus: the code is given; the work is careful insertion and keeping the existing tests green.
+
 **Files:**
 - Create: `judge/visual/visual-v1.json` (remove `judge/visual/.gitkeep`)
 - Modify: `judge/judge.py` (constants after `SKILLS`, `ModelCall`, `call_model`, new functions before `ask`)
@@ -1188,6 +1207,8 @@ git commit -m "Add the visual checklist and its verdict rules"
 
 > **USER-ORDERED GATE — NON-SKIPPABLE.** This task was requested by the user in the current conversation. It MUST NOT be closed by walking around it, by declaring it "verified inline", or by substituting a cheaper check. Close only after every item in `acceptanceCriteria` has been re-validated independently, with output captured.
 
+**Model:** Opus writes and tests the tool; the Fable coordinator runs the measurements, interprets them and holds the user gate.
+
 **Files:**
 - Modify: `judge/visual_repeatability.py`
 - Modify: `judge/visual/visual-v1.json` (reduced to the selected questions)
@@ -1432,6 +1453,8 @@ git commit -m "Select the visual checklist questions on the fixture sites"
 ### Task 5: Run the routine in the judge controller
 
 **Goal:** For a task with tagged requirements the controller runs the audit and screenshot views as its own first steps, grades the checklist with persisted samples, lets the agent judge only the untagged requirements and merges both into `review.json`.
+
+**Model:** Fable: the change goes into the judge's durable observe/act loop, where recovery and evidence rules are easy to break.
 
 **Files:**
 - Modify: `judge/judge.py` (`INSTRUCTIONS`, `parse_requirements`, `assessed_requirements`, `agent_input`, new `fixed_step`, `audit_summary`, `grade_visual`, `review`)
@@ -1782,6 +1805,8 @@ git commit -m "Grade tagged visual criteria with the fixed routine"
 
 **Goal:** Operators, task authors and agents can read how visual criteria work, what briefs must say and how to run the checks.
 
+**Model:** Sonnet: documentation from the design document, with every documented command run.
+
 **Files:**
 - Modify: `judge/README.md`, `judge/skills/static-website.md`, `installer/README.md` (server task files), `AGENTS.md`
 
@@ -1814,6 +1839,8 @@ git commit -m "Document visual criteria for website tasks"
 ### Task 7: Full-round check on localnet
 
 **Goal:** The behavioral controls emit the three bakery variants for the visual task and `localnet.check_behavioral` requires their order, an interior mediocre score and agreement between miners that received the same variant.
+
+**Model:** Opus: small changes across the fixture factory and the behavioral checker.
 
 **Files:**
 - Modify: `localnet/fixtures/behavioral/factory.py`, `localnet/fixtures/behavioral/Dockerfile`
@@ -1938,6 +1965,8 @@ The live localnet round itself needs a control image built from `localnet/fixtur
 ### Task 8: Configurable requirement weights
 
 **Goal:** A task file may give one positive integer weight per requirement; the judge scores and the validator verifies the weighted mean, and tasks without weights behave exactly as before.
+
+**Model:** Opus: a protocol change across the validator's records, task loading and the judge, with the code given.
 
 **Files:**
 - Modify: `validator/src/validator/records.py` (`EvaluationPolicy`, `ReviewEvidence.matches`), `validator/src/validator/coordinator.py` (`TaskDefinition`, both `EvaluationPolicy(…)` constructions)
@@ -2093,6 +2122,8 @@ git commit -m "Let task files weight their requirements"
 ### Task 9: Final checks and pull request
 
 **Goal:** All gates pass on the branch and a pull request against `master` describes the change.
+
+**Model:** Sonnet runs the checks; the Fable coordinator reviews the result and opens the pull request.
 
 **Files:**
 - No new files
