@@ -1,0 +1,97 @@
+# Website visual evaluation in the judge: design
+
+Date: 2026-12-10. Research behind it: `reports/Website visual quality evaluation methods.md` (with its addendum on the parallel Codex report).
+
+## Goal
+
+Factories that build static websites are scored on how the site looks: clean rendering, layout, visual finish and imagery. The procedure is identical for every factory, and judging the same factory output again gives the same or a sufficiently similar score.
+
+## What the research settles
+
+- No script computes "pretty" validly. Scripts are reliable for defects (broken assets, overflow, overlap, contrast); taste needs a vision model, and even designers agree on the better AI-generated design only about 62% of the time, so the honest resolution is coarse tiers.
+- A single vision-model call is not repeatable. Binary, observable questions, several independent samples and a fixed aggregation rule are the documented ways to stabilise it.
+- Aesthetics formulas, Lighthouse scores and learned scorers such as UIClip are not used: they are invalid for AI-generated sites, cheap to game, or both.
+
+## Decisions taken with the user
+
+- Scripts decide defects and image presence; the vision model decides appeal in coarse tiers on identical screenshots.
+- Repeatability is a requirement and is tested, including on a deliberately mediocre site whose score is neither perfect nor zero.
+- Criteria are averaged equally for now; per-criterion weights become configurable.
+- Factories and the judge sandbox have no internet access (verified in `executor/executor.py`, `runner/sandbox.py` and by a local Docker test), so imagery means SVG or CSS graphics written by the factory and assets bundled in the factory image.
+
+## Design
+
+### 1. Visual criteria are frozen requirements with a version tag
+
+A task opts in by listing tagged requirements, which the validator freezes at admission like any other requirement:
+
+| Tag | Meaning | Decided by |
+|---|---|---|
+| `[visual-v1:render]` | Renders without broken assets, overflow, overlapping or unreadable text at desktop and mobile widths | Script only |
+| `[visual-v1:layout]` | Clear hierarchy and orderly layout on desktop and mobile | Vision checklist, capped by script findings |
+| `[visual-v1:finish]` | Coherent colour, typography and component styling; looks finished | Vision checklist |
+| `[visual-v1:imagery]` | Imagery that fits the brief and is well integrated; listed only when the brief asks for imagery | Script presence gate, then vision checklist |
+
+The text after the tag is for readers; the tag selects the packaged rubric. An unknown tag or version makes the evaluation unavailable (judge-side), never a miner penalty. Because the criteria are part of the task, every factory in the cohort faces them, including one that delivers no site (all visual criteria unmet). Factories see only the specification, so a task that uses visual criteria states the visual expectations in its brief: bundled assets only, `index.html` at the project root, and whether imagery is required.
+
+The judge agent does not choose whether to run the routine: frozen tags trigger it. Judge-selected routines for general software tasks are out of scope; the routine is packaged so that another tag namespace can be added later.
+
+### 2. Fixed audit script in the judge image
+
+`judge/site_audit.py`, installed as `/usr/local/bin/site-audit`, runs in the networkless application sandbox with a fixed argument vector and no input. It:
+
+- finds the site root by a fixed rule (`index.html` at the root of `/submission`, else the single shallowest `index.html`, else "no site") and serves the read-only original on localhost;
+- renders with pinned settings: Chromium from the image, viewports 1280 x 800 and 390 x 844, device scale factor 1, fixed locale, time zone and colour scheme, reduced motion, animations disabled, a fixed wait and scroll sequence that includes `document.fonts.ready` and image completion;
+- saves three PNGs: desktop first screen, mobile first screen, desktop one viewport down. A PNG over the 2 MiB view limit is recaptured at half scale, and the report says so;
+- measures in an isolated JavaScript world, so page scripts cannot redefine the DOM functions the checks call: document status, page errors, failed and non-2xx requests, blank render, broken and distorted images, image-like elements of meaningful size (`img`, inline `svg`, `canvas`, CSS backgrounds), horizontal overflow at 1280, 768 and 390 px, overlapping text, share of text under 12 px, and contrast violations from a pinned axe-core;
+- prints a compact, sorted JSON summary within the executor's 16 KiB capture limit and writes the full report to `/tmp/visual/audit.json`.
+
+Thresholds are constants of the routine version.
+
+### 3. Verdicts by fixed rules
+
+- **render**: unmet when there is no site, the document fails to load or the render is blank. Otherwise the script counts defect classes (failed same-site or external asset, broken image, horizontal overflow, overlapping text, small-text share over threshold, contrast violations over threshold): none is met, one is partial, more is unmet.
+- **layout**: from the vision checklist; at most partial when the script found mobile overflow or overlapping text.
+- **finish**: from the vision checklist.
+- **imagery**: unmet when the script finds no loaded image-like element of meaningful size; at most partial when any image is broken; otherwise from the vision checklist.
+
+### 4. Fixed vision pass run by the controller
+
+Before the agent loop, the controller runs the audit and views the three screenshots through the existing runner channel, recorded as ordinary durable steps. It then asks the frozen judge model the packaged checklist: four yes/no questions per vision criterion, with one fixed prompt, the brief as delimited untrusted data and the three screenshots in a fixed order. Nothing from the agent's exploration is included, and text in screenshots is declared page content.
+
+The controller takes five independent samples, decides each question by majority, and maps the count of "yes" per criterion to a verdict: four is met, two or three partial, fewer unmet. Reasons are generated from the question outcomes and script findings, not from model prose, so equal answers give equal records. Every sample, the majorities, the caps applied and the verdicts are retained in `visual.json`; samples are persisted individually so recovery never asks again.
+
+The agent then judges only the remaining criteria, as today, and sees the audit result and screenshots as earlier evidence. The controller merges both sets of verdicts into `review.json` in the frozen order. A task with only visual criteria skips the agent loop.
+
+Failures of the audit for judge-side reasons (browser cannot start, runner unavailable, model calls keep failing) make the evaluation unavailable. Site defects only ever lower verdicts.
+
+### 5. Configurable weights
+
+A task file may carry `weights`, one positive integer per requirement. The validator freezes them in the evaluation policy; the judge scores `sum(weight x points) / sum(weights)` and the validator verifies the same arithmetic. Without `weights` everything behaves as today. Integer weights keep both sides' arithmetic exact. This is a small protocol extension (`spec/file-protocol.md`, `records.py`, task loading, judge) and can ship separately from the routine.
+
+### 6. Repeatability checks
+
+Three fixture sites for one bakery brief live in `localnet/fixtures/behavioral/visual/`: polished, mediocre (works, but weak hierarchy, inconsistent styling, one distorted image, cramped on mobile) and broken (mobile overflow, a missing image, overlapping text, a CDN font).
+
+| Stage | Check | Model | Passes when |
+|---|---|---|---|
+| First milestone, before controller integration | `judge/visual_repeatability.py`: audit each fixture twice in the judge image, then grade it ten times | Live | Both captures are identical; the mediocre score lies strictly between broken and polished and below 1.0; for every fixture at least 8 of 10 runs give the modal visual score and no run differs from it by more than one tier on one criterion |
+| CI (`judge-ci.yml`) | Audit each fixture twice in the built judge image | None | Summaries and screenshot digests are identical, and the scripted verdicts are the expected ones |
+| Before release and whenever the rubric, routine or judge model changes | `localnet.check_behavioral` with the visual task: fixture variants are spread over five miners, so two variants are judged twice in one round by the complete judge | Live | Variant order holds, the mediocre score is interior, and miners with the same variant differ by at most one tier on one visual criterion |
+
+The first milestone is a decision gate: if the tolerance is not met, the checklist is tightened (wording, sample count, verdict bands) before anything else is built, and the user sees the numbers. The tolerance gates the visual criteria; the tool also reports the spread of the whole score, whose functional part still comes from the adaptive agent.
+
+## Out of scope
+
+Comparison against fixed reference pages, a human-rated calibration set, a second judge family, per-brief rubrics, judge-selected routines for non-website tasks, validator-side validation of tags, and giving factories a way to obtain real images.
+
+## Known limits
+
+- Scores are coarse tiers; small differences between competent sites are not resolved, and the vision judge reflects one taste and may favour Claude-built designs.
+- The rubric will be public, so it shapes what factories build. Only checks whose cheapest way to pass is having the property are scripted.
+- Text on the page can still try to steer the vision model; five-sample majorities and binary questions reduce but do not remove this. The behavioral injection fixtures are extended to cover it.
+- Gate thresholds are tuned on fixtures, not on a large sample of real submissions; Refinery runs them first.
+
+## Rollout
+
+Visual tasks go to Refinery's task directory first, through the normal release path (`deploy-config-refinery`), then to mainnet once the localnet check passes with the release's judge image.
