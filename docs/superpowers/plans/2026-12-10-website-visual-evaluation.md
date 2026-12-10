@@ -18,7 +18,7 @@ This plan was written in one session and is executed in another. Everything a ne
 
 ### State of the work
 
-- Branch `website-visual-evaluation` exists locally only (not pushed), based on `master` at `3f8145c`. It contains the design document, this plan and its `.tasks.json`. No implementation has started; every task is pending.
+- Branch `website-visual-evaluation` exists locally only (not pushed), based on `master` at `07d7298`. It contains the design document, this plan and its `.tasks.json`. No implementation has started; every task is pending.
 - Check before starting: `git branch --show-current` prints `website-visual-evaluation` and `git status --short` shows only untracked files.
 - Untracked files that belong to the user and stay untracked and untouched: `docs/software-factory-*.md`, `tasks/`, `reports/`, `research_notes/`. Task 1 adds `reports/visual-fixtures/`, also untracked.
 - Local tools confirmed on this machine: Docker 28.5.1, `uv`, the `claude` CLI.
