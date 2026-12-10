@@ -1,6 +1,5 @@
 # The runner's copy of the validator's inference proxy (envs/deployed/docker-compose.yml), sending a Claude
-# subscription token upstream: the runner's own in the shared proxy, or a customer's in a build's own proxy. It
-# also forwards POST /v1/images to OpenRouter with the runner's image key, which the validator's proxy does not.
+# subscription token upstream: the runner's own in the shared proxy, or a customer's in a build's own proxy.
 {
 	admin off
 	auto_https off
@@ -15,21 +14,6 @@
 			header_up Authorization "Bearer {env.CLAUDE_CODE_OAUTH_TOKEN}"
 			header_up -x-api-key
 			flush_interval -1
-		}
-	}
-	# OpenRouter's Image API, exactly POST /v1/images, and only while the proxy holds an image key: without one it
-	# answers 404, like any unknown path, which tells the factory that this proxy makes no images.
-	@images {
-		method POST
-		path /v1/images
-		expression `{env.OPENROUTER_API_KEY} != ""`
-	}
-	handle @images {
-		rewrite * /api{uri}
-		reverse_proxy https://openrouter.ai {
-			header_up Host openrouter.ai
-			header_up -x-api-key
-			header_up Authorization "Bearer {env.OPENROUTER_API_KEY}"
 		}
 	}
 	handle {

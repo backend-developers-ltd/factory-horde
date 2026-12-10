@@ -1,7 +1,8 @@
 # A build's own inference proxy, for a customer who pays with an OpenRouter API key: the routes of the runner's
 # Caddyfile, but requests go to OpenRouter's Anthropic-compatible endpoint, under /api, with the key as a bearer
 # token. As in api-key.Caddyfile, the oauth-YYYY-MM-DD beta that the factory's Claude Code may ask for, since it
-# runs on a placeholder subscription token, is removed from anthropic-beta. The same key pays for POST /v1/images.
+# runs on a placeholder subscription token, is removed from anthropic-beta. The same key pays for images, through
+# POST /v1/images, which only this proxy forwards.
 {
 	admin off
 	auto_https off
@@ -22,12 +23,11 @@
 			flush_interval -1
 		}
 	}
-	# OpenRouter's Image API, exactly POST /v1/images, and only while the proxy holds an image key: without one it
-	# answers 404, like any unknown path, which tells the factory that this proxy makes no images.
+	# OpenRouter's Image API, exactly POST /v1/images, paid with the same key. Only this proxy has the route: every
+	# other one answers it 404, like any unknown path, which tells the factory that it makes no images there.
 	@images {
 		method POST
 		path /v1/images
-		expression `{env.OPENROUTER_API_KEY} != ""`
 	}
 	handle @images {
 		rewrite * /api{uri}

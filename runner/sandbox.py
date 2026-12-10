@@ -39,29 +39,22 @@ PROXY_CALL_SECONDS = 60
 WATCH_SECONDS = 0.1
 
 
-# The runner's OpenRouter API key for `POST /v1/images`, optional: the variable of the runner's process it comes
-# from and of the Caddy process it goes into. A proxy whose variable is empty answers that route 404.
-IMAGE_KEY_VARIABLE = "OPENROUTER_API_KEY"
-
-
 @dataclass(frozen=True)
 class ProxyKind:
-    """What a proxy runs: its Caddyfile, the variable of the Caddy process its secret goes into, and whether it
-    also holds the runner's image key, as a second secret in IMAGE_KEY_VARIABLE."""
+    """What a proxy runs: its Caddyfile, and the variable of the Caddy process its secret goes into."""
 
     caddyfile: Path
     variable: str
-    image_key: bool = False
 
 
 # Holds a Claude subscription token, sent upstream as `Authorization: Bearer`: the runner's own in the shared
 # proxy, or a customer's in a build's own proxy.
-SUBSCRIPTION_PROXY = ProxyKind(HERE / "Caddyfile", "CLAUDE_CODE_OAUTH_TOKEN", image_key=True)
+SUBSCRIPTION_PROXY = ProxyKind(HERE / "Caddyfile", "CLAUDE_CODE_OAUTH_TOKEN")
 # Holds a customer's Claude Console API key, sent upstream as `x-api-key`.
-API_KEY_PROXY = ProxyKind(HERE / "api-key.Caddyfile", "ANTHROPIC_API_KEY", image_key=True)
+API_KEY_PROXY = ProxyKind(HERE / "api-key.Caddyfile", "ANTHROPIC_API_KEY")
 # Holds a customer's OpenRouter API key, sent as `Authorization: Bearer` to OpenRouter's Anthropic-compatible
-# endpoint and to its Image API: that key also pays for the build's images, so the runner's is not needed.
-OPENROUTER_PROXY = ProxyKind(HERE / "openrouter.Caddyfile", IMAGE_KEY_VARIABLE)
+# endpoint and to its Image API, the only proxy with an image route.
+OPENROUTER_PROXY = ProxyKind(HERE / "openrouter.Caddyfile", "OPENROUTER_API_KEY")
 # Claude subscription tokens from `claude setup-token` start with this and OpenRouter API keys with
 # OPENROUTER_KEY_PREFIX; any other key is a Claude Console API key.
 SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
@@ -111,10 +104,8 @@ class DockerError(RuntimeError):
 
 
 def docker_environment() -> dict[str, str]:
-    """This process's environment without the runner's token and image key, for every Docker CLI call: none needs
-    them."""
-    secrets = (SUBSCRIPTION_PROXY.variable, IMAGE_KEY_VARIABLE)
-    return {name: value for name, value in os.environ.items() if name not in secrets}
+    """This process's environment without the runner's token, for every Docker CLI call: none needs it."""
+    return {name: value for name, value in os.environ.items() if name != SUBSCRIPTION_PROXY.variable}
 
 
 def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subprocess.CompletedProcess[str]:
@@ -133,8 +124,7 @@ def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subproc
 
 class Proxy:
     """One inference proxy: a container that `docker create` makes, then an attached `docker start` runs and
-    hands its secret on stdin, followed by the runner's image key when its kind holds one. Making the object
-    touches nothing; start() does.
+    hands its secret on stdin. Making the object touches nothing; start() does.
 
     Docker keeps a container's environment in its configuration, on disk and in `docker inspect`, so the secret
     never goes there: the container's shell reads it from stdin into its own environment, prints PROXY_READY
@@ -162,22 +152,16 @@ class Proxy:
         self._ended = threading.Event()
         self._output: deque[str] = deque(maxlen=10)
 
-    def start(self, secret: str, ends: float, stop: threading.Event, image_key: str = "") -> bool:
-        """Create the container, start it with its secret, and image_key when its kind holds the image key, and
-        wait until it holds them; False when ends (time.monotonic()) passes or stop is set first. An empty image_key
-        leaves the image route answering 404. However this ends, raising included, the caller removes the proxy
-        afterwards: reap(), then the container.
+    def start(self, secret: str, ends: float, stop: threading.Event) -> bool:
+        """Create the container, start it with its secret and wait until it holds it; False when ends
+        (time.monotonic()) passes or stop is set first. However this ends, raising included, the caller removes
+        the proxy afterwards: reap(), then the container.
 
         Raises:
             DockerError: The container could not be created, or docker start ended before the proxy was ready.
         """
-        variables, secrets = [self.kind.variable], [secret]
-        if self.kind.image_key:
-            variables.append(IMAGE_KEY_VARIABLE)
-            secrets.append(image_key)
-        reads = " && ".join(f"read -r {variable}" for variable in variables)
         script = (
-            f"{reads} && export {' '.join(variables)} && echo {PROXY_READY}"
+            f"read -r {self.kind.variable} && export {self.kind.variable} && echo {PROXY_READY}"
             " && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"
         )
         create = ["create", "--interactive", "--name", self.name, "--label", self.label, "--network", self.network]
@@ -205,7 +189,7 @@ class Proxy:
         self.reader_type(target=self._follow, args=(output,), name=self.name, daemon=True).start()
         try:
             with stdin:
-                stdin.write("".join(f"{value}\n" for value in secrets))
+                stdin.write(secret + "\n")
         except BrokenPipeError:
             pass  # docker start has already ended; waiting says so
         return self._wait_until_ready(ends, stop)
@@ -253,8 +237,7 @@ class Sandbox:
     customers' containers can never reach each other: the shared proxy with the runner's token, or one
     started for that workload alone with a customer's key. The proxies reach Anthropic or OpenRouter
     through the runner's egress network, where they cannot reach each other. Everything is named
-    fh-runner-<owner>-... and labelled fh-runner=<owner>; the owner identifies the runner's data folder. The
-    proxies that hold a Claude credential also hold the runner's image key, read at start from OPENROUTER_API_KEY.
+    fh-runner-<owner>-... and labelled fh-runner=<owner>; the owner identifies the runner's data folder.
 
     A workload's proxy that is not removed at once is tried again every removal_seconds. Each proxy's output is
     read in a thread of reader_type.
@@ -273,7 +256,6 @@ class Sandbox:
         self.proxy = self.name("proxy")
         self.egress = self.name("egress")
         self._shared: Proxy | None = None
-        self._image_key = ""
 
     def name(self, *parts: str) -> str:
         """A Docker name of this runner's own."""
@@ -281,7 +263,7 @@ class Sandbox:
 
     def start(self) -> None:
         """Remove what an earlier run left, create the egress network and start the shared proxy with the
-        runner's CLAUDE_CODE_OAUTH_TOKEN and its OPENROUTER_API_KEY, if any.
+        runner's CLAUDE_CODE_OAUTH_TOKEN.
 
         Only call this while holding the runner's lock: it removes this owner's containers.
 
@@ -293,8 +275,7 @@ class Sandbox:
         # Kept before it starts, so that stop() reaps it however its start ends.
         self._shared = Proxy(self.proxy, SUBSCRIPTION_PROXY, self.label, self.egress, self.reader_type)
         token = os.environ.get(SUBSCRIPTION_PROXY.variable, "")
-        self._image_key = os.environ.get(IMAGE_KEY_VARIABLE, "")
-        if not self._shared.start(token, time.monotonic() + PROXY_START_SECONDS, threading.Event(), self._image_key):
+        if not self._shared.start(token, time.monotonic() + PROXY_START_SECONDS, threading.Event()):
             raise DockerError(f"the inference proxy did not start within {PROXY_START_SECONDS} s")
 
     def stop(self) -> None:
@@ -325,8 +306,7 @@ class Sandbox:
 
         With an api_key, a customer's Claude subscription token, Claude Console API key or OpenRouter API key, the
         workload gets a proxy of its own, `<name>-proxy`, of the kind proxy_kind chooses, which sends that key
-        instead of the runner's token, and the runner's image key for images unless the key is OpenRouter's, and is
-        removed when the run ends (see _remove_proxy). timeout counts from
+        instead of the runner's token and is removed when the run ends (see _remove_proxy). timeout counts from
         this call, so starting that proxy and setting up the network are part of it. Once it passes or stop is
         set, the container is removed, retrying while Docker may still be creating it. When the time is up or stop
         is set before the container starts, none starts (exit code -1); stop wins when both are. Returns the exit
@@ -341,7 +321,7 @@ class Sandbox:
             return self._run_behind(self.proxy, name, image_id, entrypoint, mounts, log_path, ends, stop)
         proxy = Proxy(f"{name}-proxy", proxy_kind(api_key), self.label, self.egress, self.reader_type)
         try:
-            if not proxy.start(api_key, ends, stop, self._image_key):
+            if not proxy.start(api_key, ends, stop):
                 return -1, not stop.is_set()
             return self._run_behind(proxy.name, name, image_id, entrypoint, mounts, log_path, ends, stop)
         finally:
