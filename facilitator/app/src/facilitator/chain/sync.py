@@ -2,7 +2,8 @@
 
 A sync reads the subnet and makes the best candidate the factory in use, whatever the runner says about it; it asks
 the runner to get that factory's image ready before a customer's first turn. Without candidates the factory in use
-stays, even when the chain lists it no more.
+stays, even when the chain lists it no more. Staff can name a miner in the admin whose committed factory is used
+instead, whatever its incentive; without a valid commitment of that miner the sync chooses as without it.
 """
 
 from dataclasses import asdict, dataclass
@@ -41,10 +42,12 @@ def sync_chain() -> None:
         logger.warning("Chain could not be read; the last read and the factory in use stay", error=repr(error))
         return
     candidates = _candidates(subnet)
-    previous = _stored_state().factory_in_use
-    if candidates:
-        in_use: Factory | None = candidates[0].factory
-        runner_failed = not _prepare(candidates[0].factory)
+    stored = _stored_state()
+    previous = stored.factory_in_use
+    chosen = _override(subnet, stored.override_miner_hotkey) or (candidates[0].factory if candidates else None)
+    if chosen is not None:
+        in_use: Factory | None = chosen
+        runner_failed = not _prepare(chosen)
     else:
         in_use, runner_failed = previous, False
     listed = [
@@ -59,6 +62,7 @@ def sync_chain() -> None:
     if in_use is not None and all(candidate.factory != in_use for candidate in candidates):
         listed.append(ListedFactory(in_use.miner_hotkey, in_use.image, 0.0, FactoryState.IN_USE))
     with transaction.atomic():
+        # read again under a lock, so an override staff saved since the read above is kept as it is
         state, _ = ChainState.objects.select_for_update().get_or_create(pk=STATE_ID)
         state.block = subnet.block
         state.read_at = timezone.now()
@@ -92,6 +96,22 @@ def _candidates(subnet: SubnetRead) -> list[Candidate]:
             continue
         candidates.append(Candidate(Factory(image=image, miner_hotkey=hotkey), incentive))
     return sorted(candidates, key=lambda candidate: (-candidate.incentive, candidate.factory.miner_hotkey))
+
+
+def _override(subnet: SubnetRead, hotkey: str) -> Factory | None:
+    """The factory committed by the miner staff named in the admin, if it committed a valid one."""
+    if not hotkey:
+        return None
+    try:
+        if hotkey not in subnet.commitments:
+            raise ValueError("No commitment")
+        image = decode_reference(subnet.commitments[hotkey])
+    except ValueError as error:
+        logger.warning(
+            "Overriding miner has no usable factory; the best candidate is used", miner_hotkey=hotkey, reason=str(error)
+        )
+        return None
+    return Factory(image=image, miner_hotkey=hotkey)
 
 
 def _prepare(factory: Factory) -> bool:

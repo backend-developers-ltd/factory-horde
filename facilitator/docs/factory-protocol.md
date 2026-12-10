@@ -111,6 +111,13 @@ With `CHAIN` set, the chain sync (`app/src/facilitator/chain/sync.py`, every `CH
 
 Without candidates the factory in use stays as it is, also when the chain lists it no more.
 
+With a miner's hotkey in the chain state's override, which staff choose in `/admin/` among the factories of the last
+read (`chain/admin.py`; only listed factories can be chosen, so a miner without incentive cannot be unless its factory
+is in use; saving queues a sync at once), that miner's committed factory is the factory in use instead of the best
+candidate, whatever its incentive, and follows the miner's next commitments; the served list stays ranked by
+incentive, with the factory in use appended last at incentive 0.0 when it is no candidate. When that miner has no
+valid envelope, the sync logs a warning and chooses as without the override.
+
 - An interview turn names the factory in use at the moment its Celery task sends it, so a retry after a change goes
   to the new factory with an empty `/state`; the conversation is sent whole, so it goes on.
 - A build names the factory in use when the user pays, stores it and keeps it: `start_build` and the build's API
