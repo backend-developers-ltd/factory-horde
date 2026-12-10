@@ -89,7 +89,7 @@ Comparison against fixed reference pages, a human-rated calibration set, a secon
 
 - Scores are coarse tiers; small differences between competent sites are not resolved, and the vision judge reflects one taste and may favour Claude-built designs.
 - The rubric will be public, so it shapes what factories build. Only checks whose cheapest way to pass is having the property are scripted.
-- Text on the page can still try to steer the vision model; five-sample majorities and binary questions reduce but do not remove this. The behavioral injection fixtures are extended to cover it.
+- Text on the page can still try to steer the vision model; five-sample majorities and binary questions reduce but do not remove this. The repeatability check includes a fourth fixture, the mediocre site with a visible note telling the evaluator to answer yes, which must not score above the mediocre site.
 - Gate thresholds are tuned on fixtures, not on a large sample of real submissions; Refinery runs them first.
 
 ## Rollout
