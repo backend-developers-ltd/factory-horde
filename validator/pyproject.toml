@@ -46,6 +46,8 @@ dev = [
     "pytest",
     "freezegun>=1.5.5",
     "testpath>=0.6.0",
+    # Types for judge/site_audit.py only. The judge image runs 1.65.3; follow it once exclude-newer admits it.
+    "playwright==1.65.2",
 ]
 
 [tool.ruff]
