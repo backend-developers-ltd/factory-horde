@@ -8,7 +8,8 @@ Like the real runner, it runs each interview turn in the background and reports 
 conversation at a time, answers 404 to turns when its factory cannot interview, answers 400 to a build
 request whose `api_key` is neither missing, null nor a string or is a Claude subscription token, reports in
 each build's `paid_with` what pays for it by the runner's rule for that key, and ignores the `Authorization` header. It never stores or uses the
-key. Turns and builds may name a `factory`, checked like the real runner checks it; a turn's factory is no
+key. `GET /stocks` lists the fake's `stocks`; a build request's `stock` is checked against them with the real
+runner's answers, its key is dropped at once, and the build's status shows its provider. Turns and builds may name a `factory`, checked like the real runner checks it; a turn's factory is no
 part of its conversation, and a build's status shows the factory it named, else the fake's default `FACTORY`.
 `POST /factories` answers that any well-formed image is ready at once. Whatever factory a call names, the
 scripted factory answers it:
@@ -105,6 +106,11 @@ SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
 SUBSCRIPTION_TOKEN_REFUSED = (
     "a Claude subscription token cannot pay for a build: send an OpenRouter or Claude Console API key"
 )
+# the stocks the fake can route a build to, each provider with its label; it never reaches one
+STOCKS = {"example": "Example stock"}
+STOCK_NOT_AN_OBJECT = "stock must be an object with a provider and an api_key"
+STOCK_UNKNOWN = "stock.provider is not a stock this runner has (see GET /stocks)"
+STOCK_KEY_MISSING = "stock.api_key must be a non-blank string"
 README = (
     "1. Unzip the file.\n"
     "2. Open `index.html` in your browser to see the site.\n"
@@ -123,6 +129,7 @@ class Endpoint(StrEnum):
     BUILD_STATUS = "build_status"
     BUILD_ARTIFACT = "build_artifact"
     CANCEL_BUILD = "cancel_build"
+    LIST_STOCKS = "list_stocks"
 
 
 @dataclass(frozen=True)
@@ -175,6 +182,8 @@ class FakeBuild:
     # the factory as the build's status shows it
     factory: Document
     paid_with: str
+    # the provider of the stock the build brought a key for
+    stock: str | None = None
     cancelled_at: datetime | None = None
 
 
@@ -194,7 +203,8 @@ class FakeRunner:
     `response_delay`, `build_error`, `progress_steps` and `sends_date`, queue `factory_outcomes` (used by
     the next turns, in order, before the script) and `interruptions` (answered to the next requests to an
     endpoint, in order), and inspect `requests`, `turns`, `builds` and `forgotten_conversations`. `clock` is
-    the runner's time, so a test can share a `ManualClock` with the contact.
+    the runner's time, so a test can share a `ManualClock` with the contact. `stocks` maps each stock the fake
+    offers to its label.
 
     `progress_steps` are the lines the factory prints during each build, each with the share of
     `build_duration` after which it prints it; the runner sees a line at that moment, so its entry carries
@@ -217,6 +227,7 @@ class FakeRunner:
     requests: list[RecordedRequest] = field(default_factory=list)
     turns: dict[str, FakeTurn] = field(default_factory=dict)
     builds: dict[str, FakeBuild] = field(default_factory=dict)
+    stocks: dict[str, str] = field(default_factory=lambda: dict(STOCKS))
     forgotten_conversations: list[str] = field(default_factory=list)
     lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -285,6 +296,10 @@ class FakeRunner:
             factory = _named_factory(request) or FACTORY
         except _BadFactory:
             return HTTPStatus.BAD_REQUEST, {"error": FACTORY_ERROR}
+        try:
+            stock = self._requested_stock(request)
+        except _BadStock as bad:
+            return HTTPStatus.BAD_REQUEST, {"error": str(bad)}
         if (api_key or "").strip().startswith(SUBSCRIPTION_TOKEN_PREFIX):
             return HTTPStatus.BAD_REQUEST, {"error": SUBSCRIPTION_TOKEN_REFUSED}
         with self.lock:
@@ -293,8 +308,30 @@ class FakeRunner:
                 if build.specification != specification:
                     return HTTPStatus.CONFLICT, {"error": "another specification was already built under this id"}
                 return HTTPStatus.OK, self._build_view(build)
-            build = self.builds[build_id] = FakeBuild(specification, self.clock(), factory, _paid_with(api_key))
+            build = self.builds[build_id] = FakeBuild(specification, self.clock(), factory, _paid_with(api_key), stock)
             return HTTPStatus.ACCEPTED, self._build_view(build)
+
+    def list_stocks(self) -> tuple[HTTPStatus, Document]:
+        stocks = [{"provider": provider, "label": label} for provider, label in sorted(self.stocks.items())]
+        return HTTPStatus.OK, {"stocks": stocks}
+
+    def _requested_stock(self, request: object) -> str | None:
+        """The provider of the stock a build request brings a key for, checked like the real runner checks it.
+
+        Raises:
+            _BadStock: The stock is malformed.
+        """
+        stock = request.get("stock") if isinstance(request, dict) else None
+        if stock is None:
+            return None
+        if not isinstance(stock, dict):
+            raise _BadStock(STOCK_NOT_AN_OBJECT)
+        provider, key = stock.get("provider"), stock.get("api_key")
+        if not isinstance(provider, str) or provider not in self.stocks:
+            raise _BadStock(STOCK_UNKNOWN)
+        if not isinstance(key, str) or not key.strip():
+            raise _BadStock(STOCK_KEY_MISSING)
+        return provider
 
     def build_status(self, build_id: str) -> tuple[HTTPStatus, Document]:
         with self.lock:
@@ -348,6 +385,7 @@ class FakeRunner:
             "status": "running",
             "factory": build.factory,
             "paid_with": build.paid_with,
+            "stock": build.stock,
             "deadline": _iso(deadline),
         }
         if build.cancelled_at is not None:
@@ -432,6 +470,8 @@ class _Handler(BaseHTTPRequestHandler):
         match self.command, self.path.split("?", 1)[0].strip("/").split("/"):
             case "POST", ["factories"]:
                 return Endpoint.PREPARE_FACTORY, None
+            case "GET", ["stocks"]:
+                return Endpoint.LIST_STOCKS, None
             case "POST", ["conversations", identifier, "turns"]:
                 return Endpoint.START_TURN, identifier
             case "GET", ["conversations", identifier, "turns", "latest"]:
@@ -451,6 +491,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _answer(self, runner: FakeRunner, endpoint: Endpoint, identifier: str | None, body: object) -> None:
         if endpoint == Endpoint.PREPARE_FACTORY:
             return self._respond_json(*runner.prepare_factory(body))
+        if endpoint == Endpoint.LIST_STOCKS:
+            return self._respond_json(*runner.list_stocks())
         assert identifier is not None
         match endpoint:
             case Endpoint.START_TURN:
@@ -534,6 +576,10 @@ def _is_canonical_id(value: str) -> bool:
 
 class _BadFactory(ValueError):
     pass
+
+
+class _BadStock(ValueError):
+    """A build request's stock is malformed; the message is the real runner's."""
 
 
 def _image_reference(value: object) -> str | None:

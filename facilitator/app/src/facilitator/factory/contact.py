@@ -16,6 +16,7 @@ from .values import (
     FactoryReadiness,
     FactoryReply,
     InterviewTurn,
+    OfferedStock,
 )
 
 
@@ -34,6 +35,10 @@ class FactoryContact(ABC):
     ) -> None:
         """Start building the specification on `factory`, or on the runner's default factory with None; repeating
         the call for the same build ID starts nothing new."""
+
+    @abstractmethod
+    def list_stocks(self) -> tuple[OfferedStock, ...]:
+        """The stocks a build can bring the user's key for, in the runner's order."""
 
     @abstractmethod
     def prepare_factory(self, image: str) -> FactoryReadiness:

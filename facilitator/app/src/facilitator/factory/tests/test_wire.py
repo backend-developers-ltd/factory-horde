@@ -9,6 +9,7 @@ import pytest
 
 from facilitator.factory.errors import FactoryReplyError
 from facilitator.factory.values import (
+    ApiKey,
     BuildStatusReport,
     CustomerMessage,
     Factory,
@@ -20,10 +21,12 @@ from facilitator.factory.values import (
     FactoryRefusal,
     InterviewTurn,
     Money,
+    OfferedStock,
     OptionImage,
     PaidWith,
     ProgressEntry,
     RunnerBuildStatus,
+    StockCredentials,
     TurnCompleted,
     TurnFailed,
     TurnRunning,
@@ -32,6 +35,7 @@ from facilitator.factory.wire import (
     decode_build_status,
     decode_factory_readiness,
     decode_interview_reply,
+    decode_stocks,
     decode_turn_status,
     encode_build_request,
     encode_factory_request,
@@ -291,6 +295,59 @@ def test_a_turn_that_names_a_factory_carries_it_beside_the_conversation():
 )
 def test_a_build_request_names_its_factory_only_when_it_has_one(factory, request_body):
     assert encode_build_request("# Shop\n", "sk-ant-api03-key", factory) == request_body
+
+
+def test_a_build_request_carries_its_stock_only_when_it_has_one():
+    stock = StockCredentials(provider="example", api_key=ApiKey(" stock-test-key "))
+
+    assert encode_build_request("# Shop\n", "sk-ant-api03-key", None, stock) == {
+        "specification": "# Shop\n",
+        "api_key": "sk-ant-api03-key",
+        "stock": {"provider": "example", "api_key": " stock-test-key "},
+    }
+
+
+def test_the_runners_stocks_are_decoded_in_its_order_without_unknown_keys():
+    document = {
+        "stocks": [
+            {"provider": "example", "label": " Example stock ", "url": "https://example.com"},
+            {"provider": "other-2", "label": "Other"},
+        ],
+        "version": 2,
+    }
+
+    assert decode_stocks(document) == (OfferedStock("example", "Example stock"), OfferedStock("other-2", "Other"))
+
+
+@pytest.mark.parametrize(
+    ("document", "message"),
+    [
+        ([], "stock list is not a JSON object"),
+        ({}, "stock list field 'stocks' is not a list"),
+        ({"stocks": [{"provider": f"s{index}", "label": "S"} for index in range(51)]}, "has more than 50 items"),
+        ({"stocks": ["example"]}, "stock is not a JSON object"),
+        ({"stocks": [{"provider": "Example", "label": "Example"}]}, "stock has invalid provider 'Example'"),
+        ({"stocks": [{"provider": "example", "label": " "}]}, "stock field 'label' must be a non-empty string"),
+        ({"stocks": [{"provider": "example", "label": "x" * 101}]}, "longer than 100 characters"),
+        (
+            {"stocks": [{"provider": "example", "label": "A"}, {"provider": "example", "label": "B"}]},
+            "two stocks with the same provider",
+        ),
+    ],
+    ids=[
+        "not-an-object",
+        "no-list",
+        "too-many",
+        "not-an-object-item",
+        "bad-provider",
+        "blank-label",
+        "long-label",
+        "same",
+    ],
+)
+def test_a_stock_list_outside_the_protocol_is_refused(document, message):
+    with pytest.raises(FactoryReplyError, match=message):
+        decode_stocks(document)
 
 
 def test_a_factory_is_prepared_by_its_image():

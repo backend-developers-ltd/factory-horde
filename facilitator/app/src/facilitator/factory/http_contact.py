@@ -36,16 +36,20 @@ from .values import (
     FactoryReadiness,
     FactoryReply,
     InterviewTurn,
+    OfferedStock,
 )
 from .wire import (
     decode_build_status,
     decode_factory_readiness,
+    decode_stocks,
     encode_build_request,
     encode_factory_request,
     encode_turn,
 )
 
 ARCHIVE_CHUNK_BYTES = 65_536
+# the stocks are asked for while a page loads, so a runner that does not answer is given up on quickly
+STOCKS_TIMEOUT = timedelta(seconds=3)
 
 
 class Operation(StrEnum):
@@ -55,6 +59,7 @@ class Operation(StrEnum):
     BUILD_STATUS = "build_status"
     BUILD_ARCHIVE = "build_archive"
     PREPARE_FACTORY = "prepare_factory"
+    LIST_STOCKS = "list_stocks"
 
 
 _OUTCOMES: dict[type[FactoryError], str] = {
@@ -132,9 +137,15 @@ class HttpFactoryContact(FactoryContact):
                 "PUT",
                 f"/builds/{build_id}",
                 self._timeouts.start_build,
-                json=encode_build_request(specification, credentials.api_key.secret, factory),
+                json=encode_build_request(specification, credentials.api_key.secret, factory, credentials.stock),
             )
             require_success(response)
+
+    def list_stocks(self) -> tuple[OfferedStock, ...]:
+        with _observe(Operation.LIST_STOCKS):
+            response = self._transport.send("GET", "/stocks", min(STOCKS_TIMEOUT, self._timeouts.other))
+            require_success(response)
+            return decode_stocks(json_body(response))
 
     def prepare_factory(self, image: str) -> FactoryReadiness:
         with _observe(Operation.PREPARE_FACTORY):

@@ -135,6 +135,10 @@
   letter-spacing: 0.04em;
 }
 
+.payment-form__stock-key {
+  padding-left: 22px;
+}
+
 .payment-form__submit {
   min-height: 56px;
   font-size: 19px;

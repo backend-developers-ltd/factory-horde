@@ -5,7 +5,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from facilitator.builds.models import Build
-from facilitator.factory.values import ApiKey
+from facilitator.factory.values import ApiKey, StockCredentials
 from facilitator.projects.catalog import APP_TYPE_CODES, EXPERIENCE_LEVEL_CODES
 from facilitator.projects.editing import ProjectEdit
 from facilitator.projects.models import (
@@ -23,6 +23,8 @@ EDITABLE_STEPS = (Step.EXPERIENCE, Step.APP_TYPE, Step.IDEA, Step.REVIEW, Step.B
 PAYMENT_METHOD_MAX_LENGTH = 32
 # far longer than any provider's keys; a longer value is never sent on to the runner
 API_KEY_MAX_LENGTH = 1_000
+# far longer than the runner's names of stocks
+STOCK_PROVIDER_MAX_LENGTH = 64
 
 
 # DRF moves declared fields off the class, so a field named `label` does not replace `Field.label`;
@@ -50,6 +52,11 @@ class PaymentMethodSerializer(serializers.Serializer):
     requires_api_key = serializers.BooleanField()
 
 
+class OfferedStockSerializer(serializers.Serializer):
+    provider = serializers.CharField()
+    label = serializers.CharField()  # type: ignore[assignment]
+
+
 class LimitsSerializer(serializers.Serializer):
     name_max_length = serializers.IntegerField()
     description_max_length = serializers.IntegerField()
@@ -60,6 +67,7 @@ class CatalogSerializer(serializers.Serializer):
     experience_levels = ExperienceLevelSerializer(many=True)
     app_types = AppTypeSerializer(many=True)
     payment_methods = PaymentMethodSerializer(many=True)
+    stocks = OfferedStockSerializer(many=True)
     limits = LimitsSerializer()
 
 
@@ -241,6 +249,32 @@ class MessageInputSerializer(serializers.Serializer):
     )
 
 
+class StockField(serializers.Field):
+    """`{"provider": "...", "api_key": "..."}`: a stock and the user's key to it, write-only; its messages never
+    quote the key. Whether the stock is offered and the key not blank is for the service to say."""
+
+    default_error_messages = {
+        "invalid": "Choose a stock and enter your key for it.",
+        "unavailable": "This stock is not available.",
+        "max_length": f"A key can be at most {API_KEY_MAX_LENGTH} characters long.",
+    }
+
+    def to_internal_value(self, data: Any) -> StockCredentials:
+        if not isinstance(data, dict):
+            self.fail("invalid")
+        provider, key = data.get("provider"), data.get("api_key")
+        if not isinstance(provider, str) or not isinstance(key, str):
+            self.fail("invalid")
+        if len(provider) > STOCK_PROVIDER_MAX_LENGTH:
+            self.fail("unavailable")
+        if len(key) > API_KEY_MAX_LENGTH:
+            self.fail("max_length")
+        return StockCredentials(provider=provider, api_key=ApiKey(key))
+
+    def to_representation(self, value: Any) -> Any:
+        raise NotImplementedError("a stock's key is never returned")
+
+
 class BuildRequestSerializer(serializers.Serializer):
     payment_method = serializers.CharField(
         max_length=PAYMENT_METHOD_MAX_LENGTH,
@@ -260,9 +294,16 @@ class BuildRequestSerializer(serializers.Serializer):
         error_messages={"max_length": f"An API key can be at most {API_KEY_MAX_LENGTH} characters long."},
     )
 
+    # optional, whatever the payment method
+    stock = StockField(required=False, allow_null=True, write_only=True)
+
     def api_key_value(self) -> ApiKey | None:
         secret = self.validated_data.get("api_key")
         return ApiKey(secret) if secret is not None else None
+
+    def stock_value(self) -> StockCredentials | None:
+        stock: StockCredentials | None = self.validated_data.get("stock")
+        return stock
 
 
 HOTKEY_PATTERN = r"^[1-9A-HJ-NP-Za-km-z]{48}\Z"

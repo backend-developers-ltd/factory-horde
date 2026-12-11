@@ -2,15 +2,17 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from django.core.cache.backends.locmem import LocMemCache
 from freezegun import freeze_time
 from freezegun.api import FrozenDateTimeFactory, StepTickTimeFactory
 
 # DRF throttles keep a reference to `time.time` taken at import; importing the API here, before any test
 # freezes time, keeps freezegun's replacement out of it.
 import facilitator.urls  # noqa: F401
+from facilitator.builds import stocks
 from facilitator.chain import providers as chain_providers
 from facilitator.chain.testing.mock_contact import MockChainContact
 from facilitator.core import identifiers
@@ -66,6 +68,15 @@ def factory() -> MockFactoryContact:
 @pytest.fixture(autouse=True)
 def patched_factory_contact(monkeypatch: pytest.MonkeyPatch, factory: MockFactoryContact) -> None:
     monkeypatch.setattr(providers, "factory_contact", lambda: factory)
+
+
+@pytest.fixture(autouse=True)
+def stocks_cache(monkeypatch: pytest.MonkeyPatch) -> LocMemCache:
+    """An empty cache of the runner's stocks for each test: the shared cache would carry one test's stocks into
+    another."""
+    cache = LocMemCache(f"stocks-{uuid4()}", {})
+    monkeypatch.setattr(stocks, "cache", cache)
+    return cache
 
 
 @pytest.fixture

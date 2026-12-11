@@ -105,16 +105,31 @@ describe("facilitator API client", () => {
     api.on("POST", "project/build/", { status: 201, body: briefedProjectFixture({ step: "build" }) });
     const apiKey = new ApiKey("sk-ant-secret");
 
-    await facilitatorApi.startBuild({ paymentMethod: "byok", apiKey });
+    await facilitatorApi.startBuild({ paymentMethod: "byok", apiKey, stock: null });
 
     expect(api.requests[0]?.body).toEqual({ payment_method: "byok", api_key: "sk-ant-secret" });
     expect(apiKey.reveal()).toBe("");
   });
 
+  test("sends a stock's key once and then forgets it", async ({ api }) => {
+    api.on("POST", "project/build/", { status: 201, body: briefedProjectFixture({ step: "build" }) });
+    const stockKey = new ApiKey("stock-secret");
+
+    const stock = { provider: "example", apiKey: stockKey };
+
+    await facilitatorApi.startBuild({ paymentMethod: "free", apiKey: null, stock });
+
+    expect(api.requests[0]?.body).toEqual({
+      payment_method: "free",
+      stock: { provider: "example", api_key: "stock-secret" },
+    });
+    expect(stockKey.reveal()).toBe("");
+  });
+
   test("starts a build without a key for methods that need none", async ({ api }) => {
     api.on("POST", "project/build/", { status: 201, body: briefedProjectFixture({ step: "build" }) });
 
-    await facilitatorApi.startBuild({ paymentMethod: "free", apiKey: null });
+    await facilitatorApi.startBuild({ paymentMethod: "free", apiKey: null, stock: null });
 
     expect(api.requests[0]?.body).toEqual({ payment_method: "free" });
   });

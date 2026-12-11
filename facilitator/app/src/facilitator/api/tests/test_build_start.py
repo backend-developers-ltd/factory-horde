@@ -9,7 +9,7 @@ from prometheus_client import REGISTRY
 from facilitator.builds.models import Build
 from facilitator.factory.errors import FactoryOutcomeUnknownError, FactoryRejectedError, FactoryUnreachableError
 from facilitator.factory.testing.mock_contact import StartBuildCall
-from facilitator.factory.values import ApiKey, BuildCredentials, BuildId
+from facilitator.factory.values import ApiKey, BuildCredentials, BuildId, OfferedStock, StockCredentials
 from facilitator.factory.wire import decode_runner_message, replace_disallowed_characters
 from facilitator.projects.models import Message, Project
 
@@ -302,3 +302,95 @@ def test_the_key_is_never_stored_shown_or_logged(proposed, caplog):
     assert API_KEY not in stored + json.dumps(sessions)
     assert "Build started" in caplog.text
     assert API_KEY not in caplog.text
+
+
+STOCK_KEY = "stock-test-key-2024"
+EXAMPLE_STOCK = OfferedStock(provider="example", label="Example stock")
+
+
+def with_stock(data: dict[str, str], stock: object) -> dict[str, object]:
+    return {**data, "stock": stock}
+
+
+@pytest.fixture
+def offering_a_stock(factory, stocks_cache):
+    """The runner lists one stock, and the visitor's earlier pages have not kept the list."""
+    factory.stocks = (EXAMPLE_STOCK,)
+    stocks_cache.clear()
+
+
+@pytest.mark.usefixtures("offering_a_stock")
+def test_a_stock_picked_with_its_key_goes_to_the_runner_with_the_build(proposed, factory):
+    response = proposed.post(BUILD_PATH, with_stock(BYOK, {"provider": "example", "api_key": STOCK_KEY}), format="json")
+
+    assert response.status_code == 201
+    assert factory.calls[-1].credentials == BuildCredentials(
+        ApiKey(API_KEY), StockCredentials("example", ApiKey(STOCK_KEY))
+    )
+    assert STOCK_KEY not in response.content.decode()
+
+
+@pytest.mark.usefixtures("free_builds_enabled", "offering_a_stock")
+def test_a_stock_can_be_picked_whatever_the_payment_method(staff_proposed, factory):
+    response = staff_proposed.post(
+        BUILD_PATH, {"payment_method": "free", "stock": {"provider": "example", "api_key": STOCK_KEY}}, format="json"
+    )
+
+    assert response.status_code == 201
+    assert factory.calls[-1].credentials.stock == StockCredentials("example", ApiKey(STOCK_KEY))
+
+
+def test_no_stock_or_a_null_one_starts_the_build_without_a_stock(proposed, factory):
+    response = proposed.post(BUILD_PATH, with_stock(BYOK, None), format="json")
+
+    assert response.status_code == 201
+    assert factory.calls[-1].credentials == BuildCredentials(ApiKey(API_KEY))
+
+
+@pytest.mark.parametrize(
+    ("stock", "message"),
+    [
+        ("example", "Choose a stock and enter your key for it."),
+        ({"provider": "example"}, "Choose a stock and enter your key for it."),
+        ({"provider": "other", "api_key": STOCK_KEY}, "This stock is not available."),
+        ({"provider": "e" * 65, "api_key": STOCK_KEY}, "This stock is not available."),
+        ({"provider": "example", "api_key": " \t"}, "Enter your key for this stock."),
+        ({"provider": "example", "api_key": "k" * 1_001}, "A key can be at most 1000 characters long."),
+    ],
+    ids=["not-an-object", "no-key", "not-offered", "long-provider", "blank-key", "long-key"],
+)
+@pytest.mark.usefixtures("offering_a_stock")
+def test_a_stock_that_is_not_offered_or_has_no_usable_key_starts_nothing(proposed, factory, stock, message):
+    response = proposed.post(BUILD_PATH, with_stock(BYOK, stock), format="json")
+
+    assert (response.status_code, response.json()) == (400, {"stock": [message]})
+    assert Build.objects.count() == 0
+
+
+def test_no_stock_can_be_picked_while_the_runner_lists_none(proposed, factory, stocks_cache):
+    factory.stocks = FactoryUnreachableError("Could not connect")
+    stocks_cache.clear()
+
+    response = proposed.post(BUILD_PATH, with_stock(BYOK, {"provider": "example", "api_key": STOCK_KEY}), format="json")
+
+    assert (response.status_code, response.json()) == (400, {"stock": ["This stock is not available."]})
+
+
+@pytest.mark.parametrize("stock_key", [STOCK_KEY, *KEYS_OF_OTHER_FORMATS])
+@pytest.mark.usefixtures("offering_a_stock")
+def test_a_stock_key_quoted_by_a_runner_that_refused_the_build_is_neither_shown_nor_logged(
+    proposed, factory, caplog, stock_key
+):
+    caplog.set_level(logging.DEBUG)
+    factory.start_build_error = FactoryRejectedError(
+        decode_runner_message({"error": f"stock key {stock_key} is malformed"})
+    )
+
+    response = proposed.post(BUILD_PATH, with_stock(BYOK, {"provider": "example", "api_key": stock_key}), format="json")
+
+    assert (response.status_code, response.json()) == (
+        502,
+        {"detail": NOT_STARTED.format(reason="stock key [redacted] is malformed")},
+    )
+    assert "Factory did not start a build" in caplog.text
+    assert [form for form in logged_forms(stock_key) if form in caplog.text] == []

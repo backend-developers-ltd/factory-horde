@@ -115,6 +115,7 @@ export function catalogFixture(overrides: Partial<Catalog> = {}): Catalog {
       },
     ],
     payment_methods: [BYOK],
+    stocks: [],
     limits: { name_max_length: 120, description_max_length: 10_000, message_max_length: 4_000 },
     ...overrides,
   };

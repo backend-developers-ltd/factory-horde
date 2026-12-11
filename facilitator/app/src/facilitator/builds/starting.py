@@ -6,6 +6,7 @@ again; unknown → the record stays `starting` until the build sync learns the r
 key is thus never spent on a second build by accident.
 """
 
+from dataclasses import replace
 from uuid import UUID
 
 import structlog
@@ -19,7 +20,7 @@ from facilitator.core.errors import UpstreamFailureError
 from facilitator.core.redaction import redact_secrets, redacted_repr
 from facilitator.factory import providers
 from facilitator.factory.errors import FactoryError, FactoryRejectedError, FactoryUnreachableError
-from facilitator.factory.values import ApiKey, BuildCredentials, BuildId
+from facilitator.factory.values import ApiKey, BuildCredentials, BuildId, StockCredentials
 from facilitator.factory.wire import replace_disallowed_characters
 from facilitator.payments.methods import offered_payment_method
 from facilitator.projects.brief import Brief
@@ -29,6 +30,7 @@ from facilitator.projects.state import ProjectState
 
 from .metrics import builds_started
 from .models import Build, BuildStatus
+from .stocks import offered_stock
 
 logger = structlog.get_logger(__name__)
 
@@ -37,14 +39,23 @@ FACTORY_UNREACHABLE_REASON = "the factory could not be reached"
 DEFAULT_ARCHIVE_NAME = "application"
 
 
-def start_build(project_id: UUID, payment_method: str, api_key: ApiKey | None, *, staff: bool) -> None:
-    """Start building the project's current plan, paid with the chosen method.
+def start_build(
+    project_id: UUID,
+    payment_method: str,
+    api_key: ApiKey | None,
+    *,
+    staff: bool,
+    stock: StockCredentials | None = None,
+) -> None:
+    """Start building the project's current plan, paid with the chosen method, with the user's key to one of the
+    offered stocks when they picked one.
 
     The build goes to the factory in use when it is paid, and keeps it. Raises `ServiceBusyError`, recording
     nothing, while no factory is available, and `UpstreamFailureError` when the runner certainly did not start the
     build.
     """
-    build, credentials = _record_build(project_id, payment_method, api_key, staff=staff)
+    chosen_stock = None if stock is None else offered_stock(stock)
+    build, credentials = _record_build(project_id, payment_method, api_key, chosen_stock, staff=staff)
     key_forms = _key_forms(credentials)
     try:
         providers.factory_contact().start_build(BuildId(build.id), build.specification, credentials, build.factory)
@@ -69,13 +80,13 @@ def start_build(project_id: UUID, payment_method: str, api_key: ApiKey | None, *
 
 
 def _record_build(
-    project_id: UUID, payment_method: str, api_key: ApiKey | None, *, staff: bool
+    project_id: UUID, payment_method: str, api_key: ApiKey | None, stock: StockCredentials | None, *, staff: bool
 ) -> tuple[Build, BuildCredentials]:
     with transaction.atomic():
         state = ProjectState.for_update(project_id)
         plan = state.payable_plan()
         method = offered_payment_method(payment_method, staff=staff)
-        credentials = method.authorize(api_key)
+        credentials = replace(method.authorize(api_key), stock=stock)
         factory = factory_to_use()
         # the plan already holds a brief change made after the factory closed the interview; recording
         # it as a message keeps the conversation a complete account of what was paid for
@@ -107,13 +118,17 @@ def _discard(build: Build) -> None:
         Project.objects.filter(pk=build.project_id, step=Step.BUILD).update(step=Step.REVIEW, updated_at=timezone.now())
 
 
-def _key_forms(credentials: BuildCredentials) -> tuple[str, str]:
-    """The key as sent to the runner, and as a runner's message quoting it reads once its control characters are replaced."""
-    secret = credentials.api_key.secret
-    return secret, replace_disallowed_characters(secret)
+def _key_forms(credentials: BuildCredentials) -> tuple[str, ...]:
+    """Each key as sent to the runner, and as a runner's message quoting it reads once its control characters are
+    replaced; the longest first, so that a key holding the other is cut out whole."""
+    secrets = [credentials.api_key.secret]
+    if credentials.stock is not None:
+        secrets.append(credentials.stock.api_key.secret)
+    forms = {form for secret in secrets for form in (secret, replace_disallowed_characters(secret))}
+    return tuple(sorted(forms, key=len, reverse=True))
 
 
-def _reason(error: FactoryError, key_forms: tuple[str, str]) -> str:
+def _reason(error: FactoryError, key_forms: tuple[str, ...]) -> str:
     if isinstance(error, FactoryUnreachableError):
         return FACTORY_UNREACHABLE_REASON
     return redact_secrets(str(error), *key_forms).rstrip(".")

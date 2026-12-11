@@ -44,7 +44,9 @@ The main flows:
 3. **Payment and build start.** Paying starts the build in the same request, on the factory in use, which the
    build keeps and shows. The user's key, an OpenRouter API key or an Anthropic API key from Claude Console, is sent
    to the runner and then discarded: it is never stored, logged or shown again. The runner spends it on that build;
-   see [Who pays for builds](#who-pays-for-builds).
+   see [Who pays for builds](#who-pays-for-builds). Whatever the payment method, the user may also pick one of the
+   stocks of photos the runner lists and give their own key to it, which is sent on and treated the same way
+   ([Stocks](docs/factory-protocol.md#stocks)).
 4. **Build progress.** A beat task syncs unfinished builds with the runner every `BUILD_SYNC_INTERVAL`
    seconds, storing their status, progress and time limit. When a build completes, a task on the `worker`
    queue downloads its zip archive into `BUILD_ARCHIVE_ROOT` and extracts the run instructions. A failed
