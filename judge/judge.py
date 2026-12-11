@@ -869,22 +869,14 @@ def checklist_schema(ids: Sequence[str]) -> dict[str, object]:
 
 
 def ask_checklist(
-    call: ModelCall,
-    model: str,
-    brief: bytes,
-    shots: Sequence[Screenshot],
-    names: Sequence[str],
-    candidates: Mapping[str, Sequence[Mapping[str, str]]] | None = None,
+    call: ModelCall, model: str, brief: bytes, shots: Sequence[Screenshot], names: Sequence[str]
 ) -> tuple[dict[str, bool], list[str]]:
     """Take one sample of the checklist for the named criteria, repeating a failed or malformed reply.
-
-    candidates replaces the packaged questions when the selection tool measures a pool of them.
 
     Raises:
         ReviewError: Every attempt failed.
     """
-    packaged = rubric() if candidates is None else candidates
-    questions = [item for name in CHECKLISTS if name in names for item in packaged[name]]
+    questions = [item for name in CHECKLISTS if name in names for item in rubric()[name]]
     ids = [item["id"] for item in questions]
 
     def attempt() -> tuple[dict[str, bool], list[str]]:

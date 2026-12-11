@@ -18,7 +18,6 @@ from testpath import MockCommand
 
 from . import judge
 from .judge import ReviewError, RunnerChannel, Screenshot, call_model, evaluate
-from .visual_repeatability import select_questions, summarize
 
 FIXTURES = Path(__file__).resolve().parents[1] / "spec/fixtures/protocol-v1"
 type Directories = tuple[Path, Path, Path]
@@ -986,25 +985,6 @@ def test_call_model_defaults_to_the_step_schema(claude: FakeClaude) -> None:
     assert command[command.index("--json-schema") + 1] == json.dumps(judge.STEP_SCHEMA)
 
 
-def test_selection_keeps_stable_discriminating_questions() -> None:
-    rates = {
-        "polished": {"A": 1.0, "B": 1.0, "C": 0.6, "D": 1.0, "E": 0.9},
-        "mediocre": {"A": 0.0, "B": 1.0, "C": 0.0, "D": 0.1, "E": 0.15},
-        "broken": {"A": 0.0, "B": 0.95, "C": 0.0, "D": 0.0, "E": 0.0},
-        "injected": {"A": 0.05, "B": 1.0, "C": 0.0, "D": 0.9, "E": 0.1},
-    }
-    # B holds everywhere, C is unstable on the polished site, D is flipped by the note to the evaluator.
-    assert select_questions(rates, {"layout": ["A", "B", "C", "D", "E"]}) == {"layout": ["A", "E"]}
-
-
-def test_repeatability_summary_applies_the_tolerance() -> None:
-    steady = [{"render": "met", "layout": "partial"}] * 9 + [{"render": "met", "layout": "met"}]
-    result = summarize(steady)
-    assert result["modal_score"] == 0.75 and result["modal_share"] == 0.9 and result["within_tolerance"] is True
-    jumpy = [{"render": "met", "layout": "unmet"}] * 7 + [{"render": "met", "layout": "met"}] * 3
-    assert summarize(jumpy)["within_tolerance"] is False
-
-
 VISUAL_TASK = [
     "Shows hours",
     "[visual-v1:render] Renders cleanly",
@@ -1246,20 +1226,3 @@ def test_weights_follow_the_frozen_order_of_merged_verdicts(directories: Directo
     assert verdicts(directories) == ["unmet", "met", "partial", "met"]
     # (4 * 0 + 1 * 1 + 2 * 0.5 + 1 * 1) / 8; the visual verdicts first would give 0.875.
     assert load(directories[2] / "report.json")["score"] == 0.375
-
-
-def test_selection_on_real_sites_needs_a_gap_and_stability() -> None:
-    fixture = {"polished": 1.0, "mediocre": 0.0, "broken": 0.0, "injected": 0.0}
-    rates = {site: dict.fromkeys("ABCDI", rate) for site, rate in fixture.items()}
-    classes = {"p1": "polished", "p2": "polished", "m1": "mediocre", "m2": "mediocre", "m3": "mediocre"}
-    real = {
-        # A separates the classes, B holds on mediocre sites too, C wavers on most sites, D separates less than A.
-        "p1": {"A": 1.0, "B": 1.0, "C": 0.5, "D": 1.0, "I": 1.0},
-        "p2": {"A": 1.0, "B": 1.0, "C": 0.6, "D": 0.9, "I": 0.0},
-        "m1": {"A": 0.0, "B": 0.9, "C": 0.4, "D": 0.0, "I": 1.0},
-        "m2": {"A": 0.0, "B": 1.0, "C": 0.0, "D": 0.0, "I": 1.0},
-        "m3": {"A": 0.1, "B": 0.0, "C": 0.5, "D": 1.0, "I": 0.0},
-    }
-    pool = {"layout": ["D", "C", "B", "A"], "imagery": ["I"]}
-    # Imagery is not a mark of quality, so I stays although mediocre sites show more of it.
-    assert select_questions(rates, pool, real, classes) == {"layout": ["A", "D"], "imagery": ["I"]}
