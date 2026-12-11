@@ -1216,7 +1216,7 @@ def test_untagged_tasks_run_without_the_routine(directories: Directories) -> Non
     model = FakeModel(decision(), reply("met", "met"))
     assert run_judge(directories, model, sandbox) == 0
     assert [command["argv"] for command, _ in sandbox.requests] == [["python", "-"]]
-    assert "visual-v1" not in model.calls[0][0] and not (directories[2] / "visual.json").exists()
+    assert judge.VISUAL_NOTE not in model.calls[0][0] and not (directories[2] / "visual.json").exists()
     assert load(directories[2] / "step-1.decision.json")["decision"] == decision()["structured_output"]
 
 
