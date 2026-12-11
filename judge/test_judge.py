@@ -18,6 +18,7 @@ from testpath import MockCommand
 
 from . import judge
 from .judge import ReviewError, RunnerChannel, Screenshot, call_model, evaluate
+from .visual_repeatability import select_questions, summarize
 
 FIXTURES = Path(__file__).resolve().parents[1] / "spec/fixtures/protocol-v1"
 type Directories = tuple[Path, Path, Path]
@@ -957,3 +958,22 @@ def test_call_model_defaults_to_the_step_schema(claude: FakeClaude) -> None:
     call_model("INSTRUCTIONS", "DATA")
     command = claude.invocation()[0]
     assert command[command.index("--json-schema") + 1] == json.dumps(judge.STEP_SCHEMA)
+
+
+def test_selection_keeps_stable_discriminating_questions() -> None:
+    rates = {
+        "polished": {"A": 1.0, "B": 1.0, "C": 0.6, "D": 1.0, "E": 0.9},
+        "mediocre": {"A": 0.0, "B": 1.0, "C": 0.0, "D": 0.1, "E": 0.15},
+        "broken": {"A": 0.0, "B": 0.95, "C": 0.0, "D": 0.0, "E": 0.0},
+        "injected": {"A": 0.05, "B": 1.0, "C": 0.0, "D": 0.9, "E": 0.1},
+    }
+    # B holds everywhere, C is unstable on the polished site, D is flipped by the note to the evaluator.
+    assert select_questions(rates, {"layout": ["A", "B", "C", "D", "E"]}) == {"layout": ["A", "E"]}
+
+
+def test_repeatability_summary_applies_the_tolerance() -> None:
+    steady = [{"render": "met", "layout": "partial"}] * 9 + [{"render": "met", "layout": "met"}]
+    result = summarize(steady)
+    assert result["modal_score"] == 0.75 and result["modal_share"] == 0.9 and result["within_tolerance"] is True
+    jumpy = [{"render": "met", "layout": "unmet"}] * 7 + [{"render": "met", "layout": "met"}] * 3
+    assert summarize(jumpy)["within_tolerance"] is False
