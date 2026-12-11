@@ -311,7 +311,22 @@ All discovered tasks run for every miner in every round, with separate factory a
 
 A task is judged only through what the judge can run in its networkless application sandbox: Python, Node.js, POSIX shell and headless Chromium with Playwright, plus declared PyPI wheels and npm packages through the registry proxy. For a static website, ask for ready-to-serve files with an `index.html` in a stated directory, no build step and no resources from other hosts, which fail offline; state visual requirements in terms the judge can check on a screenshot, such as a viewport width. `localnet/fixtures/behavioral/site-task.json` is an example.
 
-`weights` gives each requirement a positive integer weight of at most 1000, in the order of `requirements`; the task's score is then `sum(weight × points) / sum(weights)` instead of the plain mean of the verdict points (met 1, partial 0.5, unmet 0). Without `weights` every requirement counts equally. A weights list of another length, a non-integer, zero, a value over 1000, or weights without requirements make the task invalid. This task counts its two visual criteria twice as much as its functional one:
+A website task can ask for a visual evaluation by listing requirements that start with `[visual-v1:render]`, `[visual-v1:layout]`, `[visual-v1:finish]` or `[visual-v1:imagery]`, each followed by a space and its text. The judge grades these with a fixed routine (a scripted audit of the rendered site and a vision checklist, described in `judge/README.md`) instead of exploring the site; untagged requirements are still tested by the agent. Use each tag at most once, and list `imagery` only when the brief asks for imagery. A tag of another routine or an unknown name makes the judge's evaluation unavailable for every miner, so spell tags exactly. Factories see only the specification, so the brief must state what the routine assumes: every asset is bundled in the project or drawn as SVG or CSS (the site is rendered offline), `index.html` is in the project root, the site must look professionally designed at 1280 and 390 pixels wide without horizontal scrolling, and whether imagery is required. A factory that delivers no site gets every visual criterion unmet. `localnet/fixtures/behavioral/visual-task.json` is an example; abridged, its bakery task reads:
+
+```json
+{
+  "specification": "Build a static website for Maple Street Bakery ... index.html in the project root ... Include imagery of the bakery's products. Bundle every asset or draw graphics as SVG or CSS; nothing may be loaded from another host.",
+  "requirements": [
+    "The home page lists the opening hours Tuesday to Sunday, 7:00 to 15:00.",
+    "[visual-v1:render] The site renders without failed assets, horizontal overflow, overlapping text, illegibly small text or low-contrast text at desktop and mobile widths.",
+    "[visual-v1:layout] The page has a clear visual hierarchy and an orderly layout on desktop and mobile.",
+    "[visual-v1:finish] Colour, typography and component styling are coherent and look finished.",
+    "[visual-v1:imagery] The page shows imagery of the bakery's products that fits the brief and is well integrated."
+  ]
+}
+```
+
+`weights` gives each requirement a positive integer weight of at most 1000, in the order of `requirements`; the task's score is then `sum(weight × points) / sum(weights)` instead of the plain mean of the verdict points (met 1, partial 0.5, unmet 0). Without `weights` every requirement counts equally. A weights list of another length, a non-integer, zero, a value over 1000, or weights without requirements make the task invalid. This task counts its two visual criteria twice as much as its functional one (the tagged requirements stay in the weights list like any other):
 
 ```json
 {
