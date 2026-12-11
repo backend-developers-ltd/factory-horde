@@ -65,14 +65,22 @@ export interface ScoreChartData {
   hidden: number;
 }
 
+/** How far back from the latest round the score chart reaches. */
+export const SCORE_CHART_PERIOD_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
- * The miners to draw, at most one per colour: the latest round's miners best first, then the others
- * that took part most recently. Colours go by hotkey order, so a miner keeps its colour while the
- * same miners are drawn, whatever their ranks.
+ * The rounds completed in the seven days up to the latest one and the miners to draw, at most one per colour:
+ * the latest round's miners best first, then the others that took part most recently. Colours go by hotkey
+ * order, so a miner keeps its colour while the same miners are drawn, whatever their ranks.
+ *
+ * The week ends at the latest round, a time the validator reported, because the visitor's clock may be wrong.
  */
 export function scoreChartData(subnet: Scores): ScoreChartData {
-  const factories = latestFactories(subnet.history);
-  const recent = [...subnet.history].reverse().flatMap((round) => round.scores.map((score) => score.hotkey));
+  const newest = subnet.history.at(-1);
+  const since = newest === undefined ? 0 : Date.parse(newest.completed_at) - SCORE_CHART_PERIOD_MS;
+  const history = subnet.history.filter((round) => Date.parse(round.completed_at) >= since);
+  const factories = latestFactories(history);
+  const recent = [...history].reverse().flatMap((round) => round.scores.map((score) => score.hotkey));
   const ranked = [...(subnet.latest?.miners.map((miner) => miner.hotkey) ?? []), ...recent];
   const everyone = [...new Set(ranked)];
   const drawn = everyone.slice(0, SERIES_COLORS.length).sort();
@@ -81,7 +89,7 @@ export function scoreChartData(subnet: Scores): ScoreChartData {
       const hotkey = drawn[slot];
       return hotkey === undefined ? [] : [{ hotkey, factory: factories.get(hotkey) ?? "", color }];
     }),
-    rows: subnet.history.map((round) => ({
+    rows: history.map((round) => ({
       sequence: round.sequence,
       completed_at: round.completed_at,
       scores: Object.fromEntries(

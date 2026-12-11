@@ -46,6 +46,7 @@ type JudgeMode = Literal["review", "fixture"]
 type Criterion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 type JudgeModel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$")]
 type Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+type Weight = Annotated[int, Field(strict=True, ge=1, le=1000)]
 type NonnegativeInt = Annotated[int, Field(ge=0)]
 
 
@@ -108,6 +109,8 @@ class EvaluationPolicy(Record):
     requirements: Annotated[tuple[Criterion, ...], Field(min_length=1)]
     # Frozen at admission so every evaluation in a round uses the same grader; absent in older rounds.
     model: JudgeModel | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Optional per-requirement weights; absent means equal weighting.
+    weights: tuple[Weight, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("requirements")
     @classmethod
@@ -115,6 +118,12 @@ class EvaluationPolicy(Record):
         if len(set(value)) != len(value):
             raise ValueError("Evaluation requirements must be unique")
         return value
+
+    @model_validator(mode="after")
+    def _weights_match(self) -> Self:
+        if self.weights is not None and len(self.weights) != len(self.requirements):
+            raise ValueError("Evaluation weights must match the requirements")
+        return self
 
 
 class FrozenTask(Record):
@@ -410,12 +419,16 @@ class ReviewEvidence(JobIdentity):
 
     def matches(self, policy: EvaluationPolicy, score: float) -> bool:
         points = {"met": 1.0, "partial": 0.5, "unmet": 0.0}
-        return (
-            (policy.model is None or self.model == policy.model)
-            and tuple(item.requirement for item in self.requirements) == policy.requirements
-            and all(item.id == index for index, item in enumerate(self.requirements, 1))
-            and self.score == score == sum(points[item.verdict] for item in self.requirements) / len(self.requirements)
-        )
+        if (
+            (policy.model is not None and self.model != policy.model)
+            or tuple(item.requirement for item in self.requirements) != policy.requirements
+            or any(item.id != index for index, item in enumerate(self.requirements, 1))
+        ):
+            return False
+        # Integer weights and half-point verdicts keep both sums exact, so the judge's float is reproduced.
+        weights = policy.weights or (1,) * len(self.requirements)
+        total = sum(weight * points[item.verdict] for weight, item in zip(weights, self.requirements, strict=True))
+        return self.score == score == total / sum(weights)
 
 
 class AcceptedResult(JobIdentity):

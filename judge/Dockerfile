@@ -1,6 +1,8 @@
 # node:24-bookworm-slim
 FROM docker.io/library/node@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS claude
 RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code@2.1.325
+# axe-core supplies the contrast check of the fixed website audit (MPL-2.0, shipped unmodified).
+RUN npm install --prefix /opt/axe --no-audit --no-fund axe-core@4.14.1
 
 # python:3.14.9-slim-trixie
 FROM docker.io/library/python@sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8
@@ -18,7 +20,11 @@ RUN apt-get update \
     && pip install --no-cache-dir --root-user-action=ignore playwright==1.65.3 \
     && python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=claude /opt/axe/node_modules/axe-core/axe.min.js /usr/local/share/factory-horde/axe.min.js
 COPY skills /usr/local/bin/skills
+COPY visual /usr/local/bin/visual
+# The fixed website audit of visual-v1 runs in the application sandbox, which is this image.
+COPY --chmod=0555 site_audit.py /usr/local/bin/site-audit
 COPY --chmod=0555 judge.py /usr/local/bin/factory-horde-judge
 # The root filesystem is read-only at run time; /tmp is the only writable scratch space.
 ENV HOME=/tmp/home \
