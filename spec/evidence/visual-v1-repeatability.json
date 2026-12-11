@@ -4,6 +4,460 @@
   "model": "sonnet",
   "ordered": true,
   "passed": true,
+  "real_gap": 0.463,
+  "real_runs": 2,
+  "real_separated": true,
+  "real_sites": {
+    "abbeyweb": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [
+        "overflow",
+        "small_text"
+      ],
+      "scores": [
+        0.125,
+        0.125
+      ],
+      "url": "https://www.abbeyweb.net/",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "unmet"
+        },
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "unmet"
+        }
+      ]
+    },
+    "arngren": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [
+        "assets",
+        "contrast",
+        "overlap"
+      ],
+      "scores": [
+        0.125,
+        0.0
+      ],
+      "url": "https://arngren.net/",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "unmet"
+        },
+        {
+          "finish": "unmet",
+          "imagery": "unmet",
+          "layout": "unmet",
+          "render": "unmet"
+        }
+      ]
+    },
+    "berkshire": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [],
+      "scores": [
+        0.25,
+        0.25
+      ],
+      "url": "https://www.berkshirehathaway.com/",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "unmet",
+          "layout": "unmet",
+          "render": "met"
+        },
+        {
+          "finish": "unmet",
+          "imagery": "unmet",
+          "layout": "unmet",
+          "render": "met"
+        }
+      ]
+    },
+    "biggugly": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [
+        "assets",
+        "contrast",
+        "overflow"
+      ],
+      "scores": [
+        0.0,
+        0.0
+      ],
+      "url": "https://thebiguglywebsite.com/",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "unmet",
+          "layout": "unmet",
+          "render": "unmet"
+        },
+        {
+          "finish": "unmet",
+          "imagery": "unmet",
+          "layout": "unmet",
+          "render": "unmet"
+        }
+      ]
+    },
+    "cyberbeach": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [
+        "overflow"
+      ],
+      "scores": [
+        0.25,
+        0.25
+      ],
+      "url": "http://cyber-beach.com/",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "partial"
+        },
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "partial"
+        }
+      ]
+    },
+    "dpgraph": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [
+        "overflow"
+      ],
+      "scores": [
+        0.25,
+        0.25
+      ],
+      "url": "https://dpgraph.com/",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "partial"
+        },
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "partial"
+        }
+      ]
+    },
+    "gohugo": {
+      "class": "polished",
+      "close": true,
+      "defects": [
+        "contrast"
+      ],
+      "scores": [
+        0.75,
+        0.75
+      ],
+      "url": "https://gohugo.io/",
+      "verdicts": [
+        {
+          "finish": "partial",
+          "imagery": "met",
+          "layout": "met",
+          "render": "partial"
+        },
+        {
+          "finish": "partial",
+          "imagery": "met",
+          "layout": "met",
+          "render": "partial"
+        }
+      ]
+    },
+    "gruev": {
+      "class": "polished",
+      "close": true,
+      "defects": [
+        "assets",
+        "contrast"
+      ],
+      "scores": [
+        0.625,
+        0.625
+      ],
+      "url": "https://gruev.space/",
+      "verdicts": [
+        {
+          "finish": "met",
+          "imagery": "partial",
+          "layout": "met",
+          "render": "unmet"
+        },
+        {
+          "finish": "met",
+          "imagery": "partial",
+          "layout": "met",
+          "render": "unmet"
+        }
+      ]
+    },
+    "k8ssandra": {
+      "class": "polished",
+      "close": true,
+      "defects": [
+        "assets",
+        "contrast"
+      ],
+      "scores": [
+        0.25,
+        0.25
+      ],
+      "url": "https://docs.k8ssandra.io/",
+      "verdicts": [
+        {
+          "finish": "partial",
+          "imagery": "unmet",
+          "layout": "partial",
+          "render": "unmet"
+        },
+        {
+          "finish": "partial",
+          "imagery": "unmet",
+          "layout": "partial",
+          "render": "unmet"
+        }
+      ]
+    },
+    "koloc": {
+      "class": "polished",
+      "close": true,
+      "defects": [
+        "overlap"
+      ],
+      "scores": [
+        0.875,
+        0.875
+      ],
+      "url": "https://nathanielkoloc.com/",
+      "verdicts": [
+        {
+          "finish": "met",
+          "imagery": "met",
+          "layout": "met",
+          "render": "partial"
+        },
+        {
+          "finish": "met",
+          "imagery": "met",
+          "layout": "met",
+          "render": "partial"
+        }
+      ]
+    },
+    "letsencrypt": {
+      "class": "polished",
+      "close": true,
+      "defects": [],
+      "scores": [
+        0.75,
+        0.75
+      ],
+      "url": "https://letsencrypt.org/",
+      "verdicts": [
+        {
+          "finish": "partial",
+          "imagery": "partial",
+          "layout": "met",
+          "render": "met"
+        },
+        {
+          "finish": "partial",
+          "imagery": "partial",
+          "layout": "met",
+          "render": "met"
+        }
+      ]
+    },
+    "pnwx": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [
+        "overflow"
+      ],
+      "scores": [
+        0.125,
+        0.125
+      ],
+      "url": "https://www.pnwx.com/",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "unmet",
+          "layout": "unmet",
+          "render": "partial"
+        },
+        {
+          "finish": "unmet",
+          "imagery": "unmet",
+          "layout": "unmet",
+          "render": "partial"
+        }
+      ]
+    },
+    "seiryukan": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [
+        "contrast",
+        "overflow"
+      ],
+      "scores": [
+        0.125,
+        0.125
+      ],
+      "url": "http://www.seiryu-kan.com/",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "unmet"
+        },
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "unmet"
+        }
+      ]
+    },
+    "showpad": {
+      "class": "polished",
+      "close": true,
+      "defects": [
+        "assets"
+      ],
+      "scores": [
+        0.75,
+        0.75
+      ],
+      "url": "https://www.showpad.com/",
+      "verdicts": [
+        {
+          "finish": "met",
+          "imagery": "partial",
+          "layout": "met",
+          "render": "partial"
+        },
+        {
+          "finish": "met",
+          "imagery": "partial",
+          "layout": "met",
+          "render": "partial"
+        }
+      ]
+    },
+    "socialize": {
+      "class": "polished",
+      "close": true,
+      "defects": [
+        "assets",
+        "contrast",
+        "overflow"
+      ],
+      "scores": [
+        0.375,
+        0.375
+      ],
+      "url": "https://socialize.video/",
+      "verdicts": [
+        {
+          "finish": "met",
+          "imagery": "unmet",
+          "layout": "partial",
+          "render": "unmet"
+        },
+        {
+          "finish": "met",
+          "imagery": "unmet",
+          "layout": "partial",
+          "render": "unmet"
+        }
+      ]
+    },
+    "spacejam": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [
+        "overflow"
+      ],
+      "scores": [
+        0.25,
+        0.25
+      ],
+      "url": "https://www.spacejam.com/1996/",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "partial"
+        },
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "partial"
+        }
+      ]
+    },
+    "torontocupcake": {
+      "class": "mediocre",
+      "close": true,
+      "defects": [
+        "assets",
+        "contrast"
+      ],
+      "scores": [
+        0.125,
+        0.25
+      ],
+      "url": "https://www.torontocupcake.com/index.html",
+      "verdicts": [
+        {
+          "finish": "unmet",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "unmet"
+        },
+        {
+          "finish": "partial",
+          "imagery": "partial",
+          "layout": "unmet",
+          "render": "unmet"
+        }
+      ]
+    }
+  },
   "runs": 10,
   "sites": {
     "broken": {
@@ -12,10 +466,12 @@
         "contrast": {
           "1280": {
             "incomplete": 1,
+            "share": 0.0,
             "violations": 0
           },
           "390": {
             "incomplete": 2,
+            "share": 0.0,
             "violations": 0
           }
         },
@@ -42,7 +498,7 @@
         },
         "overlaps": {
           "1280": 1,
-          "390": 1
+          "390": 0
         },
         "page_errors": 0,
         "rendered": true,
@@ -100,10 +556,12 @@
         "contrast": {
           "1280": {
             "incomplete": 0,
+            "share": 0.13,
             "violations": 3
           },
           "390": {
             "incomplete": 0,
+            "share": 0.13,
             "violations": 3
           }
         },
@@ -183,10 +641,12 @@
         "contrast": {
           "1280": {
             "incomplete": 0,
+            "share": 0.136,
             "violations": 3
           },
           "390": {
             "incomplete": 0,
+            "share": 0.136,
             "violations": 3
           }
         },
@@ -238,25 +698,25 @@
         "status": 200
       },
       "captures_identical": true,
-      "modal_score": 0.25,
-      "modal_share": 1.0,
+      "modal_score": 0.125,
+      "modal_share": 0.9,
       "modal_verdicts": {
         "finish": "unmet",
         "imagery": "unmet",
-        "layout": "partial",
+        "layout": "unmet",
         "render": "partial"
       },
       "scores": [
         0.25,
-        0.25,
-        0.25,
-        0.25,
-        0.25,
-        0.25,
-        0.25,
-        0.25,
-        0.25,
-        0.25
+        0.125,
+        0.125,
+        0.125,
+        0.125,
+        0.125,
+        0.125,
+        0.125,
+        0.125,
+        0.125
       ],
       "within_tolerance": true
     },
@@ -266,10 +726,12 @@
         "contrast": {
           "1280": {
             "incomplete": 0,
+            "share": 0.0,
             "violations": 0
           },
           "390": {
             "incomplete": 0,
+            "share": 0.0,
             "violations": 0
           }
         },
