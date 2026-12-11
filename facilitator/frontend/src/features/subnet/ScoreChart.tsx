@@ -27,9 +27,12 @@ export function ScoreChart({ data }: { data: ScoreChartData }) {
   const { series, rows, hidden } = data;
   return (
     <section className="card score-chart" aria-labelledby="scores-heading">
-      <h2 id="scores-heading" className="card__title">
-        Scores over time
-      </h2>
+      <div>
+        <h2 id="scores-heading" className="card__title">
+          Scores over time
+        </h2>
+        <p className="muted">In the 7 days up to the latest round</p>
+      </div>
       <div className="score-chart__plot" role="img" aria-label={`Scores of ${series.length} miners over ${rows.length} rounds`}>
         <ResponsiveContainer width="100%" height={HEIGHT}>
           <LineChart data={rows} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>

@@ -115,6 +115,7 @@ describe("subnet dashboard", () => {
     renderApp("/");
 
     const chart = await screen.findByRole("region", { name: "Scores over time" });
+    expect(chart).toHaveTextContent("In the 7 days up to the latest round");
     expect(within(chart).getByRole("img", { name: "Scores of 4 miners over 2 rounds" })).toBeInTheDocument();
     expect(chart.querySelectorAll(".recharts-line")).toHaveLength(4);
     expect(chart.querySelectorAll(".score-chart__isolated-dot")).toHaveLength(0);
@@ -467,5 +468,23 @@ describe("score chart data", () => {
     expect(data.series[0]?.factory).toBe("example/new");
     expect(data.hidden).toBe(2);
     expect(data.rows).toHaveLength(2);
+  });
+
+  test("shows only the rounds completed in the seven days up to the latest one", () => {
+    // the latest round completed at 2026-10-08T12:00:30Z
+    const rounds = (firstCompletedAt: string) => [
+      { ...pastRound(1, BOB, { bob: 0.5 }), completed_at: firstCompletedAt },
+      pastRound(2, ALICE, { alice: 0.6 }),
+      pastRound(8, ALICE, { alice: 0.7 }),
+    ];
+
+    const weekBefore = scoreChartData(scoresFixture({ latest: null, history: rounds("2026-10-01T12:00:30Z") }));
+    const longer = scoreChartData(scoresFixture({ latest: null, history: rounds("2026-10-01T12:00:29.999Z") }));
+
+    expect(weekBefore.rows.map((row) => row.sequence)).toEqual([1, 2, 8]);
+    expect(weekBefore.series.map((series) => series.hotkey)).toEqual([BOB, ALICE]);
+    expect(longer.rows.map((row) => row.sequence)).toEqual([2, 8]);
+    expect(longer.series.map((series) => series.hotkey)).toEqual([ALICE]);
+    expect(longer.hidden).toBe(0);
   });
 });
