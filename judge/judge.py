@@ -37,6 +37,9 @@ ROUTINE = "visual-v1"
 VISUAL_TAG = re.compile(r"\[(visual-v[0-9]+):([a-z]+)\] ")
 # Criteria the checklist decides; render is decided by the audit alone.
 CHECKLISTS = ("layout", "finish", "imagery")
+# Render is unmet only with several defect classes that include one the audit measures without judgement; overlap,
+# contrast and small text depend on thresholds, so on their own they lower it by one tier.
+DECISIVE_DEFECTS = ("assets", "overflow")
 VISUAL_INSTRUCTIONS = """You grade the appearance of a website from three screenshots taken by a fixed procedure, \
 in this order: the desktop first screen at 1280x800, the mobile first screen at 390x844, and the desktop view one \
 screen further down. checklist.json holds statements. Answer each one yes or no from what is visible in the \
@@ -920,16 +923,16 @@ def visual_verdicts(
         return {name: ("unmet", f"{ROUTINE}: {why}") for name in names}
     defects = cast(list[str], audit["defects"])
     imagery = cast(dict[str, object], audit["imagery"])
-    overflow, overlaps = cast(dict[str, bool], audit["overflow"]), cast(dict[str, int], audit["overlaps"])
-    found = {"mobile overflow": overflow["390"], "overlapping text": any(overlaps.values())}
+    # A cap applies where three screenshots can under-show a reliable finding; other findings count on render only.
     caps = {
-        "layout": [text for text, present in found.items() if present],
+        "layout": ["mobile overflow"] if cast(dict[str, bool], audit["overflow"])["390"] else [],
         "imagery": ["a broken image"] if imagery["broken"] else [],
     }
     verdicts: dict[str, tuple[Verdict, str]] = {}
     for name in names:
         if name == "render":
-            verdict: Verdict = "met" if not defects else "partial" if len(defects) == 1 else "unmet"
+            decisive = len(defects) > 1 and any(defect in DECISIVE_DEFECTS for defect in defects)
+            verdict: Verdict = "met" if not defects else "unmet" if decisive else "partial"
             found_text = f"defects {', '.join(defects)}" if defects else "no defects"
             verdicts[name] = (verdict, f"{ROUTINE} audit: {found_text}")
             continue
@@ -1099,7 +1102,6 @@ def audit_summary(row: Mapping[str, object]) -> dict[str, object]:
         or not {"present", "broken"} <= set(cast(dict[str, object], imagery))
         or not isinstance(overflow, dict)
         or "390" not in overflow
-        or not isinstance(summary.get("overlaps"), dict)
     ):
         raise ReviewError("Visual audit summary is malformed")
     return summary

@@ -24,9 +24,11 @@ AXE = Path("/usr/local/share/factory-horde/axe.min.js")
 DESKTOP, MOBILE, TABLET = (1280, 800), (390, 844), (768, 1024)
 PNG_LIMIT = 2 * 1024 * 1024
 SKIPPED = {"node_modules"}
-# Thresholds of this routine version.
+# Thresholds of this routine version. Low contrast is a defect from CONTRAST_NODES elements that are also at
+# least CONTRAST_SHARE of the page's text elements, so a long page is not failed by a few of them.
 SMALL_TEXT_SHARE = 0.2
 CONTRAST_NODES = 3
+CONTRAST_SHARE = 0.05
 LISTED = 10
 ARGS = ["--font-render-hinting=none", "--disable-lcd-text", "--hide-scrollbars"]
 
@@ -49,28 +51,77 @@ MEASURE = """(() => {
     return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > 0.05 && r.width > 0 && r.height > 0;
   };
   const elements = document.body ? [...document.body.querySelectorAll('*')].filter(shown) : [];
-  const boxes = [];
-  let chars = 0, small = 0;
+  // Text counts as painted only outside layers that float over the page (fixed or sticky, such as consent banners
+  // and navigation bars), where no ancestor fades it out, and within what its ancestors' overflow leaves visible.
+  const painted = el => {
+    const clip = {left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity};
+    for (let e = el; e && e !== document.documentElement; e = e.parentElement) {
+      const s = getComputedStyle(e);
+      if (s.position === 'fixed' || s.position === 'sticky' || Number(s.opacity) <= 0.05) return null;
+      if (e !== document.body && (s.overflowX !== 'visible' || s.overflowY !== 'visible')) {
+        const r = e.getBoundingClientRect();
+        clip.left = Math.max(clip.left, r.left); clip.top = Math.max(clip.top, r.top);
+        clip.right = Math.min(clip.right, r.right); clip.bottom = Math.min(clip.bottom, r.bottom);
+      }
+    }
+    return clip;
+  };
+  // One box per rendered line of each text node, so wrapped and inline text is compared by its glyph runs.
+  const lines = [];
+  const range = document.createRange();
+  let chars = 0, small = 0, texts = 0;
   for (const el of elements) {
     const nodes = [...el.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim());
     if (!nodes.length) continue;
     const count = nodes.reduce((sum, n) => sum + n.textContent.trim().length, 0);
     chars += count;
+    texts++;
     if (parseFloat(getComputedStyle(el).fontSize) < 12) small += count;
-    const range = document.createRange();
-    range.setStartBefore(nodes[0]);
-    range.setEndAfter(nodes[nodes.length - 1]);
-    const r = range.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0 && boxes.length < 300) boxes.push({el, r});
+    const clip = lines.length < 1000 ? painted(el) : null;
+    if (!clip) continue;
+    for (const node of nodes) {
+      range.selectNodeContents(node);
+      for (const r of range.getClientRects()) {
+        const box = {el, left: Math.max(r.left, clip.left), top: Math.max(r.top, clip.top),
+          right: Math.min(r.right, clip.right), bottom: Math.min(r.bottom, clip.bottom)};
+        if (box.right - box.left > 2 && box.bottom - box.top > 2) lines.push(box);
+      }
+    }
   }
-  let overlaps = 0;
-  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
-    const a = boxes[i], b = boxes[j];
-    if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
-    const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
-    const h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
-    if (w > 0 && h > 0 && w * h >= 0.3 * Math.min(a.r.width * a.r.height, b.r.width * b.r.height)) overlaps++;
+  const area = b => (b.right - b.left) * (b.bottom - b.top);
+  // Two texts overlap when their line boxes intersect and one of them is what is painted on top at that place:
+  // text under an opaque cover, such as an image or a card stacked over it, is not seen.
+  const hit = (line, x, y) => {
+    const left = Math.max(0, x - window.innerWidth / 2), up = Math.max(0, y - window.innerHeight / 2);
+    window.scrollTo({left, top: up, behavior: 'instant'});
+    const top = document.elementFromPoint(x - window.scrollX, y - window.scrollY);
+    return Boolean(top) && line.el.contains(top);
+  };
+  const index = new Map();
+  const pairs = new Set();
+  let probes = 0;
+  for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) {
+    const a = lines[i], b = lines[j];
+    if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue;
+    const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+    const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    if (w <= 0 || h <= 0 || w * h < 0.3 * Math.min(area(a), area(b))) continue;
+    for (const el of [a.el, b.el]) if (!index.has(el)) index.set(el, index.size);
+    const key = index.get(a.el) + ':' + index.get(b.el);
+    if (pairs.has(key)) continue;
+    if (probes++ < 200) {
+      const x = Math.max(a.left, b.left), y = Math.max(a.top, b.top);
+      if (!hit(a, x + w / 2, y + h / 2) && !hit(b, x + w / 2, y + h / 2)) continue;
+      // The text underneath must show somewhere beside the other one; hidden under a cover it is not seen at all.
+      const under = hit(a, x + w / 2, y + h / 2) ? b : a;
+      const beside = [0.1, 0.5, 0.9].map(share => under.left + share * (under.right - under.left))
+        .filter(point => point < x || point > x + w);
+      if (beside.length && !beside.some(point => hit(under, point, (under.top + under.bottom) / 2))) continue;
+    }
+    pairs.add(key);
   }
+  window.scrollTo({left: 0, top: 0, behavior: 'instant'});
+  const overlaps = pairs.size;
   const large = el => {
     const r = el.getBoundingClientRect();
     return r.width >= 100 && r.height >= 100 && r.width * r.height >= 22500;
@@ -93,7 +144,9 @@ MEASURE = """(() => {
     text_chars: chars,
     small_text_share: chars ? Math.round(1000 * small / chars) / 1000 : 0,
     overlaps,
-    broken: images.filter(i => !loaded(i)).length,
+    text_elements: texts,
+    // A failed image is complete without pixels; one not yet fetched is pending, and a hidden one is not seen.
+    broken: images.filter(i => i.complete && !loaded(i) && shown(i)).length,
     distorted,
     candidates,
   };
@@ -252,14 +305,18 @@ def audit() -> dict[str, object]:
     server.shutdown()
     failed = sorted({relative(u, origin) for u in events["failed"]} - {"/favicon.ico"})
     primary = [measured["1280"], measured["390"]]
-    contrast = [cast(dict[str, int], view["contrast"]) for view in primary]
+    contrast: list[dict[str, float]] = []
+    for view in primary:
+        found = cast(dict[str, int], view["contrast"])
+        share = round(found["violations"] / max(cast(int, view["text_elements"]), 1), 3)
+        contrast.append({**found, "share": share})
     blank = all(view["text_chars"] == 0 and view["candidates"] == 0 for view in primary)
     defects = {
         "assets": bool(failed),
         "overflow": any(view["overflow"] for view in measured.values()),
         "overlap": any(cast(int, view["overlaps"]) > 0 for view in primary),
         "small_text": any(cast(float, view["small_text_share"]) > SMALL_TEXT_SHARE for view in primary),
-        "contrast": any(item["violations"] >= CONTRAST_NODES for item in contrast),
+        "contrast": any(item["violations"] >= CONTRAST_NODES and item["share"] >= CONTRAST_SHARE for item in contrast),
     }
     summary.update(
         status=200,

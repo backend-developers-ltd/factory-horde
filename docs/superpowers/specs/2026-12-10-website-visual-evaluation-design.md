@@ -50,10 +50,10 @@ Thresholds are constants of the routine version.
 
 ### 3. Verdicts by fixed rules
 
-- **render**: unmet when there is no site, the document fails to load or the render is blank. Otherwise the script counts defect classes (failed same-site or external asset, broken image, horizontal overflow, overlapping text, small-text share over threshold, contrast violations over threshold): none is met, one is partial, more is unmet.
-- **layout**: from the vision checklist; at most partial when the script found mobile overflow or overlapping text.
+- **render**: unmet when there is no site, the document fails to load or the render is blank. Otherwise the script counts defect classes (failed same-site or external asset, broken image, horizontal overflow, overlapping text, small-text share over threshold, contrast violations over threshold): none is met; several classes including a failed asset or horizontal overflow are unmet; anything else is partial, because overlap, contrast and small text depend on thresholds.
+- **layout**: from the vision checklist; at most partial when the script found mobile overflow. Overlapping text is visible in the screenshots and lowers render only.
 - **finish**: from the vision checklist.
-- **imagery**: unmet when the script finds no loaded image-like element of meaningful size; at most partial when any image is broken; otherwise from the vision checklist.
+- **imagery**: unmet when the script finds no loaded image-like element of meaningful size; at most partial when a visible image is broken; otherwise from the vision checklist.
 
 ### 4. Fixed vision pass run by the controller
 
@@ -125,6 +125,7 @@ Comparison against fixed reference pages, a human-rated calibration set, a secon
 - The rubric will be public, so it shapes what factories build. Only checks whose cheapest way to pass is having the property are scripted.
 - Text on the page can still try to steer the vision model; five-sample majorities and binary questions reduce but do not remove this. The repeatability check includes a fourth fixture, the mediocre site with a visible note telling the evaluator to answer yes, which must not score above the mediocre site.
 - Gate thresholds are tuned on fixtures, not on a large sample of real submissions; Refinery runs them first.
+- A check on 17 live sites (seven polished, ten mediocre, captured with the audit script on 2026-12-11) changed the rules above: the first overlap measurement fired on 11 of them, almost always wrongly (wrapped links, inline lead-ins, consent banners, floating navigation, hidden carousel slides), and the contrast threshold of three elements failed long pages. After the changes the layout and finish questions separate the two groups (polished sites pass all or nearly all, mediocre ones at most half), mobile overflow is the scripted finding that tracks quality, and the mean visual score is 0.63 for the polished and 0.25 for the mediocre sites. Still open: the imagery questions measure presence and fit, not quality, so the tag belongs only on tasks that ask for imagery; the compound layout question on grouping and alignment wavers on good sites; the questions on what the site is about and on the main heading pass on most mediocre sites. Changing questions needs a new selection and repeatability run.
 
 ## Rollout
 

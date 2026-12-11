@@ -927,8 +927,18 @@ def test_verdict_rules_combine_script_findings_and_majorities() -> None:
     flawed = {**RENDERED, "defects": ["overflow"], "overflow": {"1280": False, "390": True, "768": True}}
     capped = judge.visual_verdicts(names, flawed, majority)
     assert capped["render"][0] == "partial" and capped["layout"][0] == "partial" and "overflow" in capped["layout"][1]
-    overlapping = judge.visual_verdicts(["layout"], {**RENDERED, "overlaps": {"1280": 0, "390": 2}}, majority)
-    assert overlapping["layout"][0] == "partial" and "overlapping text" in overlapping["layout"][1]
+    # Overlapping text is visible in the screenshots, so it lowers render only; tablet overflow does not cap either.
+    overlapping = {**RENDERED, "defects": ["overlap"], "overlaps": {"1280": 0, "390": 2}}
+    assert judge.visual_verdicts(names, overlapping, majority)["layout"][0] == "met"
+    tablet = {**RENDERED, "defects": ["overflow"], "overflow": {"1280": False, "390": False, "768": True}}
+    assert judge.visual_verdicts(names, tablet, majority)["layout"][0] == "met"
+    # Threshold-dependent defects alone never make render unmet; with a decisive one they do.
+    soft = judge.visual_verdicts(["render"], {**RENDERED, "defects": ["contrast", "overlap", "small_text"]}, majority)
+    assert soft["render"][0] == "partial"
+    hard = judge.visual_verdicts(["render"], {**RENDERED, "defects": ["contrast", "overflow"]}, majority)
+    assert hard["render"][0] == "unmet"
+    both = judge.visual_verdicts(["render"], {**RENDERED, "defects": ["assets", "overflow"]}, majority)
+    assert both["render"][0] == "unmet"
     broken = {**RENDERED, "imagery": {"present": True, "candidates": 2, "broken": 1, "distorted": 0}}
     assert judge.visual_verdicts(["imagery"], broken, majority | {IMAGERY[-1]: True})["imagery"][0] == "partial"
     two = {
@@ -952,11 +962,11 @@ def test_visual_reasons_name_questions_and_findings_only() -> None:
     model = FakeModel(*[answers(FINISH[0]) for _ in range(3)])
     taken = [judge.ask_checklist(model, "sonnet", b"brief", [], ["layout", "finish"])[0] for _ in range(3)]
     majority = judge.checklist_majority(taken)
-    flawed = {**RENDERED, "defects": ["contrast"], "overlaps": {"1280": 1, "390": 0}}
+    flawed = {**RENDERED, "defects": ["contrast"], "overflow": {"1280": False, "390": True, "768": False}}
     reasons = [reason for _, reason in judge.visual_verdicts(["render", "layout", "finish"], flawed, majority).values()]
     assert reasons == [
         "visual-v1 audit: defects contrast",
-        f"visual-v1 checklist: {len(LAYOUT)} of {len(LAYOUT)} hold; capped by overlapping text",
+        f"visual-v1 checklist: {len(LAYOUT)} of {len(LAYOUT)} hold; capped by mobile overflow",
         f"visual-v1 checklist: {len(FINISH) - 1} of {len(FINISH)} hold; not {FINISH[0]}",
     ]
     assert not any("seen" in reason for reason in reasons)
