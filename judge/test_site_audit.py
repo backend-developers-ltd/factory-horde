@@ -112,6 +112,14 @@ def test_project_without_index_is_no_site(tmp_path: Path) -> None:
     assert summary["site"] is None and summary["rendered"] is False and digests(tmp_path / "out") == {}
 
 
+def test_long_failing_paths_keep_the_summary_within_the_capture_bound(tmp_path: Path) -> None:
+    images = "".join(f'<img src="/{letter * 3000}.png" alt="">' for letter in "abcdef")
+    project = site(tmp_path / "project", CLEAN.replace("</body>", f"{images}</body>"))
+    summary = capture(IMAGE, project, tmp_path / "out")
+    assert summary["defects"] == ["assets"] and summary["failed_request_count"] == 6
+    assert len(json.dumps(summary)) <= 16384
+
+
 BENIGN = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Benign</title><style>
 body { font: 16px/1.5 sans-serif; margin: 24px; color: #222; background: #fff; }

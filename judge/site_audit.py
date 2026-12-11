@@ -262,8 +262,8 @@ def shoot(
 
 
 def relative(url: str, origin: str) -> str:
-    """Same-site URLs as paths, so the report carries no port; other URLs bounded."""
-    return (urlsplit(url).path or "/") if url.startswith(origin) else url[:200]
+    """Same-site URLs as paths, so the report carries no port; every URL bounded."""
+    return ((urlsplit(url).path or "/") if url.startswith(origin) else url)[:200]
 
 
 def audit() -> dict[str, object]:
