@@ -14,11 +14,15 @@ from pydantic import ValidationError
 from validator.record_files import RecordConflictError, RecordFiles, RecordFormatError, decode_record, encode_record
 from validator.records import (
     AcceptedResult,
+    CriterionVerdict,
+    EvaluationPolicy,
     InputManifest,
+    JobIdentity,
     JobRequest,
     JobStatus,
     JudgeReport,
     Record,
+    ReviewEvidence,
     RoundPlan,
     RoundRecord,
     StopRequest,
@@ -327,3 +331,20 @@ def test_strict_version_and_ambiguous_json() -> None:
     report = (FIXTURES / "report.json").read_bytes().replace(b'"score": 0.0', b'"score": NaN')
     with pytest.raises(RecordFormatError, match="non-finite"):
         decode_record(report, JudgeReport)
+
+
+def test_weighted_policy_and_review_arithmetic(plan: RoundPlan) -> None:
+    policy = EvaluationPolicy(mode="review", requirements=("Add", "Remove"), weights=(3, 1))
+    assert policy.model_dump(mode="json")["weights"] == [3, 1]
+    assert "weights" not in EvaluationPolicy(mode="review", requirements=("Add",)).model_dump(mode="json")
+    for weights in ((1,), (0, 1), (1, 1001)):
+        with pytest.raises(ValidationError):
+            EvaluationPolicy(mode="review", requirements=("Add", "Remove"), weights=weights)
+    verdicts = (
+        CriterionVerdict(id=1, requirement="Add", verdict="met", reason="ok"),
+        CriterionVerdict(id=2, requirement="Remove", verdict="unmet", reason="no"),
+    )
+    identity = request_for(plan, plan.cohort[0], "judge").model_dump(include=set(JobIdentity.model_fields))
+    evidence = ReviewEvidence(**identity, model="claude-test-1", score=0.75, requirements=verdicts)
+    assert evidence.matches(policy, 0.75)
+    assert not evidence.matches(EvaluationPolicy(mode="review", requirements=("Add", "Remove")), 0.75)

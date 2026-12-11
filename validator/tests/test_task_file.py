@@ -46,7 +46,19 @@ def test_task_file_freezes_before_interrupted_discovery(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("content", ["{", '{"specification":" "}', '{"specification":"ok","requirements":[""]}'])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{",
+        '{"specification":" "}',
+        '{"specification":"ok","requirements":[""]}',
+        '{"specification":"ok","requirements":["a"],"weights":[1,2]}',
+        '{"specification":"ok","weights":[1]}',
+        '{"specification":"ok","requirements":["a"],"weights":[0]}',
+        '{"specification":"ok","requirements":["a"],"weights":[1.5]}',
+        '{"specification":"ok","requirements":["a"],"weights":[1001]}',
+    ],
+)
 def test_invalid_file_blocks_new_admission(tmp_path: Path, content: str) -> None:
     source = tmp_path / "task.json"
     source.write_text(content)
@@ -60,6 +72,28 @@ def test_invalid_file_blocks_new_admission(tmp_path: Path, content: str) -> None
     coordinator.tick(START, BEAT)
     plan = fixture.repository.rounds.rounds()[0].plan
     assert plan.evaluation is not None and plan.evaluation.requirements == ("repaired",)
+
+
+def test_weights_are_frozen_only_when_the_task_has_them(tmp_path: Path) -> None:
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    (tmp_path / "data").mkdir()
+    (tasks / "plain.json").write_text(json.dumps({"specification": "plain", "requirements": ["a", "b"]}))
+    (tasks / "weighted.json").write_text(
+        json.dumps({"specification": "weighted", "requirements": ["a", "b"], "weights": [3, 1]})
+    )
+    fixture = Fixture(ResultRepository(RoundRepository(tmp_path / "data")))
+    coordinator = RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery, task_directory=tasks)
+    coordinator.tick(START, BEAT)
+    plan = fixture.repository.rounds.rounds()[0].plan
+    assert [task.evaluation.weights for task in plan.tasks] == [None, (3, 1)]
+    for member in plan.cohort:
+        task = plan.task_for(member)
+        assert task is not None
+        evaluation = json.loads(
+            fixture.repository.files.read_bytes(f"{request_for(plan, member, 'factory').input_dir}/evaluation.json")
+        )
+        assert evaluation.get("weights") == ([3, 1] if task.filename == "weighted.json" else None)
 
 
 def test_task_replacement_changes_only_next_round(tmp_path: Path) -> None:

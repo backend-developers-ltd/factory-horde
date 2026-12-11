@@ -143,8 +143,11 @@ def budget(directories: Directories, remaining: timedelta) -> None:
     (channel / "budget.json").write_text(json.dumps({"protocol_version": 1, "sandbox_deadline": deadline}))
 
 
-def policy(inputs: Path, criteria: list[str], mode: str = "review") -> None:
-    (inputs / "evaluation.json").write_text(json.dumps({"protocol_version": 1, "mode": mode, "requirements": criteria}))
+def policy(inputs: Path, criteria: list[str], mode: str = "review", weights: object = None) -> None:
+    frozen: dict[str, object] = {"protocol_version": 1, "mode": mode, "requirements": criteria}
+    if weights is not None:
+        frozen["weights"] = weights
+    (inputs / "evaluation.json").write_text(json.dumps(frozen))
 
 
 @pytest.fixture
@@ -635,6 +638,19 @@ def test_invalid_frozen_model_is_unavailable(directories: Directories, value: ob
         json.dumps({"protocol_version": 1, "mode": "review", "requirements": ["Add"], "model": value})
     )
     assert run_judge(directories, FakeModel()) == 75
+
+
+def test_weights_change_the_score(directories: Directories) -> None:
+    policy(directories[0], ["Add", "Remove"], weights=[3, 1])
+    assert run_judge(directories, FakeModel(decision(), reply("met", "unmet"))) == 0
+    assert load(directories[2] / "report.json")["score"] == load(directories[2] / "review.json")["score"] == 0.75
+
+
+@pytest.mark.parametrize("weights", [[1], [1, 0], [1, 1.5], [1, 1001], [1, True], "x"])
+def test_invalid_weights_make_the_review_unavailable(directories: Directories, weights: object) -> None:
+    policy(directories[0], ["Add", "Remove"], weights=weights)
+    model = FakeModel()
+    assert run_judge(directories, model) == 75 and model.calls == []
 
 
 def test_install_decision_is_sent_to_the_runner_as_a_fixed_install_request(directories: Directories) -> None:
@@ -1202,3 +1218,21 @@ def test_untagged_tasks_run_without_the_routine(directories: Directories) -> Non
     assert [command["argv"] for command, _ in sandbox.requests] == [["python", "-"]]
     assert "visual-v1" not in model.calls[0][0] and not (directories[2] / "visual.json").exists()
     assert load(directories[2] / "step-1.decision.json")["decision"] == decision()["structured_output"]
+
+
+def test_weights_follow_the_frozen_order_of_merged_verdicts(directories: Directories) -> None:
+    policy(directories[0], VISUAL_TASK, weights=[4, 1, 2, 1])
+    unmet = {**HOURS, "verdict": "unmet"}
+    model = FakeModel(
+        answers(LAYOUT[1]),
+        answers(LAYOUT[1]),
+        answers(LAYOUT[1]),
+        answers(),
+        answers(),
+        decision(),
+        decision("finish", requirements=[unmet]),
+    )
+    assert run_judge(directories, model, audit_runner(directories, RENDERED)) == 0
+    assert verdicts(directories) == ["unmet", "met", "partial", "met"]
+    # (4 * 0 + 1 * 1 + 2 * 0.5 + 1 * 1) / 8; the visual verdicts first would give 0.875.
+    assert load(directories[2] / "report.json")["score"] == 0.375

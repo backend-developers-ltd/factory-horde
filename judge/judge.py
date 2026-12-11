@@ -547,16 +547,19 @@ def parse_requirements(items: object, criteria: Sequence[str], ids: Sequence[int
     return [requirements[index] for index in expected]
 
 
-def score_requirements(requirements: Sequence[Requirement]) -> float:
-    """Average the verdict points; the model never supplies the number itself."""
-    return math.fsum(VERDICT_POINTS[item.verdict] for item in requirements) / len(requirements)
+def score_requirements(requirements: Sequence[Requirement], weights: Sequence[int] | None = None) -> float:
+    """Average the verdict points, weighted when the task says so; the model never supplies the number itself."""
+    used = weights or [1] * len(requirements)
+    return math.fsum(w * VERDICT_POINTS[item.verdict] for w, item in zip(used, requirements, strict=True)) / sum(used)
 
 
-def evaluation_policy(input_dir: Path, specification: bytes) -> tuple[str, list[str], str]:
-    """Read the frozen policy, including its judging model. An older validator supplies one whole-task criterion.
+def evaluation_policy(input_dir: Path, specification: bytes) -> tuple[str, list[str], str, list[int] | None]:
+    """Read the frozen policy, including its judging model and optional weights.
+
+    An older validator supplies one whole-task criterion.
 
     Raises:
-        ReviewError: The policy cannot identify a scoring mode, a unique nonempty rubric and a model.
+        ReviewError: The policy cannot identify a scoring mode, a unique nonempty rubric, a model and valid weights.
     """
     try:
         policy = read_object(input_dir / "evaluation.json")
@@ -564,7 +567,7 @@ def evaluation_policy(input_dir: Path, specification: bytes) -> tuple[str, list[
         requirement = specification.decode().strip()
         if not requirement:
             raise ReviewError("No criterion in the legacy specification") from None
-        return "review", [requirement], MODEL
+        return "review", [requirement], MODEL, None
     mode, items = policy.get("mode"), policy.get("requirements")
     if (
         type(policy.get("protocol_version")) is not int
@@ -582,7 +585,14 @@ def evaluation_policy(input_dir: Path, specification: bytes) -> tuple[str, list[
     model = policy.get("model", MODEL)
     if not isinstance(model, str) or MODEL_NAME.fullmatch(model) is None:
         raise ReviewError("Invalid frozen judging model")
-    return cast(str, mode), criteria, model
+    weights = policy.get("weights")
+    if weights is not None and (
+        not isinstance(weights, list)
+        or len(cast(list[object], weights)) != len(criteria)
+        or any(type(w) is not int or not 1 <= w <= 1000 for w in cast(list[object], weights))
+    ):
+        raise ReviewError("Invalid frozen weights")
+    return cast(str, mode), criteria, model, cast(list[int] | None, weights)
 
 
 def relative_file(value: str) -> bool:
@@ -1184,6 +1194,7 @@ def review(
     call: ModelCall,
     model: str = MODEL,
     sandbox: RunnerChannel = RUNNER,
+    weights: Sequence[int] | None = None,
 ) -> float:
     """Run a durable observe/act loop; only the sandbox executes generated commands.
 
@@ -1311,7 +1322,7 @@ def review(
                         **identity,
                         "model": model,
                         "resolved_models": sorted(resolved),
-                        "score": score_requirements(items),
+                        "score": score_requirements(items, weights),
                         "requirements": [asdict(item) for item in items],
                     },
                 )
@@ -1401,7 +1412,7 @@ def review(
                 elif outcome["timed_out"] is True:
                     raise ReviewError("Sandbox was stopped by the round lifecycle") from None
     items = parse_requirements(evidence.get("requirements"), criteria)
-    score = score_requirements(items)
+    score = score_requirements(items, weights)
     if (
         any(evidence.get(k) != v for k, v in identity.items())
         or not isinstance(evidence.get("model"), str)
@@ -1451,7 +1462,7 @@ def evaluate_locked(
         specification = read_regular(input_dir / "specification.md")
         if hashlib.sha256(specification).hexdigest() != specification_hash:
             raise ValueError("Specification digest mismatch")
-        mode, criteria, model = evaluation_policy(input_dir, specification)
+        mode, criteria, model, weights = evaluation_policy(input_dir, specification)
         checked = project_files(submission_dir)
         if mode == "fixture":
             score = secrets.SystemRandom().uniform(0.0, 1.0)
@@ -1466,6 +1477,7 @@ def evaluate_locked(
                 call,
                 model,
                 sandbox,
+                weights,
             )
     except InvalidSubmission as error:
         failure = f"Invalid submission: {error}"[:512]

@@ -30,6 +30,7 @@ from validator.records import (
     SkipReason,
     StopRequest,
     UtcTime,
+    Weight,
     request_for,
 )
 from validator.result_records import ResultProjection
@@ -81,11 +82,14 @@ class TaskDefinition(Record):
 
     specification: Annotated[str, Field(min_length=1, max_length=200_000)]
     requirements: tuple[Criterion, ...] = ()
+    weights: tuple[Weight, ...] | None = None
 
     @model_validator(mode="after")
     def _nonempty(self) -> Self:
         if not self.specification.strip():
             raise ValueError("Task specification is empty")
+        if self.weights is not None and len(self.weights) != len(self.requirements):
+            raise ValueError("Task weights must match its requirements")
         return self
 
 
@@ -198,6 +202,7 @@ class RoundCoordinator:
                                     model=self.judge_model,
                                     mode=self.repository.judge_mode,
                                     requirements=task.requirements or (task.specification,),
+                                    weights=task.weights,
                                 ),
                             )
                         )
