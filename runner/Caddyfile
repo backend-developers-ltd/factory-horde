@@ -1,5 +1,8 @@
-# The runner's copy of the validator's inference proxy (envs/deployed/docker-compose.yml), sending a Claude
-# subscription token upstream: the runner's own in the shared proxy, or a customer's in a build's own proxy.
+# The runner's copy of the validator's inference proxy (envs/deployed/docker-compose.yml), the shared proxy of turns
+# and builds without a key: requests go to OpenRouter's Anthropic-compatible endpoint, under /api, with the runner's
+# OpenRouter API key as a bearer token. The factory's Claude Code runs on a placeholder subscription token, so it may
+# ask for the oauth-YYYY-MM-DD beta, which is removed from anthropic-beta. Unlike openrouter.Caddyfile it has no
+# image route, so the runner's key never pays for images.
 {
 	admin off
 	auto_https off
@@ -10,9 +13,13 @@
 		respond "ok" 200
 	}
 	handle /v1/messages* {
-		reverse_proxy https://api.anthropic.com {
-			header_up Authorization "Bearer {env.CLAUDE_CODE_OAUTH_TOKEN}"
+		rewrite * /api{uri}
+		reverse_proxy https://openrouter.ai {
+			header_up Host openrouter.ai
 			header_up -x-api-key
+			header_up Authorization "Bearer {env.OPENROUTER_API_KEY}"
+			header_up anthropic-beta "\s*oauth-[0-9-]+\s*(,|$)" ""
+			header_up anthropic-beta ",\s*$" ""
 			flush_interval -1
 		}
 	}

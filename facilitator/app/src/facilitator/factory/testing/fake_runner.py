@@ -6,8 +6,8 @@ It uses only the standard library, so it also runs as a standalone script:
 Like the real runner, it runs each interview turn in the background and reports it through
 `turns/latest`, checks every conversation and reply against the interview contract, runs one turn per
 conversation at a time, answers 404 to turns when its factory cannot interview, answers 400 to a build
-request whose `api_key` is neither missing, null nor a string, reports in each build's `paid_with` what pays
-for it by the runner's rule for that key, and ignores the `Authorization` header. It never stores or uses the
+request whose `api_key` is neither missing, null nor a string or is a Claude subscription token, reports in
+each build's `paid_with` what pays for it by the runner's rule for that key, and ignores the `Authorization` header. It never stores or uses the
 key. Turns and builds may name a `factory`, checked like the real runner checks it; a turn's factory is no
 part of its conversation, and a build's status shows the factory it named, else the fake's default `FACTORY`.
 `POST /factories` answers that any well-formed image is ready at once. Whatever factory a call names, the
@@ -98,10 +98,13 @@ SIGNATURES: dict[str, Callable[[bytes], bool]] = {
     "image/webp": lambda data: data.startswith(b"RIFF") and data[8:12] == b"WEBP",
 }
 BROKEN = "reply.json breaks the contract"
-# the real runner reads a key with SUBSCRIPTION_TOKEN_PREFIX as a Claude subscription token, one with
-# OPENROUTER_KEY_PREFIX as an OpenRouter API key and any other as an API key
-SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
+# the real runner reads a key with OPENROUTER_KEY_PREFIX as an OpenRouter API key and any other as an API key,
+# except that it refuses a Claude subscription token, which starts with SUBSCRIPTION_TOKEN_PREFIX
 OPENROUTER_KEY_PREFIX = "sk-or-"
+SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
+SUBSCRIPTION_TOKEN_REFUSED = (
+    "a Claude subscription token cannot pay for a build: send an OpenRouter or Claude Console API key"
+)
 README = (
     "1. Unzip the file.\n"
     "2. Open `index.html` in your browser to see the site.\n"
@@ -282,6 +285,8 @@ class FakeRunner:
             factory = _named_factory(request) or FACTORY
         except _BadFactory:
             return HTTPStatus.BAD_REQUEST, {"error": FACTORY_ERROR}
+        if (api_key or "").strip().startswith(SUBSCRIPTION_TOKEN_PREFIX):
+            return HTTPStatus.BAD_REQUEST, {"error": SUBSCRIPTION_TOKEN_REFUSED}
         with self.lock:
             build = self.builds.get(build_id)
             if build is not None:
@@ -561,8 +566,6 @@ def _paid_with(api_key: str | None) -> str:
     key = (api_key or "").strip()
     if not key:
         return "runner"
-    if key.startswith(SUBSCRIPTION_TOKEN_PREFIX):
-        return "subscription_token"
     return "openrouter_key" if key.startswith(OPENROUTER_KEY_PREFIX) else "api_key"
 
 

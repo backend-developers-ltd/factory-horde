@@ -13,7 +13,7 @@ from typing import BinaryIO, cast
 from . import files
 from .factories import NO_DEFAULT_ERROR, BadFactory, Factories, Factory, NotPrepared, named_factory
 from .log import log
-from .sandbox import FACTORY, Sandbox, key_kind
+from .sandbox import FACTORY, SUBSCRIPTION_TOKEN_PREFIX, Sandbox, key_kind
 from .settings import Settings
 
 # task.json is part of the build contract. The runner fills in placeholders: a customer build belongs
@@ -30,6 +30,9 @@ PROGRESS_LINE_BYTES = 64 * 1024
 PROGRESS_CHUNK_BYTES = 64 * 1024
 PROGRESS_POLL_SECONDS = 0.5
 BUILD_NOT_STARTED = "the runner could not start the build"
+SUBSCRIPTION_TOKEN_REFUSED = (
+    "a Claude subscription token cannot pay for a build: send an OpenRouter or Claude Console API key"
+)
 
 
 class ProjectRejected(Exception):
@@ -51,8 +54,8 @@ def deadline_after(seconds: float) -> str:
 
 
 def paid_with_for(api_key: str | None) -> str:
-    """What pays for a build's inference, as its status says: `runner` (no key: the runner's own token), or the
-    key's kind: `subscription_token`, `openrouter_key` or `api_key`. Never the key itself."""
+    """What pays for a build's inference, as its status says: `runner` (no key: the runner's own OpenRouter key), or
+    the key's kind: `openrouter_key` or `api_key`. Never the key itself."""
     return "runner" if api_key is None else key_kind(api_key).value
 
 
@@ -110,8 +113,8 @@ class Build:
     progress: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     # paid_with_for() the build's key, fixed when it is created; None for a saved record without it: the view omits it.
     paid_with: str | None = None
-    # The customer's Claude subscription token or Claude Console API key, kept only in memory until the run ends;
-    # None: the runner's token pays.
+    # The customer's OpenRouter or Claude Console API key, kept only in memory until the run ends; None: the runner's
+    # own key pays.
     api_key: str | None = field(default=None, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -342,9 +345,9 @@ class Builds:
                         log("build_not_saved", build=build.id, error=str(error))
 
     def put(self, build_id: str, body: object) -> tuple[int, dict[str, object]]:
-        """PUT /builds/{id}. An optional api_key, the customer's Claude subscription token or Claude Console API
-        key, pays for a new build, and an optional factory names what it runs; a repeated request's key and
-        factory are ignored."""
+        """PUT /builds/{id}. An optional api_key, the customer's OpenRouter or Claude Console API key, pays for a new
+        build, and an optional factory names what it runs; a repeated request's key and factory are ignored. A Claude
+        subscription token is refused."""
         fields = cast(dict[str, object], body) if isinstance(body, dict) else {}
         specification, key = fields.get("specification"), fields.get("api_key")
         if not isinstance(specification, str) or not specification.strip():
@@ -356,6 +359,8 @@ class Builds:
         except BadFactory as bad:
             return 400, {"error": str(bad)}
         api_key = (key or "").strip() or None
+        if api_key is not None and api_key.startswith(SUBSCRIPTION_TOKEN_PREFIX):
+            return 400, {"error": SUBSCRIPTION_TOKEN_REFUSED}
         digest = hashlib.sha256(specification.encode("utf-8")).hexdigest()
         with self._guard:
             try:

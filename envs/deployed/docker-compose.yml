@@ -156,12 +156,9 @@ services:
           - job_name: validator
             static_configs:
               - targets: ['validator:9101']
-          - job_name: claude-usage
-            static_configs:
-              - targets: ['claude-usage-exporter:9102']
         EOF
         exec /bin/prometheus --config.file=/tmp/prometheus.yml --storage.tsdb.path=/prometheus --storage.tsdb.retention.size=1GB
-    depends_on: [pylon, node-exporter, claude-usage-exporter]
+    depends_on: [pylon, node-exporter]
 
   # Optional push to the company monitoring stack, started only with COMPOSE_PROFILES=alloy in .env;
   # that profile also needs METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD.
@@ -181,10 +178,10 @@ services:
     volumes:
       - ./alloy:/etc/alloy:ro
     command: [run, --storage.path=/var/lib/alloy/data, /etc/alloy/config.alloy]
-    depends_on: [pylon, node-exporter, claude-usage-exporter]
+    depends_on: [pylon, node-exporter]
 
-  # Optional inference proxy, started only with COMPOSE_PROFILES=inference in .env. It holds the Claude
-  # credential and is the only service factories and judges can reach on the internal network that the
+  # Optional inference proxy, started only with COMPOSE_PROFILES=inference in .env. It holds the OpenRouter
+  # API key and is the only service factories and judges can reach on the internal network that the
   # executor discovers it on (EXECUTOR_FACTORY_NETWORK). Each workload gets a separate isolated network
   # connected only to this proxy. The proxy applies no per-workload quota.
   inference-proxy:
@@ -194,12 +191,10 @@ services:
     profiles: [inference]
     restart: unless-stopped
     environment:
-      # Compose interpolates inactive profiles too, so the entrypoint requires the token instead.
-      CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+      # Compose interpolates inactive profiles too, so the entrypoint requires the key instead.
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
     networks: [default, inference]
     read_only: true
-    volumes:
-      - inference-log:/var/log/inference
     tmpfs:
       - /tmp
       - /data
@@ -210,30 +205,26 @@ services:
       - /bin/sh
       - -ec
       - |
-        : "$${CLAUDE_CODE_OAUTH_TOKEN:?}"
+        : "$${OPENROUTER_API_KEY:?}"
         cat > /tmp/Caddyfile <<'EOF'
         {
           auto_https off
           admin off
         }
         :8080 {
-          # Read by claude-usage-exporter for the subscription budget headers. Caddy redacts
-          # Authorization, and the request only carries the workload's placeholder token anyway.
-          log {
-            output file /var/log/inference/access.json {
-              roll_size 10MiB
-              roll_keep 1
-            }
-            format json
-          }
           handle /healthz {
-            log_skip
             respond 200
           }
+          # OpenRouter's Anthropic-compatible endpoint lives under /api. Workloads run Claude Code on a
+          # placeholder subscription token, so it may ask for the oauth-YYYY-MM-DD beta, which is removed.
           handle /v1/messages* {
-            reverse_proxy https://api.anthropic.com {
-              header_up Authorization "Bearer {env.CLAUDE_CODE_OAUTH_TOKEN}"
+            rewrite * /api{uri}
+            reverse_proxy https://openrouter.ai {
+              header_up Host openrouter.ai
               header_up -x-api-key
+              header_up Authorization "Bearer {env.OPENROUTER_API_KEY}"
+              header_up anthropic-beta "\s*oauth-[0-9-]+\s*(,|$$)" ""
+              header_up anthropic-beta ",\s*$$" ""
               flush_interval -1
             }
           }
@@ -249,112 +240,6 @@ services:
       timeout: 5s
       retries: 12
       start_period: 10s
-
-  # Claude subscription budget for the dashboard, read from the rate-limit headers that Anthropic
-  # returns on the inference proxy's responses. Values only change while workloads call Claude, and
-  # none are exported without the inference profile. Separate from the validator so it can be
-  # removed with the subscription: delete this service, the proxy's log block and volume, and the
-  # claude-usage scrape jobs.
-  claude-usage-exporter:
-    # python:3.13-alpine
-    image: docker.io/library/python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
-    platform: linux/amd64
-    restart: unless-stopped
-    read_only: true
-    volumes:
-      - inference-log:/var/log/inference:ro
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    entrypoint:
-      - python
-      - -c
-      - |
-        import json
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        LOG = "/var/log/inference/access.json"
-        HEADER = "Anthropic-Ratelimit-Unified-{}-{}"
-        WINDOWS = ("5h", "7d")
-        # Per window: (observed timestamp, utilization, reset). Anthropic omits windows from some
-        # responses, so each keeps the newest response that reported it.
-        latest = {}
-        # Windows present in the newest response that carried any budget headers. A window missing
-        # there is one the subscription does not report, as opposed to no data at all.
-        newest = {"ts": 0.0, "windows": set()}
-
-
-        def refresh():
-            """Update each window from the newest logged responses that reported it."""
-            try:
-                with open(LOG, "rb") as log:
-                    log.seek(0, 2)
-                    log.seek(max(0, log.tell() - 1048576))
-                    lines = log.read().splitlines()
-            except FileNotFoundError:
-                return
-            for line in lines:
-                try:
-                    entry = json.loads(line)
-                    ts = float(entry["ts"])
-                    headers = entry["resp_headers"]
-                except (ValueError, KeyError, TypeError):
-                    continue
-                if isinstance(headers, dict) and "Anthropic-Ratelimit-Unified-Status" in headers and ts > newest["ts"]:
-                    newest.update(ts=ts, windows={w for w in WINDOWS if HEADER.format(w, "Utilization") in headers})
-                for window in WINDOWS:
-                    try:
-                        utilization = float(headers[HEADER.format(window, "Utilization")][0])
-                        reset = float(headers[HEADER.format(window, "Reset")][0])
-                    except (ValueError, KeyError, TypeError, IndexError):
-                        continue
-                    if ts > latest.get(window, (0.0,))[0]:
-                        latest[window] = (ts, utilization, reset)
-
-
-        def family(name, help_text, index):
-            return [
-                "# HELP %s %s" % (name, help_text),
-                "# TYPE %s gauge" % name,
-                *('%s{window="%s"} %s' % (name, window, values[index]) for window, values in sorted(latest.items())),
-            ]
-
-
-        def metrics():
-            refresh()
-            if not newest["ts"]:
-                return ""
-            lines = [
-                "# HELP claude_subscription_window_reported Whether the newest budget response reported the window.",
-                "# TYPE claude_subscription_window_reported gauge",
-                *('claude_subscription_window_reported{window="%s"} %d' % (w, w in newest["windows"]) for w in WINDOWS),
-            ]
-            lines += family(
-                "claude_subscription_utilization_ratio", "Share of the subscription budget used in the window.", 1
-            )
-            lines += family("claude_subscription_reset_timestamp_seconds", "When the window's budget resets.", 2)
-            lines += family(
-                "claude_subscription_observed_timestamp_seconds", "When Anthropic last reported the window.", 0
-            )
-            return "\n".join(lines) + "\n"
-
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                if self.path != "/metrics":
-                    self.send_error(404)
-                    return
-                body = metrics().encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; version=0.0.4")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *args):
-                pass
-
-
-        ThreadingHTTPServer(("", 9102), Handler).serve_forever()
 
   registry-proxy:
     # Forward proxy for judge dependency installation; tunnels only to approved package registries.
@@ -411,6 +296,5 @@ networks:
 volumes:
   pylon-data:
   prometheus-data:
-  inference-log:
 
 # Tracing is deliberately disabled. Only the opt-in alloy profile needs upstream credentials.

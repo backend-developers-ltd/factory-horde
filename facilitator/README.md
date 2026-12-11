@@ -42,10 +42,9 @@ The main flows:
    until the reply arrives. A turn that fails or does not arrive in time is marked failed and can be retried
    without retyping. Changes to the brief reach the factory as a message describing them.
 3. **Payment and build start.** Paying starts the build in the same request, on the factory in use, which the
-   build keeps and shows. The user's key, a Claude subscription token from `claude setup-token`, an Anthropic API
-   key from Claude Console or an OpenRouter API key, is sent to the runner and then discarded: it is never stored,
-   logged or shown again. The runner spends it on that build; see
-   [Who pays for builds](#who-pays-for-builds).
+   build keeps and shows. The user's key, an OpenRouter API key or an Anthropic API key from Claude Console, is sent
+   to the runner and then discarded: it is never stored, logged or shown again. The runner spends it on that build;
+   see [Who pays for builds](#who-pays-for-builds).
 4. **Build progress.** A beat task syncs unfinished builds with the runner every `BUILD_SYNC_INTERVAL`
    seconds, storing their status, progress and time limit. When a build completes, a task on the `worker`
    queue downloads its zip archive into `BUILD_ARCHIVE_ROOT` and extracts the run instructions. A failed
@@ -119,11 +118,11 @@ To test free builds, add `free` to `PAYMENT_METHODS`, set `FREE_BUILD_API_KEY`, 
 
 The [runner](../runner/README.md) lives in `runner/` of this repository. Start it as its README describes, with
 `RUNNER_IMAGE` set to an image that interviews, such as the demo miners' `pipeline`; it needs Docker, Python 3.14
-and a Claude subscription token in `CLAUDE_CODE_OAUTH_TOKEN`, and listens on `127.0.0.1:8080` by default. Then set
+and an OpenRouter API key in `OPENROUTER_API_KEY`, and listens on `127.0.0.1:8080` by default. Then set
 `FACTORY_RUNNER_URL=http://localhost:8080` in `.env` and restart `runserver` and the Celery worker.
 
-Interview turns, and builds sent without a key, then run on that token's subscription; a build sent with a Claude
-subscription token, an Anthropic API key or an OpenRouter API key runs on that key. An image without an interview
+Interview turns, and builds sent without a key, then run on that key; a build sent with an OpenRouter API key or an
+Anthropic API key runs on that key. An image without an interview
 command fails every turn; see
 [Factories that do not interview](docs/factory-protocol.md#factories-that-do-not-interview-404).
 
@@ -158,7 +157,7 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `FACTORY_ARCHIVE_TIMEOUT` | `900` | Seconds one build archive download may take; a slower download counts as a failed attempt. Keep it below 1_200 (20 minutes), when the archive fetch task is stopped. |
 | `FACTORY_MAX_PENDING_TURNS` | `50` | Interview turns allowed to wait for the factory at once across all users; more are refused with HTTP 503. |
 | `PAYMENT_METHODS` | `byok` | Comma-separated payment methods offered: `byok` (bring your own key) and `free`. |
-| `FREE_BUILD_API_KEY` | empty | The facilitator's own Claude subscription token from `claude setup-token`, Anthropic API key from Claude Console or OpenRouter API key, which the runner spends on `free` builds. Required when `PAYMENT_METHODS` includes `free`. |
+| `FREE_BUILD_API_KEY` | empty | The facilitator's own OpenRouter API key or Anthropic API key from Claude Console, which the runner spends on `free` builds. Required when `PAYMENT_METHODS` includes `free`. |
 | `BUILD_ARCHIVE_ROOT` | development: `build-archives`, production: `/var/build-archives` | Directory of build archives; relative paths are resolved from `app/src`. |
 | `BUILD_ARCHIVE_ACCEL_REDIRECT_PREFIX` | production: `/internal-build-archives/` | nginx internal location that serves `BUILD_ARCHIVE_ROOT`; empty streams archives through Django. |
 | `BUILD_SYNC_INTERVAL` | `10` | Seconds between syncs of unfinished builds with the runner. A sync asks about the builds it checked longest ago first and, after twice this time, leaves the rest to the next sync. |
@@ -220,8 +219,8 @@ downloading build files, are not limited, so the web client can poll.
 ## Reaching the factory runner
 
 The [runner](../runner/README.md) runs factory images through Docker on its own host, the one each call names or
-its default `RUNNER_IMAGE`, and has no authentication: whoever reaches its port can run interview turns, and builds without a key, on its Claude
-subscription and read or delete conversations and built projects. A private address alone is not enough, since
+its default `RUNNER_IMAGE`, and has no authentication: whoever reaches its port can run interview turns, and builds without a key, on its OpenRouter
+key and read or delete conversations and built projects. A private address alone is not enough, since
 every other host on that network can reach it too.
 Two containers call the runner: `app`, which starts a build when a user pays, and `celery-worker`, which runs
 interview turns, build syncs and archive downloads and asks the runner to forget conversations.
@@ -264,14 +263,14 @@ only a few dozen networks. Set `FACTORY_TURN_TIMEOUT` to at least the runner's `
 
 ## Who pays for builds
 
-A build is paid with the key sent with it, a Claude subscription token from `claude setup-token`, an Anthropic API key
-from Claude Console or an OpenRouter API key: the user's own for `byok`, `FREE_BUILD_API_KEY` for `free`. The runner
-spends it on that build only. It tells the kinds apart by prefix: it sends a subscription token (`sk-ant-oat…`) to
-Anthropic as `Authorization: Bearer`, an OpenRouter key (`sk-or-…`) as `Authorization: Bearer` to OpenRouter's
-Anthropic-compatible endpoint, and any other key to Anthropic as `x-api-key`. Interview turns, which come before
-payment, and builds sent without a key run on the runner operator's Claude subscription (the runner's
-`CLAUDE_CODE_OAUTH_TOKEN`).
-Neither the facilitator nor the runner checks the key before the build starts.
+A build is paid with the key sent with it, an OpenRouter API key or an Anthropic API key from Claude Console: the
+user's own for `byok`, `FREE_BUILD_API_KEY` for `free`. The runner spends it on that build only. It tells the kinds
+apart by prefix: it sends an OpenRouter key (`sk-or-…`) as `Authorization: Bearer` to OpenRouter's
+Anthropic-compatible endpoint, and any other key to Anthropic as `x-api-key`. It refuses a Claude subscription token
+from `claude setup-token` (`sk-ant-oat…`), and the user sees why the build did not start. Interview turns, which come
+before payment, and builds sent without a key run on the runner operator's OpenRouter key (the runner's
+`OPENROUTER_API_KEY`).
+Neither the facilitator nor the runner checks the key with its provider before the build starts.
 
 # Setup production environment
 
@@ -657,7 +656,7 @@ CI runs from the repository root's `.github/workflows/facilitator-ci.yml` on pul
 
 `factory/tests/test_runner_contract.py`, part of the backend tests, drives `HttpFactoryContact` against the real
 runner from the repository's `runner/` on the runner's own fake `docker` (`runner/tests/harness.py`), so it needs
-neither Docker nor a Claude subscription. It also checks that the fake runner answers malformed requests like the
+neither Docker nor an inference key. It also checks that the fake runner answers malformed requests like the
 real one. It fails when `runner/` is missing, so run the tests from a checkout of the whole repository.
 
 First install `nox` as tool for running tests and other checks:

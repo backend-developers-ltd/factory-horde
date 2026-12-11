@@ -8,13 +8,12 @@ import time
 import uuid
 
 from ..app import Runner, RunnerBusy
-from ..sandbox import API_KEY_PROXY, ISOLATED_GATEWAY, NO_ICC, OPENROUTER_PROXY, SUBSCRIPTION_PROXY
+from ..sandbox import API_KEY_PROXY, ISOLATED_GATEWAY, NO_ICC, OPENROUTER_PROXY, RUNNER_PROXY
 from ..settings import Settings
 from .harness import IMAGE, QUESTION, RunnerCase, wait_for
 
 FACTORY = "/usr/local/bin/factory-horde-factory"
 KEY = "sk-ant-api03-dummy-customer-key"
-TOKEN = "sk-ant-oat01-dummy-subscription-token"
 OPENROUTER_KEY = "sk-or-v1-dummy-openrouter-key"
 
 
@@ -72,7 +71,7 @@ class SandboxTests(RunnerCase):
             self.runner.sandbox.name("build", str(uuid.uuid4())).startswith(f"fh-runner-{self.runner.settings.owner}-")
         )
 
-    def test_shared_proxy_gets_the_runners_token_on_stdin_on_the_egress_network(self):
+    def test_shared_proxy_gets_the_runners_key_on_stdin_on_the_egress_network(self):
         self.start()
         self.take_turn(self.turn_path(), self.conversation())
         self.assertEqual(self.wait_until_finished(self.build())["status"], "completed")
@@ -83,21 +82,20 @@ class SandboxTests(RunnerCase):
         self.assertLess(calls.index(egress), calls.index(create))
         self.assertLess(calls.index(create), calls.index(["start", "--attach", "--interactive", sandbox.proxy]))
         self.assertEqual(create[create.index("--network") + 1], sandbox.egress)
-        self.assertIn(f"{SUBSCRIPTION_PROXY.caddyfile}:/etc/caddy/Caddyfile:ro", create)
-        # Exactly one secret, the token: the runner has no image key to hand over.
-        self.assertTrue(
-            create[-1].startswith(f"read -r {SUBSCRIPTION_PROXY.variable} && export {SUBSCRIPTION_PROXY.variable} &&")
-        )
-        self.assertEqual(self.proxy_record(sandbox.proxy), {"sha256": sha256("runner-token"), "exposed": False})
-        self.assertFalse(any("runner-token" in argument for call in calls for argument in call))
-        self.assertFalse((self.fake / "token-variable-seen").exists())
+        self.assertIn(f"{RUNNER_PROXY.caddyfile}:/etc/caddy/Caddyfile:ro", create)
+        # Exactly one secret, the runner's key.
+        self.assertTrue(create[-1].startswith(f"read -r {RUNNER_PROXY.variable} && export {RUNNER_PROXY.variable} &&"))
+        self.assertIn(f"{{env.{RUNNER_PROXY.variable}}}", RUNNER_PROXY.caddyfile.read_text())
+        self.assertIn("reverse_proxy https://openrouter.ai {", RUNNER_PROXY.caddyfile.read_text())
+        self.assertEqual(self.proxy_record(sandbox.proxy), {"sha256": sha256("runner-key"), "exposed": False})
+        self.assertFalse(any("runner-key" in argument for call in calls for argument in call))
+        self.assertFalse((self.fake / "key-variable-seen").exists())
 
     def test_build_with_a_key_runs_behind_a_proxy_of_its_own_holding_it(self):
         self.start()
         sandbox = self.runner.sandbox
-        # A subscription token runs the shared proxy's Caddyfile with its variable, an OpenRouter key the OpenRouter
-        # proxy's and any other key the API key's.
-        for key, kind in [(TOKEN, SUBSCRIPTION_PROXY), (OPENROUTER_KEY, OPENROUTER_PROXY), (KEY, API_KEY_PROXY)]:
+        # An OpenRouter key runs the OpenRouter proxy's Caddyfile with its variable, any other key the API key's.
+        for key, kind in [(OPENROUTER_KEY, OPENROUTER_PROXY), (KEY, API_KEY_PROXY)]:
             with self.subTest(kind.caddyfile.name):
                 build_id = self.build(api_key=f"  {key}\n")
                 self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
@@ -122,7 +120,7 @@ class SandboxTests(RunnerCase):
                 self.assertGreater(calls.index(["container", "inspect", "--format", "{{.Id}}", proxy]), removal)
                 self.assertTrue((self.fake / f"removed-{proxy}").exists())
                 self.assertFalse(any(key in argument for call in calls for argument in call))
-                self.assertFalse((self.fake / "token-variable-seen").exists())
+                self.assertFalse((self.fake / "key-variable-seen").exists())
                 self.assertNotIn(key, (self.root / "data" / "builds" / build_id / "status.json").read_text())
                 self.assertNotIn(key, json.dumps(self.call("GET", f"/builds/{build_id}")[1]))
                 self.assertNotIn(key, self.log.getvalue())
@@ -141,7 +139,7 @@ class SandboxTests(RunnerCase):
         self.assertIn(f'header_up Authorization "Bearer {{env.{OPENROUTER_PROXY.variable}}}"', route)
         self.assertLess(text.index("handle @images {"), text.index("\thandle {\n\t\trespond 404"))
         self.assertTrue(text.rstrip().endswith("handle {\n\t\trespond 404\n\t}\n}"))
-        for kind in (SUBSCRIPTION_PROXY, API_KEY_PROXY):
+        for kind in (RUNNER_PROXY, API_KEY_PROXY):
             with self.subTest(kind.caddyfile.name):
                 self.assertNotIn("/v1/images", kind.caddyfile.read_text())
 

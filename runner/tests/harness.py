@@ -39,8 +39,8 @@ QUESTION = {
     "suggestions": ["Hours"],
 }
 
-# Records each call, and touches token-variable-seen when its environment holds CLAUDE_CODE_OAUTH_TOKEN. A call is
-# slow while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its first two arguments joined by "-"
+# Records each call, and touches key-variable-seen when its environment holds OPENROUTER_API_KEY. A call is slow
+# while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its first two arguments joined by "-"
 # (like hold-network-create); it leaves held-<command> to show that it waits.
 # Images follow FAKE_IMAGES, which maps an image reference to {"id", "absent", "interviews"}; an image it does not
 # list, or a field it leaves out, has the ID FAKE_IMAGE_ID (default "first"), is on the host, and interviews
@@ -64,8 +64,8 @@ args = sys.argv[1:]
 home = Path(os.environ["FAKE_DOCKER_DIR"])
 with (home / "calls.jsonl").open("a") as out:
     out.write(json.dumps(args) + "\\n")
-if "CLAUDE_CODE_OAUTH_TOKEN" in os.environ:
-    (home / "token-variable-seen").touch()
+if "OPENROUTER_API_KEY" in os.environ:
+    (home / "key-variable-seen").touch()
 proxy_plan = json.loads(os.environ.get("FAKE_PROXY", "{{}}"))
 images = json.loads(os.environ.get("FAKE_IMAGES", "{{}}"))
 default_id = os.environ.get("FAKE_IMAGE_ID", "first")
@@ -294,8 +294,8 @@ class RunnerCase(unittest.TestCase):
         self.addCleanup(self.environment.undo)
         self.environment.setenv("PATH", f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}")
         self.environment.setenv("FAKE_DOCKER_DIR", str(self.fake))
-        # Never the operator's real token, even in a fake.
-        self.environment.setenv("CLAUDE_CODE_OAUTH_TOKEN", "runner-token")
+        # Never the operator's real key, even in a fake.
+        self.environment.setenv("OPENROUTER_API_KEY", "runner-key")
         self.environment.setenv("FAKE_TURN", json.dumps({"files": {"/output/reply.json": QUESTION}}))
         self.environment.setenv("FAKE_BUILD", json.dumps({"files": {"/output/index.html": "<h1>Bakery</h1>"}}))
         self.log = self.enterContext(redirect_stdout(LogCapture()))

@@ -126,9 +126,8 @@ def main() -> None:
         "host": "up",
         "pylon": "up",
         "validator": "up",
-        "claude-usage": "up",
     }:
-        raise RuntimeError("Expected healthy host, Pylon, validator and Claude usage Prometheus targets")
+        raise RuntimeError("Expected healthy host, Pylon and validator Prometheus targets")
     evidence = {
         "checked_at": datetime.now(UTC).isoformat(),
         "validator_observation": observation.model_dump(mode="json"),

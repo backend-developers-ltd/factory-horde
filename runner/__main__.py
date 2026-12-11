@@ -19,10 +19,10 @@ def main() -> int:
     except ValueError as error:
         print(f"Check the RUNNER_* numbers: {error}", file=sys.stderr)
         return 2
-    # Temporary, to match our demo miners: their factories run on a Claude subscription token, which the
-    # runner's inference proxy holds.
-    if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
-        print("Set CLAUDE_CODE_OAUTH_TOKEN (see claude setup-token)", file=sys.stderr)
+    # Interview turns and builds without a customer's key run on the runner's own key, which its shared inference
+    # proxy holds.
+    if not os.environ.get("OPENROUTER_API_KEY"):
+        print("Set OPENROUTER_API_KEY to an OpenRouter API key", file=sys.stderr)
         return 2
     runner = Runner(settings)
     try:

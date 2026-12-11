@@ -47,30 +47,28 @@ class ProxyKind:
     variable: str
 
 
-# Holds a Claude subscription token, sent upstream as `Authorization: Bearer`: the runner's own in the shared
-# proxy, or a customer's in a build's own proxy.
-SUBSCRIPTION_PROXY = ProxyKind(HERE / "Caddyfile", "CLAUDE_CODE_OAUTH_TOKEN")
+# Holds the runner's own OpenRouter API key, from its environment, sent as `Authorization: Bearer` to OpenRouter's
+# Anthropic-compatible endpoint: the shared proxy of turns and builds without a key.
+RUNNER_PROXY = ProxyKind(HERE / "Caddyfile", "OPENROUTER_API_KEY")
 # Holds a customer's Claude Console API key, sent upstream as `x-api-key`.
 API_KEY_PROXY = ProxyKind(HERE / "api-key.Caddyfile", "ANTHROPIC_API_KEY")
 # Holds a customer's OpenRouter API key, sent as `Authorization: Bearer` to OpenRouter's Anthropic-compatible
 # endpoint and to its Image API, the only proxy with an image route.
 OPENROUTER_PROXY = ProxyKind(HERE / "openrouter.Caddyfile", "OPENROUTER_API_KEY")
-# Claude subscription tokens from `claude setup-token` start with this and OpenRouter API keys with
-# OPENROUTER_KEY_PREFIX; any other key is a Claude Console API key.
-SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
+# OpenRouter API keys start with this; any other key is a Claude Console API key, except a Claude subscription token
+# from `claude setup-token`, which starts with SUBSCRIPTION_TOKEN_PREFIX and which the runner refuses.
 OPENROUTER_KEY_PREFIX = "sk-or-"
+SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
 
 
 class KeyKind(StrEnum):
     """What a customer's key is; the value is what a build's status says pays for it (`paid_with`)."""
 
-    SUBSCRIPTION_TOKEN = "subscription_token"
     OPENROUTER_KEY = "openrouter_key"
     API_KEY = "api_key"
 
 
 PROXY_KINDS = {
-    KeyKind.SUBSCRIPTION_TOKEN: SUBSCRIPTION_PROXY,
     KeyKind.OPENROUTER_KEY: OPENROUTER_PROXY,
     KeyKind.API_KEY: API_KEY_PROXY,
 }
@@ -78,11 +76,7 @@ PROXY_KINDS = {
 
 def key_kind(api_key: str) -> KeyKind:
     """What a customer's key is, told apart by its prefix."""
-    if api_key.startswith(SUBSCRIPTION_TOKEN_PREFIX):
-        return KeyKind.SUBSCRIPTION_TOKEN
-    if api_key.startswith(OPENROUTER_KEY_PREFIX):
-        return KeyKind.OPENROUTER_KEY
-    return KeyKind.API_KEY
+    return KeyKind.OPENROUTER_KEY if api_key.startswith(OPENROUTER_KEY_PREFIX) else KeyKind.API_KEY
 
 
 @dataclass(frozen=True)
@@ -94,8 +88,8 @@ class Prepared:
 
 
 def proxy_kind(api_key: str) -> ProxyKind:
-    """The proxy that sends a customer's key: a subscription token as a bearer token to Anthropic, an OpenRouter key
-    as a bearer token to OpenRouter, any other key as an API key to Anthropic."""
+    """The proxy that sends a customer's key: an OpenRouter key as a bearer token to OpenRouter, any other key as an
+    API key to Anthropic."""
     return PROXY_KINDS[key_kind(api_key)]
 
 
@@ -104,8 +98,8 @@ class DockerError(RuntimeError):
 
 
 def docker_environment() -> dict[str, str]:
-    """This process's environment without the runner's token, for every Docker CLI call: none needs it."""
-    return {name: value for name, value in os.environ.items() if name != SUBSCRIPTION_PROXY.variable}
+    """This process's environment without the runner's key, for every Docker CLI call: none needs it."""
+    return {name: value for name, value in os.environ.items() if name != RUNNER_PROXY.variable}
 
 
 def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subprocess.CompletedProcess[str]:
@@ -234,7 +228,7 @@ class Sandbox:
     """Factory images run behind the runner's own copies of the validator's inference proxy.
 
     Every workload gets an internal network of its own whose only other member is a proxy, so two
-    customers' containers can never reach each other: the shared proxy with the runner's token, or one
+    customers' containers can never reach each other: the shared proxy with the runner's key, or one
     started for that workload alone with a customer's key. The proxies reach Anthropic or OpenRouter
     through the runner's egress network, where they cannot reach each other. Everything is named
     fh-runner-<owner>-... and labelled fh-runner=<owner>; the owner identifies the runner's data folder.
@@ -263,7 +257,7 @@ class Sandbox:
 
     def start(self) -> None:
         """Remove what an earlier run left, create the egress network and start the shared proxy with the
-        runner's CLAUDE_CODE_OAUTH_TOKEN.
+        runner's OPENROUTER_API_KEY.
 
         Only call this while holding the runner's lock: it removes this owner's containers.
 
@@ -273,9 +267,9 @@ class Sandbox:
         self.stop()
         docker("network", "create", "--label", self.label, "--opt", NO_ICC, self.egress)
         # Kept before it starts, so that stop() reaps it however its start ends.
-        self._shared = Proxy(self.proxy, SUBSCRIPTION_PROXY, self.label, self.egress, self.reader_type)
-        token = os.environ.get(SUBSCRIPTION_PROXY.variable, "")
-        if not self._shared.start(token, time.monotonic() + PROXY_START_SECONDS, threading.Event()):
+        self._shared = Proxy(self.proxy, RUNNER_PROXY, self.label, self.egress, self.reader_type)
+        key = os.environ.get(RUNNER_PROXY.variable, "")
+        if not self._shared.start(key, time.monotonic() + PROXY_START_SECONDS, threading.Event()):
             raise DockerError(f"the inference proxy did not start within {PROXY_START_SECONDS} s")
 
     def stop(self) -> None:
@@ -304,13 +298,13 @@ class Sandbox:
     ) -> tuple[int, bool]:
         """Run one container of the image image_id to its end, keeping its output in log_path.
 
-        With an api_key, a customer's Claude subscription token, Claude Console API key or OpenRouter API key, the
-        workload gets a proxy of its own, `<name>-proxy`, of the kind proxy_kind chooses, which sends that key
-        instead of the runner's token and is removed when the run ends (see _remove_proxy). timeout counts from
-        this call, so starting that proxy and setting up the network are part of it. Once it passes or stop is
-        set, the container is removed, retrying while Docker may still be creating it. When the time is up or stop
-        is set before the container starts, none starts (exit code -1); stop wins when both are. Returns the exit
-        code and whether the time ran out.
+        With an api_key, a customer's Claude Console API key or OpenRouter API key, the workload gets a proxy of
+        its own, `<name>-proxy`, of the kind proxy_kind chooses, which sends that key instead of the runner's and
+        is removed when the run ends (see _remove_proxy). timeout counts from this call, so starting that proxy
+        and setting up the network are part of it. Once it passes or stop is set, the container is removed,
+        retrying while Docker may still be creating it. When the time is up or stop is set before the container
+        starts, none starts (exit code -1); stop wins when both are. Returns the exit code and whether the time ran
+        out.
 
         Raises:
             DockerError: The workload's proxy could not be started or its network created.

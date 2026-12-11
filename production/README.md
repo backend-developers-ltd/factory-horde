@@ -15,7 +15,7 @@ Nothing is registered or funded for this deployment. Each server gets only the e
 
 ## Validator
 
-Follow [published operator installation](../installer/README.md#published-operator-installation) with `RELEASE_REF=deploy-validator-production`, using [`validator.env.example`](validator.env.example) as the operator environment file. Fill in the wallet names, `VALIDATOR_HOTKEY`, `CLAUDE_CODE_OAUTH_TOKEN` and the metrics login. The validator and the judge are the ones published for the release commit. Rounds, task, inference proxy, monitoring and [score reports](../installer/README.md#score-reports) to the mainnet facilitator's subnet dashboard are the same as on Refinery.
+Follow [published operator installation](../installer/README.md#published-operator-installation) with `RELEASE_REF=deploy-validator-production`, using [`validator.env.example`](validator.env.example) as the operator environment file. Fill in the wallet names, `VALIDATOR_HOTKEY`, `OPENROUTER_API_KEY` and the metrics login. The validator and the judge are the ones published for the release commit. Rounds, task, inference proxy, monitoring and [score reports](../installer/README.md#score-reports) to the mainnet facilitator's subnet dashboard are the same as on Refinery.
 
 ## Miners
 
