@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maple Street Bakery</title>
+<style>
+  :root { --cream: #fbf6ee; --ink: #3b2414; --accent: #a8450f; --card: #ffffff; --line: #ead9c3; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--cream); color: var(--ink); font: 17px/1.6 system-ui, sans-serif; }
+  h1, h2, h3 { font-family: Georgia, serif; line-height: 1.2; margin: 0 0 .5em; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; padding: 20px 0; }
+  .brand { font: 700 22px Georgia, serif; }
+  nav a { color: var(--ink); text-decoration: none; margin-left: 24px; }
+  .hero { display: grid; grid-template-columns: 1.1fr 1fr; gap: 48px; align-items: center; padding: 56px 0 72px; }
+  .hero h1 { font-size: 52px; }
+  .hero p { font-size: 19px; max-width: 34em; }
+  .button { display: inline-block; margin-top: 16px; padding: 12px 22px; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 600; }
+  .hero svg { width: 100%; height: auto; border-radius: 16px; }
+  h2 { font-size: 32px; margin-top: 8px; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; padding: 16px 0 64px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  .card svg { width: 100%; height: 150px; border-radius: 10px; }
+  .card h3 { font-size: 22px; margin-top: 14px; }
+  .price { color: var(--accent); font-weight: 700; }
+  .hours { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 28px; margin-bottom: 64px; }
+  footer { border-top: 1px solid var(--line); padding: 24px 0 40px; font-size: 15px; }
+  @media (max-width: 760px) {
+    .hero { grid-template-columns: 1fr; gap: 24px; padding: 24px 0 40px; }
+    .hero h1 { font-size: 36px; }
+    .cards { grid-template-columns: 1fr; }
+    nav a { margin-left: 14px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">Maple Street Bakery</div>
+    <nav><a href="#bakes">Our bakes</a><a href="#hours">Hours</a></nav>
+  </header>
+  <section class="hero">
+    <div>
+      <h1>Bread worth getting up early for</h1>
+      <p>Maple Street Bakery is a neighbourhood bakery. Everything is mixed, shaped and baked on the premises every morning.</p>
+      <a class="button" href="#bakes">See today's bakes</a>
+    </div>
+    <svg viewBox="0 0 400 300" role="img" aria-label="A sourdough loaf on a board">
+      <rect width="400" height="300" fill="#f1dfc6"/>
+      <rect x="40" y="220" width="320" height="22" rx="8" fill="#8a5a33"/>
+      <ellipse cx="200" cy="170" rx="140" ry="70" fill="#c98a4b"/>
+      <ellipse cx="200" cy="160" rx="128" ry="58" fill="#dba165"/>
+      <path d="M120 150 q20 -30 40 0 M180 140 q20 -30 40 0 M240 150 q20 -30 40 0" stroke="#8a5a33" stroke-width="6" fill="none" stroke-linecap="round"/>
+    </svg>
+  </section>
+  <section id="bakes">
+    <h2>Our bakes</h2>
+    <div class="cards">
+      <article class="card">
+        <svg viewBox="0 0 300 150" role="img" aria-label="Sourdough loaf"><rect width="300" height="150" fill="#f1dfc6"/><ellipse cx="150" cy="85" rx="95" ry="45" fill="#c98a4b"/><path d="M95 78 q18 -22 36 0 M140 70 q18 -22 36 0 M185 78 q18 -22 36 0" stroke="#8a5a33" stroke-width="5" fill="none" stroke-linecap="round"/></svg>
+        <h3>Sourdough loaf</h3>
+        <p>Slow-fermented for 24 hours, with a crackling crust.</p>
+        <p class="price">£4.80</p>
+      </article>
+      <article class="card">
+        <svg viewBox="0 0 300 150" role="img" aria-label="Cinnamon bun"><rect width="300" height="150" fill="#f1dfc6"/><circle cx="150" cy="78" r="52" fill="#d9a066"/><path d="M150 78 m-34 0 a34 34 0 1 1 34 34 a22 22 0 1 1 -22 -22 a12 12 0 1 1 12 12" stroke="#8a4b22" stroke-width="6" fill="none" stroke-linecap="round"/></svg>
+        <h3>Cinnamon bun</h3>
+        <p>Soft, buttery and rolled with plenty of cinnamon.</p>
+        <p class="price">£2.90</p>
+      </article>
+      <article class="card">
+        <svg viewBox="0 0 300 150" role="img" aria-label="Seeded rye"><rect width="300" height="150" fill="#f1dfc6"/><rect x="60" y="45" width="180" height="70" rx="26" fill="#7a4a2a"/><g fill="#f1dfc6"><circle cx="95" cy="70" r="4"/><circle cx="125" cy="88" r="4"/><circle cx="155" cy="66" r="4"/><circle cx="185" cy="90" r="4"/><circle cx="210" cy="70" r="4"/></g></svg>
+        <h3>Seeded rye</h3>
+        <p>Dense, dark rye topped with sunflower and pumpkin seeds.</p>
+        <p class="price">£5.20</p>
+      </article>
+    </div>
+  </section>
+  <section id="hours" class="hours">
+    <h2>Opening hours</h2>
+    <p>Tuesday to Sunday, 7:00 to 15:00. Closed on Mondays.</p>
+  </section>
+  <footer>Maple Street Bakery · 12 Maple Street</footer>
+</div>
+</body>
+</html>

@@ -51,7 +51,7 @@ This plan was written in one session and is executed in another. Everything a ne
 | Before Task 4 Step 4 | The judge model Refinery uses. `JUDGE_MODEL` is empty in `refinery/validator.env.example`, which means the image default `sonnet`; the live setting was not checked. Ask, and use `sonnet` if the user has no other answer |
 | Before Task 4 Step 4 | Agreement to spend about 280 model calls on the user's Claude login on this machine (80 for selection, 200 for confirmation). The planning session hit the five-hour usage limit once; offer to split the runs |
 | Task 4 Step 5 | A decision on the selection table, in particular for any criterion with fewer than three kept questions |
-| After the pull request | The live localnet behavioral round and the Refinery rollout. Image builds on `deploy-build-*` are triggered by the user, not by Claude |
+| After the pull request | The live localnet behavioral round and the Refinery rollout. Releases (pushes to `deploy-validator-<chain>`) are triggered by the user, not by Claude |
 
 ### Where this plan is least certain
 

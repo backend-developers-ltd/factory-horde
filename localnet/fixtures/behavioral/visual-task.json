@@ -1,0 +1,11 @@
+{
+  "specification": "Build a static website for Maple Street Bakery, a neighbourhood bakery. Deliver plain HTML, CSS and JavaScript files with index.html in the project root; no build step and no server code. The home page presents the bakery, shows three products (sourdough loaf, cinnamon bun, seeded rye) with a short description and a price each, and lists the opening hours (Tuesday to Sunday, 7:00 to 15:00). The site must look professionally designed on a 1280-pixel desktop screen and on a 390-pixel phone screen, without horizontal scrolling. Include imagery of the bakery's products. The site is evaluated offline: bundle every asset (images, fonts, styles, scripts) in the project, or draw graphics as SVG or CSS; nothing may be loaded from another host.",
+  "requirements": [
+    "The home page names Maple Street Bakery and shows the three products (sourdough loaf, cinnamon bun, seeded rye), each with a description and a price.",
+    "The home page lists the opening hours Tuesday to Sunday, 7:00 to 15:00.",
+    "[visual-v1:render] The site renders without failed assets, horizontal overflow, overlapping text, illegibly small text or low-contrast text at desktop and mobile widths.",
+    "[visual-v1:layout] The page has a clear visual hierarchy and an orderly layout on desktop and mobile.",
+    "[visual-v1:finish] Colour, typography and component styling are coherent and look finished.",
+    "[visual-v1:imagery] The page shows imagery of the bakery's products that fits the brief and is well integrated."
+  ]
+}
