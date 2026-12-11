@@ -128,4 +128,4 @@ Comparison against fixed reference pages, a human-rated calibration set, a secon
 
 ## Rollout
 
-Visual tasks go to Refinery's task directory first, through the normal release path (`deploy-config-refinery`), then to mainnet once the localnet check passes with the release's judge image.
+Visual tasks go to Refinery's task directory first, through the normal release path (`deploy-validator-refinery`), then to mainnet once the localnet check passes with the release's judge image.
