@@ -70,8 +70,6 @@ function SubnetScores() {
     return <p className="muted subnet-status">No rounds have been reported yet. Scores appear here after the first one.</p>;
   }
   const winners = roundsWon(subnet.data);
-  // the time of the latest fetch keeps rendering pure and moves the chart's week on with each refresh
-  const chart = scoreChartData(subnet.data, subnet.dataUpdatedAt);
   return (
     <>
       {latest.stale && (
@@ -85,17 +83,15 @@ function SubnetScores() {
           This validator scores at random for testing, so these scores say nothing about the factories.
         </p>
       )}
-      {chart.rows.length > 0 && (
-        <Suspense
-          fallback={
-            <p className="muted" role="status">
-              Loading the chart…
-            </p>
-          }
-        >
-          <ScoreChart data={chart} />
-        </Suspense>
-      )}
+      <Suspense
+        fallback={
+          <p className="muted" role="status">
+            Loading the chart…
+          </p>
+        }
+      >
+        <ScoreChart data={scoreChartData(subnet.data)} />
+      </Suspense>
       {winners.length > 0 && <RoundsWonCard winners={winners} rounds={subnet.data.history.length} />}
       <MinersTable round={latest} inUse={inUse} />
       <ReportedBy subnet={subnet.data} />

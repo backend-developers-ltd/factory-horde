@@ -379,12 +379,11 @@ deploying older code does not reverse database migrations.
 # Subnet dashboard
 
 The home page shows how the subnet's factories score: a chart of each miner's score in the rounds completed in the
-7 × 24 hours before the page last loaded the scores, left out when there are none; which miners won the last 336
-rounds; and the latest round's miners, where equal scores share a rank and the round's winner, which the validator
-chose by its own tie rule, is marked and comes first among them. A miner's score is marked as a new version when its
-factory image differs from the one in its previous round among those 336. When no newer round has completed
-for three of the latest round's own lengths (six hours with the validator's default two-hour rounds), the page warns
-that the validator may have stopped reporting.
+7 × 24 hours up to the latest round; which miners won the last 336 rounds; and the latest round's miners, where equal
+scores share a rank and the round's winner, which the validator chose by its own tie rule, is marked and comes first
+among them. A miner's score is marked as a new version when its factory image differs from the one in its previous
+round among those 336. When no newer round has completed for three of the latest round's own lengths (six hours with
+the validator's default two-hour rounds), the page warns that the validator may have stopped reporting.
 
 With `CHAIN` set, the page also shows the factory in use, the one that builds the apps (see [following the
 chain](#how-it-works)), with its miner, its share of the incentive and how the shown validator scored that image in
