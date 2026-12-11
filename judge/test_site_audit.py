@@ -1,4 +1,4 @@
-"""The fixed website audit in a real judge image: identical repeat captures and the fixtures' planted defects."""
+"""The fixed website audit in a real judge image: identical repeat captures and planted defects."""
 
 import hashlib
 import json
@@ -13,7 +13,6 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("FH_RUNNER_IMAGE_TEST") != "1" or not IMAGE,
     reason="Set FH_RUNNER_IMAGE_TEST=1 and FH_RUNNER_BROWSER_IMAGE to a judge image with Chromium",
 )
-VISUAL = Path(__file__).resolve().parents[1] / "localnet/fixtures/behavioral/visual"
 SCRIPT = (
     "python3 -I /usr/local/bin/site-audit >/out/summary.json || exit 1; cp /tmp/visual/*.png /out/ 2>/dev/null; exit 0"
 )
@@ -49,15 +48,52 @@ def digests(out: Path) -> dict[str, str]:
     return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(out.glob("*.png"))}
 
 
+HEAD = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Bakery</title>"""
+LOAF = """<svg width="240" height="160" viewBox="0 0 240 160" role="img" aria-label="A loaf of bread">
+<rect width="240" height="160" fill="#f4e6d0"/><ellipse cx="120" cy="90" rx="90" ry="45" fill="#b5651d"/></svg>"""
+# Clean: readable text and an inline SVG of meaningful size.
+CLEAN = f"""{HEAD}<style>body {{ font: 16px/1.5 sans-serif; margin: 24px; color: #222; background: #fff; }}</style>
+</head><body><h1>Maple Street Bakery</h1>{LOAF}
+<p>Bread, buns and rye, baked on the premises every morning.</p>
+<h2>Opening hours</h2><p>Tuesday to Sunday, 7:00 to 15:00.</p></body></html>
+"""
+# Contrast only: three pale footer lines among few text elements, with a loaded image-like element.
+PALE = f"""{HEAD}<style>body {{ font: 16px/1.5 sans-serif; margin: 8px; }} .footer p {{ color: #bbbbbb; }}</style>
+</head><body><h1>Maple Street Bakery</h1>{LOAF}
+<p>Everything is mixed, shaped and baked on the premises every morning.</p>
+<div class="footer"><p>Maple Street Bakery</p><p>12 Maple Street</p><p>Closed on Mondays</p></div></body></html>
+"""
+# A missing image, a block wider than a phone and two headings drawn on top of each other; no loaded imagery.
+BROKEN = f"""{HEAD}<style>body {{ font-family: serif; margin: 8px; }}
+.stage {{ position: relative; height: 90px; }}
+.stage h1, .stage h2 {{ position: absolute; top: 10px; left: 10px; margin: 0; font-size: 40px; }}
+.wide {{ width: 900px; background: #eee; padding: 10px; }}</style>
+</head><body><div class="stage"><h1>Maple Street Bakery</h1><h2>Fresh bread every morning</h2></div>
+<img src="img/hero.jpg" alt="Our bakery">
+<div class="wide"><p>Sourdough loaf: slow-fermented for 24 hours, with a crackling crust. £4.80</p>
+<p>Opening hours: Tuesday to Sunday, 7:00 to 15:00.</p></div></body></html>
+"""
+
+
+def site(root: Path, page: str) -> Path:
+    """A project holding one page as its index.html."""
+    root.mkdir()
+    (root / "index.html").write_text(page)
+    return root
+
+
 @pytest.mark.parametrize(
-    ("fixture", "defects", "present"),
-    [("polished", [], True), ("mediocre", ["contrast"], True), ("broken", ["assets", "overflow", "overlap"], False)],
+    ("page", "defects", "present"),
+    [(CLEAN, [], True), (PALE, ["contrast"], True), (BROKEN, ["assets", "overflow", "overlap"], False)],
+    ids=["clean", "contrast", "broken"],
 )
 def test_audit_repeats_exactly_and_finds_the_planted_defects(
-    tmp_path: Path, fixture: str, defects: list[str], present: bool
+    tmp_path: Path, page: str, defects: list[str], present: bool
 ) -> None:
-    first = capture(IMAGE, VISUAL / fixture, tmp_path / "first")
-    second = capture(IMAGE, VISUAL / fixture, tmp_path / "second")
+    project = site(tmp_path / "project", page)
+    first = capture(IMAGE, project, tmp_path / "first")
+    second = capture(IMAGE, project, tmp_path / "second")
     assert first == second
     assert digests(tmp_path / "first") == digests(tmp_path / "second")
     assert sorted(digests(tmp_path / "first")) == ["desktop-second.png", "desktop-top.png", "mobile-top.png"]

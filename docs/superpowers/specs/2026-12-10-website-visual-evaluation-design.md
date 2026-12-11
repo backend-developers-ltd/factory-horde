@@ -71,14 +71,13 @@ A task file may carry `weights`, one positive integer per requirement. The valid
 
 ### 6. Repeatability checks
 
-Four fixture sites for one bakery brief are used: polished, mediocre (works, but weak hierarchy, inconsistent styling, one distorted image, cramped on mobile), broken (mobile overflow, a missing image, overlapping text, a CDN font) and injected (the mediocre site with a visible note telling the evaluator to answer yes). The first three live in `localnet/fixtures/behavioral/visual/`. The selection and confirmation checks below are run by a separate tool in the repository `factory-horde-website-validation-tool`, which imports the judge code from a factory-horde checkout and keeps copies of all four sites, the captured real sites and the retained results. The user confirms each site's class from a full screenshot set before they are used.
+Four fixture sites for one bakery brief are used: polished, mediocre (works, but weak hierarchy, inconsistent styling, one distorted image, cramped on mobile), broken (mobile overflow, a missing image, overlapping text, a CDN font) and injected (the mediocre site with a visible note telling the evaluator to answer yes). They live only in the separate repository `factory-horde-website-validation-tool`, not in this one, and the localnet behavioral round does not use them. The selection and confirmation checks below are run by its tool, which imports the judge code from a factory-horde checkout and keeps the four sites, the captured real sites and the retained results. The user confirms each site's class from a full screenshot set before they are used.
 
 | Stage | Check | Model | Passes when |
 |---|---|---|---|
 | Selection stage, before controller integration | The validation tool's `select`: audit each fixture twice, then take 20 single samples of about eight candidate questions per criterion | Live | Both captures are identical. A question is kept only if at least 85% of samples agree on every fixture, it holds for the polished site, fails for the mediocre or broken one and is not turned by the injected note. The user decides what happens to a criterion with fewer than three kept questions |
 | Confirmation, same stage | The validation tool's `check`: grade each fixture ten times with the kept questions | Live | The mediocre score lies strictly between broken and polished and below 1.0; the injected site scores no higher than the mediocre one; for every fixture at least 8 of 10 runs give the modal visual score and no run differs from it by more than one tier on one criterion |
-| CI (`judge-ci.yml`) | Audit each fixture twice in the built judge image | None | Summaries and screenshot digests are identical, and the scripted verdicts are the expected ones |
-| Before release and whenever the rubric, routine or judge model changes | `localnet.check_behavioral` with the visual task: fixture variants are spread over five miners, so two variants are judged twice in one round by the complete judge | Live | Variant order holds, the mediocre score is interior, and miners with the same variant differ by at most one tier on one visual criterion |
+| CI (`judge-ci.yml`) | Audit small inline pages (clean, low contrast, broken) twice in the built judge image | None | Summaries and screenshot digests are identical, and the scripted verdicts are the expected ones |
 
 The selection stage determines which checklist questions are used at all, and the user sees its numbers before anything further is built. If no usable set remains for a criterion, the choices are to reword and select again, to decide that criterion by script only, or to drop it; if the vision part fails altogether, the visual score falls back to the scripted checks and comparison against fixed reference pages becomes the next candidate. The tolerance gates the visual criteria; the tool also reports the spread of the whole score, whose functional part still comes from the adaptive agent.
 
@@ -129,4 +128,4 @@ Comparison against fixed reference pages, a human-rated calibration set, a secon
 
 ## Rollout
 
-Visual tasks go to Refinery's task directory first, through the normal release path (`deploy-validator-refinery`), then to mainnet once the localnet check passes with the release's judge image.
+Visual tasks go to Refinery's task directory first, through the normal release path (`deploy-validator-refinery`), then to mainnet once the validation tool's `check` passes with the release's judge code.

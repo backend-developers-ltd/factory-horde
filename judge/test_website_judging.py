@@ -6,11 +6,11 @@ the controller exchanges requests, captures and screenshots with the executor on
 
 import hashlib
 import json
-import shutil
 import threading
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,6 +20,7 @@ from executor.test_application_runner import pytestmark as real_docker
 
 from .judge import ModelCall, RunnerChannel, Screenshot, as_object, evaluate, rubric
 from .test_judge import FakeModel, decision
+from .test_site_audit import CLEAN
 
 pytestmark = real_docker
 REPO = Path(__file__).resolve().parents[1]
@@ -114,21 +115,32 @@ SCRIPTED = (
 CHECKS = (["step-2", "step-5"], ["step-3", "step-4"], ["step-3", "step-4"], ["step-3", "step-4"], ["step-5"])
 
 
-def open_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, site: Path, task_path: Path) -> Generator[Session]:
-    """Serve a judge job for a site file or directory and a task through a live executor runner."""
+VISUAL_TASK = {
+    "specification": "Build a static website for a bakery with index.html in the project root.",
+    "requirements": [
+        "The home page names the bakery.",
+        "The home page lists the opening hours.",
+        "[visual-v1:render] The site renders cleanly at desktop and mobile widths.",
+        "[visual-v1:layout] The page has a clear visual hierarchy and an orderly layout.",
+        "[visual-v1:finish] Colour, typography and component styling look finished.",
+        "[visual-v1:imagery] The page shows imagery of the bakery's products.",
+    ],
+}
+
+
+def open_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, page: str, task: dict[str, Any]
+) -> Generator[Session]:
+    """Serve a judge job for a one-page site and a task through a live executor runner."""
     if not BROWSER_IMAGE:
         pytest.skip("Set FH_RUNNER_BROWSER_IMAGE to a judge image with Chromium")
     root = tmp_path.resolve()
     runners = application_runner(root, BROWSER_IMAGE)
     runner = next(runners)
     submission = root / runner.request.output_dir
-    if site.is_dir():
-        shutil.copytree(site, submission, dirs_exist_ok=True)
-    else:
-        shutil.copyfile(site, submission / "index.html")
+    (submission / "index.html").write_text(page)
     channel = root / runner.channel
     channel.mkdir(parents=True)
-    task = json.loads(task_path.read_text())
     specification = task["specification"].encode()
     inputs, report = root / "input", root / "report"
     inputs.mkdir()
@@ -169,12 +181,13 @@ def open_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, site: Path, ta
 
 @pytest.fixture
 def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Session]:
-    yield from open_session(tmp_path, monkeypatch, BEHAVIORAL / "site.html", BEHAVIORAL / "site-task.json")
+    task = json.loads((BEHAVIORAL / "site-task.json").read_text())
+    yield from open_session(tmp_path, monkeypatch, (BEHAVIORAL / "site.html").read_text(), task)
 
 
 @pytest.fixture
 def visual_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Session]:
-    yield from open_session(tmp_path, monkeypatch, BEHAVIORAL / "visual/polished", BEHAVIORAL / "visual-task.json")
+    yield from open_session(tmp_path, monkeypatch, CLEAN, VISUAL_TASK)
 
 
 def checks(session: Session) -> list[str]:

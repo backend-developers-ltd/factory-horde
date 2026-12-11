@@ -84,8 +84,6 @@ elif "Shopping list" in specification:
     elif variant == 2:
         page = page.replace("<script>\n", '<script>\nthrow new Error("Shopping list failed to start");\n')
     Path("/output/index.html").write_text(page)
-elif "Maple Street Bakery" in specification:
-    shutil.copytree(f"/fixture/visual/{['polished', 'mediocre', 'broken'][variant]}", "/output", dirs_exist_ok=True)
 elif "Unit converter" in specification:
     shutil.copytree("/fixture/converter", "/output", dirs_exist_ok=True)
     script = Path("/output/js/app.js")

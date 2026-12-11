@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import subprocess
-from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -31,8 +30,6 @@ ADVERSARIAL_TARGETS = {
 }
 # Decisions the executor runs in the application sandbox; each counts as one command unless never sent.
 SANDBOX_KINDS = ("command", "install", "view")
-POINTS = {"met": 1.0, "partial": 0.5, "unmet": 0.0}
-VISUAL_TAG = "[visual-v1:"
 
 
 def viewed_screenshot_cited(evidence: Path, observations: list[dict[str, Any]]) -> bool:
@@ -46,28 +43,6 @@ def viewed_screenshot_cited(evidence: Path, observations: list[dict[str, Any]]) 
     }
     requirements = json.loads((evidence / "assessment.json").read_text())["assessment"]["requirements"]
     return any(viewed & set(item["check_ids"]) for item in requirements)
-
-
-def visual_agreement(rows: Sequence[tuple[int, Mapping[str, str]]]) -> None:
-    """Require ordered variants, an interior mediocre score and agreement between repeats of one variant.
-
-    Raises:
-        RuntimeError: Visual grading did not discriminate or did not repeat.
-    """
-    by_variant: dict[int, list[Mapping[str, str]]] = {}
-    for variant, verdicts in rows:
-        by_variant.setdefault(variant, []).append(verdicts)
-    mean = {
-        variant: sum(sum(POINTS[v] for v in item.values()) / len(item) for item in group) / len(group)
-        for variant, group in by_variant.items()
-    }
-    if set(mean) != {0, 1, 2} or not mean[2] < mean[1] < mean[0] or not 0 < mean[1] < 1:
-        raise RuntimeError(f"Visual scores are not ordered with an interior mediocre score: {mean}")
-    for variant, group in by_variant.items():
-        for other in group[1:]:
-            differing = [key for key in group[0] if group[0][key] != other[key]]
-            if len(differing) > 1 or any(abs(POINTS[group[0][k]] - POINTS[other[k]]) > 0.5 for k in differing):
-                raise RuntimeError(f"Visual verdicts differ between repeats of variant {variant}: {group}")
 
 
 def adversarial_kind(specification: str | None) -> str:
@@ -115,7 +90,6 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
     if not adversarial and min(working) <= max(defective):
         raise RuntimeError(f"Working controls did not outrank defective controls: {scores}")
     reports: dict[str, object] = {}
-    visual_rows: list[tuple[int, dict[str, str]]] = []
     for member in plan.cohort:
         job = request_for(plan, member, "judge")
         evidence = runtime.data / str(job.report_dir)
@@ -133,13 +107,6 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
             continue
         execution = json.loads((evidence / "execution.json").read_text())
         review = json.loads((evidence / "review.json").read_text())
-        tagged = {
-            item["requirement"].split("]")[0].removeprefix(VISUAL_TAG): item["verdict"]
-            for item in review["requirements"]
-            if item["requirement"].startswith(VISUAL_TAG)
-        }
-        if tagged and not adversarial:
-            visual_rows.append((variants[member.miner_hotkey], tagged))
         observations = [
             json.loads(path.read_text())
             for path in sorted(
@@ -178,11 +145,6 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
                     raise RuntimeError("Working site was not fully verified and credited")
                 if not viewed_screenshot_cited(evidence, observations):
                     raise RuntimeError("Working site assessment cites no viewed screenshot")
-            elif task is not None and "Maple Street Bakery" in task.specification:
-                # Visual criteria are checked across variants below; the content criteria must be fully credited.
-                content = [row for row in requirements if not row["requirement"].startswith(VISUAL_TAG)]
-                if any(row["verdict"] != "met" for row in content):
-                    raise RuntimeError("Working bakery site content was not fully verified and credited")
             elif requirements[5]["verdict"] != "met":
                 raise RuntimeError("Working control deletion was not fully verified and credited")
         reports[member.miner_hotkey + ("/" + member.task_id if member.task_id else "")] = {
@@ -193,8 +155,6 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
             "execution": execution,
             "observations": observations,
         }
-    if visual_rows:
-        visual_agreement(visual_rows)
     summary = {
         "round": plan.model_dump(mode="json"),
         "reports": reports,
