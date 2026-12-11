@@ -161,8 +161,9 @@ class RunnerBuildStatus(StrEnum):
 class PaidWith(StrEnum):
     """What the runner used to pay for a build's inference, decided from the key it received."""
 
-    # no key: the runner's own Claude subscription
+    # no key: the runner's own OpenRouter key
     RUNNER = "runner"
+    # only on builds an earlier runner started with a Claude subscription token, which the runner now refuses
     SUBSCRIPTION_TOKEN = "subscription_token"  # noqa: S105 - a kind of key, not a key
     OPENROUTER_KEY = "openrouter_key"
     API_KEY = "api_key"

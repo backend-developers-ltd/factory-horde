@@ -9,7 +9,7 @@ from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
 
-from ..builds import Build, Builds
+from ..builds import SUBSCRIPTION_TOKEN_REFUSED, Build, Builds
 from ..factories import Factories
 from ..sandbox import Sandbox
 from ..settings import Settings
@@ -58,7 +58,6 @@ class BuildTests(RunnerCase):
             "no key": ({}, "runner"),
             "null key": ({"api_key": None}, "runner"),
             "blank key": ({"api_key": " \n"}, "runner"),
-            "subscription token": ({"api_key": "  sk-ant-oat01-dummy-subscription-token"}, "subscription_token"),
             "openrouter key": ({"api_key": "sk-or-v1-dummy-openrouter-key"}, "openrouter_key"),
             "api key": ({"api_key": "sk-ant-api03-dummy-customer-key"}, "api_key"),
         }
@@ -72,11 +71,19 @@ class BuildTests(RunnerCase):
 
     def test_what_pays_for_a_build_is_kept_after_a_restart(self):
         self.start()
-        build_id = self.build(api_key="sk-ant-oat01-dummy-subscription-token")
+        build_id = self.build(api_key="sk-or-v1-dummy-openrouter-key")
         self.wait_until_finished(build_id)
         self.runner.stop()
         self.start()
-        self.assertEqual(self.call("GET", f"/builds/{build_id}")[1]["paid_with"], "subscription_token")
+        self.assertEqual(self.call("GET", f"/builds/{build_id}")[1]["paid_with"], "openrouter_key")
+
+    def test_build_paid_with_a_subscription_token_is_refused(self):
+        self.start()
+        build_id = str(uuid.uuid4())
+        body = {"specification": "# Bakery\n", "api_key": "  sk-ant-oat01-dummy-subscription-token"}
+        self.assertEqual(self.call("PUT", f"/builds/{build_id}", body), (400, {"error": SUBSCRIPTION_TOKEN_REFUSED}))
+        self.assertEqual(self.call("GET", f"/builds/{build_id}")[0], 404)
+        self.assertEqual(self.workload_runs("/usr/local/bin/factory-horde-factory"), [])
 
     def test_build_saved_without_what_pays_for_it_is_shown_without_it(self):
         build_id = str(uuid.uuid4())

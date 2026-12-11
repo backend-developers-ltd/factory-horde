@@ -596,11 +596,10 @@ def test_an_unknown_build_is_not_found(contact):
     ("key", "paid_with"),
     [
         ({}, PaidWith.RUNNER),
-        ({"api_key": "sk-ant-oat01-contract-test-token"}, PaidWith.SUBSCRIPTION_TOKEN),
         ({"api_key": "sk-or-v1-contract-test-key"}, PaidWith.OPENROUTER_KEY),
         ({"api_key": CREDENTIALS.api_key.secret}, PaidWith.API_KEY),
     ],
-    ids=["no-key", "subscription-token", "openrouter-key", "api-key"],
+    ids=["no-key", "openrouter-key", "api-key"],
 )
 def test_the_fake_runner_reports_what_pays_for_a_build_like_the_real_one(real_runner, key, paid_with):
     with serving(FakeRunner()) as fake_runner_url:
@@ -619,6 +618,7 @@ def test_the_fake_runner_reports_what_pays_for_a_build_like_the_real_one(real_ru
         ("POST", f"/conversations/{CONVERSATION}/turns", b"", True),
         ("PUT", f"/builds/{BUILD}", b"[1, 2", True),
         ("PUT", f"/builds/{BUILD}", b'{"specification": "# x", "api_key": 1}', True),
+        ("PUT", f"/builds/{BUILD}", b'{"specification": "# x", "api_key": " sk-ant-oat01-contract-test-token"}', True),
         (
             "PUT",
             f"/builds/{BUILD}",
@@ -652,6 +652,7 @@ def test_the_fake_runner_reports_what_pays_for_a_build_like_the_real_one(real_ru
         "empty-body",
         "build-not-json",
         "build-key-not-a-string",
+        "build-key-a-subscription-token",
         "build-factory-hotkey-not-a-string",
         "turn-factory-not-pinned",
         "turn-factory-null",

@@ -41,7 +41,7 @@ Follow [published operator installation](../installer/README.md#published-operat
 ```bash
 umask 077
 curl -fsSL "$RELEASE_URL/refinery/validator.env.example" -o "$HOME/operator.env"
-# Fill in HOST_WALLET_DIR, VALIDATOR_HOTKEY, CLAUDE_CODE_OAUTH_TOKEN, METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD.
+# Fill in HOST_WALLET_DIR, VALIDATOR_HOTKEY, OPENROUTER_API_KEY, METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD.
 bash "$BOOTSTRAP/install.sh" "$HOME/factory-horde" --env-file "$HOME/operator.env" --ref "$RELEASE_REF"
 ```
 
@@ -53,7 +53,7 @@ To show this validator's rounds on the Refinery facilitator's subnet dashboard, 
 
 Rounds last 60 minutes: 30 minutes generation, 5 minutes stop confirmation and 25 minutes evaluation. Every factory gets each task in `TASK_DIRECTORY` ([server task files](../installer/README.md#server-task-files)); the directory must contain at least one task before rounds are admitted.
 
-Factories call Claude through the validator's [inference proxy](../installer/README.md#task-specification-and-inference-proxy). `CLAUDE_CODE_OAUTH_TOKEN` is a Claude subscription token from `claude setup-token`; it stays in `.env` on the validator server and is never given to factories, which reach only the proxy. Each factory and judge gets a separate internal network connected only to the proxy. Application checks have no network. The proxy applies no per-factory quota.
+Factories call Claude through the validator's [inference proxy](../installer/README.md#task-specification-and-inference-proxy), which forwards to OpenRouter. `OPENROUTER_API_KEY` is an OpenRouter API key; it stays in `.env` on the validator server and is never given to factories, which reach only the proxy. Each factory and judge gets a separate internal network connected only to the proxy. Application checks have no network. The proxy applies no per-factory quota.
 
 ## Miner
 
@@ -84,7 +84,7 @@ The deployment changes no subnet setting. It expects subnet 11 to allow registra
 - **Release selection.** Refinery is a production deployment on another chain, so `ENVIRONMENT=production` and it runs the same images as mainnet. Its validator follows its own branch, `deploy-validator-refinery`. A release usually goes there first and, once it works on Refinery, the same commit goes to the production branch; it can also go to both at once (see [releasing](../knowledge/validator.deploy.md#releasing)). Neither server deploys source checkouts.
 - **Images.** Refinery runs the validator and judge published for the commit of each applied release, by digest; miners choose the published miner image they run. The miners commit demo factories from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) rather than the baseline factory; the earlier localnet candidate is historical acceptance evidence, not the active application release.
 - **Mining.** Three demo miners on one server commit factories that write the requested program with Claude. The historical fixture judge draws random scores. Review scoring uses the judge of the applied release. The example selects `JUDGE_MODE=review` and provides one list of criteria for all miners. Review weights start with the first eligible review round.
-- **Inference.** All factories and judges use one Claude subscription through the validator's proxy, without a per-workload quota; peer workloads use separate isolated networks.
+- **Inference.** All factories and judges use one OpenRouter API key through the validator's proxy, without a per-workload quota; peer workloads use separate isolated networks.
 - **Round length.** Rounds last 60 minutes (30/5/25 minutes) instead of the default two hours (60/5/55 minutes).
 - **Network access.** Both servers share the chain's private VLAN. Outside miners cannot reach the chain, which a real subnet would expose publicly.
 - **Pylon EVM endpoints.** Both Pylons keep their default public mainnet EVM endpoints; FactoryHorde does not use EVM calls.

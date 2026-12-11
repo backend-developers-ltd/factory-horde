@@ -410,8 +410,6 @@ views and listens only on the `docker0` address at `NODE_EXPORTER_HOST_PORT` (91
 upstream credentials are required. Prometheus also scrapes the validator at
 `validator:9101/metrics`. A Nexus actor owns this server; executor metrics come
 from atomic files through the same scrape path. Host metrics remain host metrics.
-It also scrapes `claude-usage-exporter:9102`, which exports Claude subscription
-budget use only when the inference proxy runs.
 The validator readiness health check requires the host executor to be installed
 and running, even with dispatch disabled.
 

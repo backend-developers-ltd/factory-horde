@@ -320,18 +320,19 @@ reports it in the build's status.
 
 - The specification is the accepted proposal's, followed by `## Additional details from the customer` and the
   brief changes recorded after a refusal, if any.
-- `api_key` is the key that pays for the build, a Claude subscription token from `claude setup-token`, an Anthropic
-  API key from Claude Console (platform.claude.com), such as `sk-ant-api03-…`, or an OpenRouter API key, such as
-  `sk-or-v1-…`: the user's own (`byok`), or `FREE_BUILD_API_KEY` for a staff user's `free` build. The facilitator
-  never stores it. The runner gives it to an inference proxy of the build's own, which sends it upstream; the
-  factory's container never receives it. The runner tells the kinds apart by prefix: the proxy sends a subscription
-  token (`sk-ant-oat…`) to Anthropic as the `Authorization: Bearer` header, an OpenRouter key (`sk-or-…`) as the
+- `api_key` is the key that pays for the build, an OpenRouter API key, such as `sk-or-v1-…`, or an Anthropic API
+  key from Claude Console (platform.claude.com), such as `sk-ant-api03-…`: the user's own (`byok`), or
+  `FREE_BUILD_API_KEY` for a staff user's `free` build. The facilitator never stores it. The runner gives it to an
+  inference proxy of the build's own, which sends it upstream; the factory's container never receives it. The
+  runner tells the kinds apart by prefix: the proxy sends an OpenRouter key (`sk-or-…`) as the
   `Authorization: Bearer` header to OpenRouter's Anthropic-compatible endpoint, and any other key to Anthropic as
   the `x-api-key` header. The runner keeps the key only in memory, never on disk, in Docker's container
-  configuration, in a status or in its log, and does not check it in advance. A build without a key, or with a
-  `null` or blank one, runs on the runner operator's Claude subscription (`CLAUDE_CODE_OAUTH_TOKEN`), which every
-  interview turn uses too. An `api_key` that is not a string is answered with 400
-  `{"error": "api_key must be a string"}`.
+  configuration, in a status or in its log, and does not check it with its provider in advance. A build without a
+  key, or with a `null` or blank one, runs on the runner operator's OpenRouter key (`OPENROUTER_API_KEY`), which
+  every interview turn uses too. An `api_key` that is not a string is answered with 400
+  `{"error": "api_key must be a string"}`, and a Claude subscription token from `claude setup-token`
+  (`sk-ant-oat…`) with 400 and an error that asks for an OpenRouter or Claude Console API key; the user sees that
+  error as the reason the build did not start.
 - Each payment starts a build under a new build ID. The runner answers 202, or 200 when the same request arrives
   again, so a repeated request never starts a second build; the repeated request's key and factory are ignored.
 
@@ -364,9 +365,9 @@ The build sync, a task on the `celery` queue that runs every `BUILD_SYNC_INTERVA
 - `error`: why a failed build failed, cut to 2_000 characters. Without one, the user sees "The factory did not say
   why the build failed."
 - `paid_with`: what pays for the build's inference, as the runner decided it from the key it received: `runner` (no
-  key, so the runner operator's subscription), `subscription_token`, `openrouter_key` or `api_key`. Only the runner
-  knows what it used; the facilitator only knows what it sent. A missing or unknown value counts as none and keeps
-  the one last reported.
+  key, so the runner operator's OpenRouter key), `openrouter_key` or `api_key`, or `subscription_token` on a build
+  that an earlier runner started with a Claude subscription token. Only the runner knows what it used; the
+  facilitator only knows what it sent. A missing or unknown value counts as none and keeps the one last reported.
   The facilitator returns it as the build's `paid_with` in its API, or `null` until the runner reports it. The build
   page shows it to everyone who can open the build, and a `free` build as free of charge whatever the runner reports.
 - `factory` (the miner's hotkey and image) and any other field are ignored.
@@ -475,7 +476,7 @@ replies to the interview contract's author as well.
 ## Fake runner
 
 `testing/fake_runner.py` answers like the runner and uses only the standard library, so development and the
-contact tests need neither Docker nor a Claude subscription:
+contact tests need neither Docker nor an inference key:
 
 - Turns run in the background and are reported by `turns/latest`. Conversations and replies are checked as the
   runner checks them, with the same 400 answers and failed turns. A second turn of a conversation, or a `DELETE`

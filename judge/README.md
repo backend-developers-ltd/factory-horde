@@ -30,7 +30,7 @@ Unsafe or empty projects, and projects the model shows cannot run at all in the 
 
 All sandbox commands of one evaluation share a budget that ends `EXECUTOR_JUDGE_RESERVE_SECONDS` (default 180) before the judge deadline, published by the executor as `/runner/budget.json`. `progress.json` shows the model the remaining seconds. When the budget runs out, the running command is stopped, later commands are not executed, and the model finishes with the evidence it has, marking undemonstrated requirements unmet; only then may an unmet verdict omit check references. Explicit `JUDGE_MODE=fixture` retains random scores for offline orchestration tests. The executor still accepts the earlier CLI `args` exchange for already-frozen jobs during an upgrade.
 
-Factories and judge controllers each receive their own internal proxy-only network. The real subscription credential stays at the proxy. Application execution always uses `--network none`.
+Factories and judge controllers each receive their own internal proxy-only network. The real OpenRouter API key stays at the proxy. Application execution always uses `--network none`.
 
 ## Verification
 

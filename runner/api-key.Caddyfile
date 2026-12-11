@@ -1,5 +1,5 @@
 # A build's own inference proxy, for a customer who pays with a Claude Console API key: the routes of the
-# runner's Caddyfile, but the key goes upstream as x-api-key instead of a subscription token.
+# runner's Caddyfile, but requests go to Anthropic with the key as x-api-key.
 {
 	admin off
 	auto_https off
