@@ -4,20 +4,20 @@
   "criteria": {
     "layout": [
       {
-        "id": "L1",
-        "question": "On the desktop first screen it is immediately clear what the site is about and what its main content or action is."
+        "id": "L8",
+        "question": "Content keeps consistent margins: text and blocks do not touch the edges of the screen or of their containers."
       },
       {
-        "id": "L2",
-        "question": "On desktop, related elements are grouped and aligned to a consistent structure with even spacing; nothing looks cramped, stranded or misaligned."
+        "id": "L10",
+        "question": "Spacing between elements on desktop is even and generous; no text or blocks are crowded against each other."
       },
       {
-        "id": "L5",
-        "question": "The desktop page is divided into visibly distinct sections, such as a header, a main area and separate content blocks, not one undivided column."
+        "id": "L12",
+        "question": "On the mobile first screen, text is comfortably readable without zooming and no content is cut off at the right edge."
       },
       {
-        "id": "L7",
-        "question": "On the first screen the main heading or message clearly stands out in size or weight from everything else."
+        "id": "L14",
+        "question": "The page looks composed for the screen, with a deliberate width and structure, not like a plain document flowing from the top left."
       }
     ],
     "finish": [
@@ -40,20 +40,20 @@
     ],
     "imagery": [
       {
-        "id": "I1",
-        "question": "At least one picture or illustration, beyond icons and plain backgrounds, is visible in the screenshots."
-      },
-      {
         "id": "I2",
         "question": "The imagery shows subject matter that fits the brief."
       },
       {
-        "id": "I3",
-        "question": "The imagery is rendered properly: not stretched, pixelated, badly cropped, missing or a placeholder."
-      },
-      {
         "id": "I4",
         "question": "The imagery is integrated into the layout: sensibly sized and placed on both desktop and mobile."
+      },
+      {
+        "id": "I10",
+        "question": "No picture is blurry, pixelated or visibly low-resolution at the size it is shown."
+      },
+      {
+        "id": "I11",
+        "question": "Pictures sit within the layout's structure, such as in cards, columns or a hero area, not scattered across the page."
       }
     ]
   }

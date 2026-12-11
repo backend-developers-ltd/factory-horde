@@ -1246,3 +1246,20 @@ def test_weights_follow_the_frozen_order_of_merged_verdicts(directories: Directo
     assert verdicts(directories) == ["unmet", "met", "partial", "met"]
     # (4 * 0 + 1 * 1 + 2 * 0.5 + 1 * 1) / 8; the visual verdicts first would give 0.875.
     assert load(directories[2] / "report.json")["score"] == 0.375
+
+
+def test_selection_on_real_sites_needs_a_gap_and_stability() -> None:
+    fixture = {"polished": 1.0, "mediocre": 0.0, "broken": 0.0, "injected": 0.0}
+    rates = {site: dict.fromkeys("ABCDI", rate) for site, rate in fixture.items()}
+    classes = {"p1": "polished", "p2": "polished", "m1": "mediocre", "m2": "mediocre", "m3": "mediocre"}
+    real = {
+        # A separates the classes, B holds on mediocre sites too, C wavers on most sites, D separates less than A.
+        "p1": {"A": 1.0, "B": 1.0, "C": 0.5, "D": 1.0, "I": 1.0},
+        "p2": {"A": 1.0, "B": 1.0, "C": 0.6, "D": 0.9, "I": 0.0},
+        "m1": {"A": 0.0, "B": 0.9, "C": 0.4, "D": 0.0, "I": 1.0},
+        "m2": {"A": 0.0, "B": 1.0, "C": 0.0, "D": 0.0, "I": 1.0},
+        "m3": {"A": 0.1, "B": 0.0, "C": 0.5, "D": 1.0, "I": 0.0},
+    }
+    pool = {"layout": ["D", "C", "B", "A"], "imagery": ["I"]}
+    # Imagery is not a mark of quality, so I stays although mediocre sites show more of it.
+    assert select_questions(rates, pool, real, classes) == {"layout": ["A", "D"], "imagery": ["I"]}
