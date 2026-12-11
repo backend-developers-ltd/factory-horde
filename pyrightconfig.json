@@ -8,6 +8,7 @@
     "**/.*",
     // Factory-written code, never part of the repository.
     "runner/data",
+    "localnet/state",
     // These use the localnet chain SDK: CI checks them in the miner's environment with its bootstrap group.
     "localnet/bootstrap.py",
     "localnet/check_weights.py",

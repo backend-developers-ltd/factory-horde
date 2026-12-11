@@ -6,11 +6,11 @@ the controller exchanges requests, captures and screenshots with the executor on
 
 import hashlib
 import json
-import shutil
 import threading
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -18,8 +18,9 @@ from executor.executor import ApplicationRunner
 from executor.test_application_runner import BROWSER_IMAGE, application_runner
 from executor.test_application_runner import pytestmark as real_docker
 
-from .judge import ModelCall, RunnerChannel, Screenshot, evaluate
+from .judge import ModelCall, RunnerChannel, Screenshot, as_object, evaluate, rubric
 from .test_judge import FakeModel, decision
+from .test_site_audit import CLEAN
 
 pytestmark = real_docker
 REPO = Path(__file__).resolve().parents[1]
@@ -114,18 +115,32 @@ SCRIPTED = (
 CHECKS = (["step-2", "step-5"], ["step-3", "step-4"], ["step-3", "step-4"], ["step-3", "step-4"], ["step-5"])
 
 
-@pytest.fixture
-def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Session]:
+VISUAL_TASK = {
+    "specification": "Build a static website for a bakery with index.html in the project root.",
+    "requirements": [
+        "The home page names the bakery.",
+        "The home page lists the opening hours.",
+        "[visual-v1:render] The site renders cleanly at desktop and mobile widths.",
+        "[visual-v1:layout] The page has a clear visual hierarchy and an orderly layout.",
+        "[visual-v1:finish] Colour, typography and component styling look finished.",
+        "[visual-v1:imagery] The page shows imagery of the bakery's products.",
+    ],
+}
+
+
+def open_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, page: str, task: dict[str, Any]
+) -> Generator[Session]:
+    """Serve a judge job for a one-page site and a task through a live executor runner."""
     if not BROWSER_IMAGE:
         pytest.skip("Set FH_RUNNER_BROWSER_IMAGE to a judge image with Chromium")
     root = tmp_path.resolve()
     runners = application_runner(root, BROWSER_IMAGE)
     runner = next(runners)
     submission = root / runner.request.output_dir
-    shutil.copyfile(BEHAVIORAL / "site.html", submission / "index.html")
+    (submission / "index.html").write_text(page)
     channel = root / runner.channel
     channel.mkdir(parents=True)
-    task = json.loads((BEHAVIORAL / "site-task.json").read_text())
     specification = task["specification"].encode()
     inputs, report = root / "input", root / "report"
     inputs.mkdir()
@@ -162,6 +177,17 @@ def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Sessio
         for _ in runners:
             pass
     assert not failures
+
+
+@pytest.fixture
+def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Session]:
+    task = json.loads((BEHAVIORAL / "site-task.json").read_text())
+    yield from open_session(tmp_path, monkeypatch, (BEHAVIORAL / "site.html").read_text(), task)
+
+
+@pytest.fixture
+def visual_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Session]:
+    yield from open_session(tmp_path, monkeypatch, CLEAN, VISUAL_TASK)
 
 
 def checks(session: Session) -> list[str]:
@@ -220,3 +246,26 @@ def test_viewing_a_non_image_shows_the_refusal_and_no_screenshot(session: Sessio
     assert viewed["exit_code"] != 0 and "not a PNG image" in str(viewed["stderr"])
     assert "image" not in viewed and not (session.report / "step-1.image.png").exists()
     assert model.screenshots[1] == []
+
+
+def test_fixed_routine_audits_and_views_in_the_real_sandbox(visual_session: Session) -> None:
+    questions = [item["id"] for items in rubric().values() for item in items]
+    yes = {"structured_output": {"answers": [{"id": q, "answer": "yes", "observation": "seen"} for q in questions]}}
+    content = [
+        {"id": i, "verdict": "met", "reason": "read", "evidence": "source", "check_ids": ["step-5"]} for i in (1, 2)
+    ]
+    read = command(shell("head -c 2000 /app/index.html"))
+    scripted = FakeModel(*[yes] * 5, read, decision("finish", requirements=content))
+    assert visual_session.evaluate(scripted) == 0
+    review = json.loads((visual_session.report / "review.json").read_text())
+    assert [item["verdict"] for item in review["requirements"]] == ["met"] * 6
+    assert review["requirements"][2]["reason"] == "visual-v1 audit: no defects"
+    visual = json.loads((visual_session.report / "visual.json").read_text())
+    assert visual["audit"]["defects"] == [] and visual["audit"]["imagery"]["present"] is True
+    images = [(visual_session.report / f"step-{number}.image.png").read_bytes() for number in (2, 3, 4)]
+    assert all(image.startswith(PNG_SIGNATURE) for image in images)
+    shown = [Screenshot(f"step-{number}", image) for number, image in zip((2, 3, 4), images, strict=True)]
+    assert scripted.screenshots == [shown] * 7
+    widths = [as_object(observation(visual_session, number)["image"])["width"] for number in (2, 3, 4)]
+    assert widths == [1280, 390, 1280]
+    assert len(checks(visual_session)) == 5

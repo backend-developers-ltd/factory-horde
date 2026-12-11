@@ -1,0 +1,60 @@
+{
+  "routine": "visual-v1",
+  "samples": 5,
+  "criteria": {
+    "layout": [
+      {
+        "id": "L1",
+        "question": "Content keeps consistent margins: text and blocks do not touch the edges of the screen or of their containers."
+      },
+      {
+        "id": "L2",
+        "question": "Spacing between elements on desktop is even and generous; no text or blocks are crowded against each other."
+      },
+      {
+        "id": "L3",
+        "question": "On the mobile first screen, text is comfortably readable without zooming and no content is cut off at the right edge."
+      },
+      {
+        "id": "L4",
+        "question": "The page looks composed for the screen, with a deliberate width and structure, not like a plain document flowing from the top left."
+      }
+    ],
+    "finish": [
+      {
+        "id": "F1",
+        "question": "The colours form a deliberate, limited palette that is used consistently."
+      },
+      {
+        "id": "F2",
+        "question": "Typography is consistent and legible, with a clear difference between headings and body text."
+      },
+      {
+        "id": "F3",
+        "question": "Recurring elements such as buttons, links, cards and sections share one consistent style."
+      },
+      {
+        "id": "F4",
+        "question": "The page looks like a finished, professionally designed site, not an unstyled or browser-default document."
+      }
+    ],
+    "imagery": [
+      {
+        "id": "I1",
+        "question": "The imagery shows subject matter that fits the brief."
+      },
+      {
+        "id": "I2",
+        "question": "The imagery is integrated into the layout: sensibly sized and placed on both desktop and mobile."
+      },
+      {
+        "id": "I3",
+        "question": "No picture is blurry, pixelated or visibly low-resolution at the size it is shown."
+      },
+      {
+        "id": "I4",
+        "question": "Pictures sit within the layout's structure, such as in cards, columns or a hero area, not scattered across the page."
+      }
+    ]
+  }
+}

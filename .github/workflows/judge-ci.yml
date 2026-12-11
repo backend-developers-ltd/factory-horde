@@ -93,4 +93,5 @@ jobs:
           FH_RUNNER_BROWSER_IMAGE: factory-horde-judge:ci
         run: |
           uv run --project validator pytest -q --tb=short -r fEs \
-            executor/test_application_runner.py judge/test_website_judging.py localnet/fixtures/behavioral/test_sites.py
+            executor/test_application_runner.py judge/test_website_judging.py localnet/fixtures/behavioral/test_sites.py \
+            judge/test_site_audit.py
