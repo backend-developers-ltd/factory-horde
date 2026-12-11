@@ -1,5 +1,5 @@
 import { act, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import { scoreChartData, SERIES_COLORS } from "../../domain/scores";
 import { SCORES_POLL_MS } from "../../state/polling";
 import { type FakeReply, ok } from "../../test/fakeApi";
@@ -31,6 +31,9 @@ function serveChain(name: string) {
   document.head.append(meta);
 }
 
+// within a week of every round of the fixtures, so the score chart shows them all
+const NOW = Date.parse("2026-10-08T00:00:00Z");
+
 const BOB_IMAGE = `ghcr.io/example/other-factory@sha256:${"1".repeat(64)}`;
 
 /** A past round in which each listed miner of the fixture took part with the given score. */
@@ -59,6 +62,10 @@ function rowTexts(table: HTMLElement): string[][] {
 }
 
 describe("subnet dashboard", () => {
+  beforeEach(() => {
+    vi.setSystemTime(NOW);
+  });
+
   test("is the home page and names the validator whose scores it shows", async ({ api }) => {
     api.on("GET", "scores/", ok(scoresFixture())).on("GET", "project/", ok(null));
 
@@ -115,6 +122,7 @@ describe("subnet dashboard", () => {
     renderApp("/");
 
     const chart = await screen.findByRole("region", { name: "Scores over time" });
+    expect(chart).toHaveTextContent("In the last 7 days");
     expect(within(chart).getByRole("img", { name: "Scores of 4 miners over 2 rounds" })).toBeInTheDocument();
     expect(chart.querySelectorAll(".recharts-line")).toHaveLength(4);
     expect(chart.querySelectorAll(".score-chart__isolated-dot")).toHaveLength(0);
@@ -145,6 +153,18 @@ describe("subnet dashboard", () => {
     expect(chart.querySelector(".score-chart__isolated-dot")).toHaveAttribute("fill", SERIES_COLORS[1]);
     expect(chart.querySelectorAll(".score-chart__version-ring")).toHaveLength(0);
     expect(chart).not.toHaveTextContent("A ring marks");
+  });
+
+  test("leaves the chart out when no round completed in the last seven days", async ({ api }) => {
+    // exactly seven days and a millisecond after the latest round
+    vi.setSystemTime(Date.parse("2026-10-08T16:00:30.001Z"));
+    api.on("GET", "scores/", ok(scoresFixture())).on("GET", "project/", ok(null));
+
+    renderApp("/");
+
+    expect(await screen.findByRole("region", { name: "Round 2" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Rounds won" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Scores over time" })).not.toBeInTheDocument();
   });
 
   test("tells who won the shown rounds", async ({ api }) => {
@@ -427,8 +447,8 @@ describe("score chart data", () => {
     const colours = (data: ReturnType<typeof scoreChartData>) =>
       Object.fromEntries(data.series.map((series) => [series.hotkey, series.color]));
 
-    expect(colours(scoreChartData(reordered))).toEqual(colours(scoreChartData(subnet)));
-    expect(colours(scoreChartData(subnet))).toEqual({
+    expect(colours(scoreChartData(reordered, NOW))).toEqual(colours(scoreChartData(subnet, NOW)));
+    expect(colours(scoreChartData(subnet, NOW))).toEqual({
       [DAVE]: SERIES_COLORS[0],
       [BOB]: SERIES_COLORS[1],
       [CHARLIE]: SERIES_COLORS[2],
@@ -461,11 +481,32 @@ describe("score chart data", () => {
       ],
     });
 
-    const data = scoreChartData(subnet);
+    const data = scoreChartData(subnet, NOW);
 
     expect(data.series.map((series) => series.hotkey)).toEqual(hotkeys.slice(2));
     expect(data.series[0]?.factory).toBe("example/new");
     expect(data.hidden).toBe(2);
     expect(data.rows).toHaveLength(2);
+  });
+
+  test("shows only the rounds completed in the last seven days", () => {
+    const subnet = scoresFixture({
+      latest: null,
+      history: [
+        pastRound(1, BOB, { bob: 0.5 }),
+        pastRound(2, ALICE, { alice: 0.6 }),
+        pastRound(3, ALICE, { alice: 0.7 }),
+      ],
+    });
+    const weekAfterFirst = Date.parse("2026-10-08T12:00:30Z");
+
+    const atFirst = scoreChartData(subnet, weekAfterFirst);
+    const pastFirst = scoreChartData(subnet, weekAfterFirst + 1);
+
+    expect(atFirst.rows.map((row) => row.sequence)).toEqual([1, 2, 3]);
+    expect(atFirst.series.map((series) => series.hotkey)).toEqual([BOB, ALICE]);
+    expect(pastFirst.rows.map((row) => row.sequence)).toEqual([2, 3]);
+    expect(pastFirst.series.map((series) => series.hotkey)).toEqual([ALICE]);
+    expect(pastFirst.hidden).toBe(0);
   });
 });
