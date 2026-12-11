@@ -83,12 +83,9 @@ services:
       <<: *logging
 
   app:
-    build:
-      context: .
-      dockerfile: app/Dockerfile
-      args:
-        GIT_SHA: ${GIT_SHA:-unknown}
-    image: facilitator/app
+    # The release's image: bin/follow-release.sh pins the digest that .github/workflows/deploy-facilitator.yml
+    # published for the deployed commit in docker-compose.override.yml, for app and both Celery services.
+    image: ghcr.io/backend-developers-ltd/factory-horde-facilitator:release
     healthcheck:
       test: ["CMD", "./healthcheck.py", "/var/run/gunicorn/gunicorn.sock"]
     init: true
@@ -121,8 +118,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   celery-worker:
-    image: facilitator/app
-    pull_policy: never  # built locally by the `app` service; `docker compose pull` must skip it
+    image: ghcr.io/backend-developers-ltd/factory-horde-facilitator:release
     init: true
     stop_grace_period: 30s
     healthcheck:
@@ -152,8 +148,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   celery-beat:
-    image: facilitator/app
-    pull_policy: never  # built locally by the `app` service; `docker compose pull` must skip it
+    image: ghcr.io/backend-developers-ltd/factory-horde-facilitator:release
     init: true
     restart: unless-stopped
     env_file: ./.env

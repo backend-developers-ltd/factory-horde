@@ -1,0 +1,29 @@
+name: Deploy facilitator
+
+# A push to deploy-facilitator-<chain> is a facilitator release for that chain, the runner included. The
+# facilitator's server follows the branch (facilitator/bin/follow-release.sh): it checks out the commit and
+# deploys the facilitator image this workflow publishes for it, by digest, and updates the runner from the same
+# commit. Until the image is published, the server waits and changes nothing.
+on:
+  push:
+    branches: ['deploy-facilitator-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  facilitator:
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      image: factory-horde-facilitator
+      context: facilitator
+      file: facilitator/app/envs/prod/Dockerfile
+      # The image is built once per facilitator/ tree, so this is the first commit that built it.
+      build-args: GIT_SHA=${{ github.sha }}
+      # The static files entrypoint.sh publishes to nginx and the web client's entry page must be in the image.
+      smoke: |
+        for path in /root/static/admin/css/base.css /root/static/index.html /root/src/frontend-dist/index.html; do
+          docker run --rm --network none --entrypoint=test "$REFERENCE" -f "$path"
+        done

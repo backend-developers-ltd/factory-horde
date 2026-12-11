@@ -1,0 +1,21 @@
+name: Deploy miner
+
+# A push to deploy-miner publishes the miner image (the submitter) of that commit as
+# factory-horde-miner:sha-<commit>; its digest is in the run's summary. No server follows the branch: miners
+# select a published digest in their own configuration (MINER_IMAGE for miner/docker-compose.yml).
+on:
+  push:
+    branches: [deploy-miner]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  miner:
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      image: factory-horde-miner
+      context: miner
+      smoke: docker run --rm --network none "$REFERENCE" --help

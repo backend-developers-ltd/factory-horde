@@ -24,8 +24,9 @@ checksum. [Candidate instructions](../envs/candidate/README.md) use the exact
 configuration revision above. Later acceptance/documentation commits do not change
 the packaged application or executor bytes. This candidate was never promoted;
 building/publishing artifacts is separate from operator release selection. Since 23
-November 2026 `deploy-config-production` runs FactoryHorde as mechanism 1 of subnet 12
-(see [production](../production/README.md)); emissions were not changed.
+November 2026 FactoryHorde runs as mechanism 1 of subnet 12, released through the `deploy-*-production`
+branches (see [production](../production/README.md) and [deploy procedures](../knowledge/validator.deploy.md));
+emissions were not changed.
 
 ## Reproduction and evidence
 

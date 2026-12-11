@@ -1,0 +1,135 @@
+name: Publish release image
+
+# Called by the deploy workflows. Publishes one image of a release commit as <image>:sha-<commit>, which the
+# servers following a deploy-* branch look up when they apply that commit. The image is built once per source
+# tree (<image>:tree-<git tree hash>): a release that leaves its sources unchanged keeps the same digest, and
+# pushing one commit to the Refinery and the production branch yields the same image on both.
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Package name under ghcr.io/backend-developers-ltd, such as factory-horde-validator.
+        required: true
+        type: string
+      context:
+        description: Build context, which is also the source tree that identifies a build.
+        required: true
+        type: string
+      file:
+        description: Dockerfile, when it is not the context's own.
+        required: false
+        type: string
+        default: ''
+      build-args:
+        description: Build arguments, one KEY=value per line.
+        required: false
+        type: string
+        default: ''
+      smoke:
+        description: Bash commands that check the published image, named by $REFERENCE.
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # Serialized per image and commit, so that two branches receiving the same commit share one build. A group
+    # keeps only its newest pending run, so it must not span commits: every commit needs its own tag.
+    concurrency:
+      group: publish-${{ inputs.image }}-${{ github.sha }}
+      cancel-in-progress: false
+    env:
+      IMAGE: ghcr.io/backend-developers-ltd/${{ inputs.image }}
+    steps:
+      - name: Upgrade runner CA certificates
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --only-upgrade ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=docker.io/moby/buildkit@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c # v0.34.1
+
+      - name: Find an image of this commit or of its source tree
+        id: source
+        env:
+          CONTEXT: ${{ inputs.context }}
+        run: |
+          set -euo pipefail
+          TREE=$(git rev-parse "HEAD:$CONTEXT")
+          echo "tree=$TREE" >> "$GITHUB_OUTPUT"
+          # Only the registry's answer that a tag (or the whole package) does not exist counts as unpublished.
+          # Any other failure, such as a network or server error, stops the job: taking it for a missing image
+          # would rebuild the image and move a commit tag that servers may already run.
+          published() {
+            local output
+            if output=$(docker buildx imagetools inspect "$1" 2>&1 > /dev/null); then
+              return 0
+            elif grep -qiE 'not found|name unknown|denied|403 Forbidden' <<< "$output"; then
+              return 1
+            fi
+            printf 'Cannot tell whether %s is published:\n%s\n' "$1" "$output" >&2
+            exit 1
+          }
+          if published "$IMAGE:sha-$GITHUB_SHA"; then
+            echo "state=tagged" >> "$GITHUB_OUTPUT"
+          elif published "$IMAGE:tree-$TREE"; then
+            echo "state=built" >> "$GITHUB_OUTPUT"
+          else
+            echo "state=missing" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push
+        if: steps.source.outputs.state == 'missing'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.file }}
+          build-args: ${{ inputs.build-args }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:tree-${{ steps.source.outputs.tree }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=${{ inputs.image }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.image }}
+
+      - name: Tag it for this release commit
+        id: tag
+        env:
+          TREE: ${{ steps.source.outputs.tree }}
+          STATE: ${{ steps.source.outputs.state }}
+        run: |
+          set -euo pipefail
+          digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest.Digest}}' | jq -r .; }
+          # A commit tag, once published, is never moved: servers may already run its digest.
+          if [[ "$STATE" != tagged ]]; then
+            docker buildx imagetools create --tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:tree-$TREE"
+            # A retag must name the same bytes, or every release would change the image.
+            [[ "$(digest "$IMAGE:sha-$GITHUB_SHA")" == "$(digest "$IMAGE:tree-$TREE")" ]]
+          fi
+          DIGEST=$(digest "$IMAGE:sha-$GITHUB_SHA")
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "reference=$IMAGE@$DIGEST" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "\`$IMAGE:sha-$GITHUB_SHA\`: \`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke check the published image
+        if: inputs.smoke != ''
+        env:
+          REFERENCE: ${{ steps.tag.outputs.reference }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$REFERENCE"
+          bash -euo pipefail -c "$SMOKE"

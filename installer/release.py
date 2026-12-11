@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Coherent, checksummed assets for the existing Compose/systemd installer and cron updater."""
+"""Coherent, checksummed releases for the validator's Compose/systemd installation.
+
+An installation follows a `deploy-validator-<chain>` branch: a cron updater resolves the branch to one commit,
+verifies that commit's files against its manifest and runs the images published for that commit by digest.
+"""
 
 from __future__ import annotations
 
@@ -44,7 +48,6 @@ ASSETS = (
     "envs/deployed/docker-compose.yml",
     "envs/deployed/alloy/config.alloy",
     "localnet/compose.yml",
-    "miner/docker-compose.yml",
 )
 EXECUTOR_KEYS = (
     "CONTAINER_UID",
@@ -64,8 +67,8 @@ EXECUTOR_KEYS = (
 )
 IDENTITY_KEYS = ("FACTORY_HORDE_DATA_ROOT", "EXECUTOR_USER", "EXECUTOR_GROUP", "EXECUTOR_PYTHON")
 LIMIT = 4 * 1024 * 1024
-# Every release commit has a judge built from it: .github/workflows/publish-judge.yml tags it sha-<commit>.
-JUDGE_REPOSITORY = "ghcr.io/backend-developers-ltd/factory-horde-judge"
+# The deploy workflows (.github/workflows/deploy-*.yml) tag every image they publish sha-<commit>.
+REGISTRY = "ghcr.io/backend-developers-ltd"
 # The judge's digest reference for the applied release; Compose passes it to the validator.
 JUDGE_FILE = "judge.env"
 MANIFEST_TYPES = (
@@ -76,6 +79,16 @@ MANIFEST_TYPES = (
 )
 # Set for an updater started by an older one; holds the revision that one resolved.
 HANDOFF = "FACTORY_HORDE_UPDATER_REVISION"
+
+
+# deploy-config-* is the previous release branch; installations still following it hand off to this updater.
+BRANCHES = r"deploy-(?:validator|config)-[a-z0-9-]+"
+VALIDATOR_REPOSITORY = "factory-horde-validator"
+JUDGE_REPOSITORY = "factory-horde-judge"
+COMPOSE_FILE = "envs/deployed/docker-compose.yml"
+# The repository's Compose file names the validator by this placeholder; the updater replaces it with the digest
+# reference published for the applied commit, so the installed file pins the image as a release used to.
+PLACEHOLDER = f"{REGISTRY}/{VALIDATOR_REPOSITORY}:release"
 
 
 class ReleaseError(RuntimeError):
@@ -231,20 +244,20 @@ def manifest(source: Path, *, check: bool) -> None:
         atomic_write(source / "executor/executor.sha256", checksum, 0o644)
     elif (source / "executor/executor.sha256").read_bytes() != checksum:
         raise ReleaseError("Executor checksum needs regeneration")
+    files = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in ASSETS}
     content = json_bytes(
         {
             "schema": 1,
             "protocol": protocol_from_source(executor),
             "python_min": [3, 14],
             "platform": "linux/amd64",
-            "files": {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in ASSETS},
+            "files": files,
         }
     )
-    if check:
-        if (source / MANIFEST).read_bytes() != content:
-            raise ReleaseError("Release manifest needs regeneration")
-    else:
+    if not check:
         atomic_write(source / MANIFEST, content, 0o644)
+    elif (source / MANIFEST).read_bytes() != content:
+        raise ReleaseError("Release manifest needs regeneration")
 
 
 @dataclass(frozen=True)
@@ -254,7 +267,19 @@ class Selection:
     ref: str
     source: str = RAW_URL
     git_url: str = GIT_URL
-    judge: str = JUDGE_REPOSITORY
+    # Where the release's images are published, as <host>/<owner>.
+    registry: str = REGISTRY
+
+    @classmethod
+    def read(cls, value: object) -> Selection:
+        """Load a selection persisted in installation.json."""
+        fields = object_value(value)
+        return cls(
+            ref=string_value(fields["ref"]),
+            source=string_value(fields["source"]),
+            git_url=string_value(fields["git_url"]),
+            registry=string_value(fields.get("registry", REGISTRY)),
+        )
 
     def resolve(self) -> tuple[str, str]:
         """Freeze the URL before any asset is fetched.
@@ -271,8 +296,8 @@ class Selection:
             raise ReleaseError("Use HTTPS or a loopback test server for release downloads")
         revision = self.ref
         if not re.fullmatch(r"[a-f0-9]{40}", revision):
-            if not re.fullmatch(r"deploy-config-[a-z0-9-]+", revision):
-                raise ReleaseError("Select a full commit SHA or a deploy-config-* branch")
+            if not re.fullmatch(BRANCHES, revision):
+                raise ReleaseError("Select a full commit SHA or a deploy-validator-* branch")
             response = run(["git", "ls-remote", "--exit-code", self.git_url, f"refs/heads/{revision}"])
             revision = response.split()[0]
         if not re.fullmatch(r"[a-f0-9]{40}", revision):
@@ -306,10 +331,10 @@ def stage_release(selection: Selection, stage: Path) -> tuple[str, bytes]:
         set(metadata) != {"schema", "protocol", "python_min", "platform", "files"}
         or type(metadata["schema"]) is not int
         or metadata["schema"] != 1
+        or metadata["platform"] != "linux/amd64"
         or type(metadata["protocol"]) is not int
         or metadata["protocol"] != PROTOCOL
         or metadata["python_min"] != [3, 14]
-        or metadata["platform"] != "linux/amd64"
     ):
         raise ReleaseError("Incompatible release schema/protocol/Python/platform")
     checksums = object_value(metadata["files"])
@@ -330,30 +355,54 @@ def stage_release(selection: Selection, stage: Path) -> tuple[str, bytes]:
     return revision, content
 
 
-def published_judge(revision: str, repository: str = JUDGE_REPOSITORY) -> str:
-    """Return the digest reference of the judge published for one release commit.
+def published_image(revision: str, repository: str) -> str:
+    """Return the digest reference of the image a deploy workflow published for one release commit.
 
-    The tag is read once, here; rounds and records then use only the digest. A registry that requires a
-    token says where to get one, as GHCR does even for anonymous pulls.
+    The tag is read once, here; installations, rounds and records then use only the digest. A registry that
+    requires a token says where to get one, as GHCR does even for anonymous pulls.
 
     Raises:
-        ReleaseError: The judge is not published yet or the registry's answer is unusable.
+        ReleaseError: The image is not published yet or the registry's answer is unusable.
     """
     host, _, name = repository.partition("/")
     if not re.fullmatch(r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+", name) or not (
         re.fullmatch(r"[a-z0-9.-]+\.[a-z]+", host) or re.fullmatch(r"127\.0\.0\.1:[0-9]+", host)
     ):
-        raise ReleaseError(f"Unsupported judge repository: {repository}")
+        raise ReleaseError(f"Unsupported image repository: {repository}")
     scheme = "http" if host.startswith("127.0.0.1:") else "https"
     try:
         digest = manifest_digest(f"{scheme}://{host}/v2/{name}/manifests/sha-{revision}")
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            raise ReleaseError(f"No judge is published for release {revision} yet; a later update retries") from error
-        raise ReleaseError(f"Judge lookup for release {revision} failed: HTTP {error.code}") from error
+            raise ReleaseError(
+                f"No {repository} is published for release {revision} yet; a later update retries"
+            ) from error
+        raise ReleaseError(f"Lookup of {repository} for release {revision} failed: HTTP {error.code}") from error
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
-        raise ReleaseError(f"Judge lookup for release {revision} returned no manifest digest")
+        raise ReleaseError(f"Lookup of {repository} for release {revision} returned no manifest digest")
     return f"{repository}@{digest}"
+
+
+def pull(*references: str) -> None:
+    """Fetch a release's images before anything changes, so that workloads never wait for them.
+
+    Raises:
+        ReleaseError: An image cannot be pulled.
+    """
+    for reference in references:
+        run(["docker", "pull", "--platform", "linux/amd64", reference], quiet=True)
+
+
+def render_image(path: Path, reference: str) -> None:
+    """Replace the staged Compose file's `:release` placeholder with the validator published for the release.
+
+    Raises:
+        ReleaseError: The Compose file does not name the placeholder exactly once.
+    """
+    content = path.read_text()
+    if content.count(f'"{PLACEHOLDER}"') != 1:
+        raise ReleaseError(f"{path.name} must name {PLACEHOLDER} exactly once")
+    atomic_write(path, content.replace(f'"{PLACEHOLDER}"', f'"{reference}"').encode(), 0o644)
 
 
 def manifest_digest(url: str) -> str:
@@ -389,7 +438,7 @@ def registry_token(challenge: str) -> str:
     values = dict(re.findall(r'([a-z]+)="([^"]*)"', parameters))
     realm = values.pop("realm", "")
     if scheme.lower() != "bearer" or not (realm.startswith("https://") or realm.startswith("http://127.0.0.1:")):
-        raise ReleaseError("The judge registry asks for unsupported authentication")
+        raise ReleaseError("The image registry asks for unsupported authentication")
     reply = object_value(json.loads(fetch(f"{realm}?{urllib.parse.urlencode(values)}")))
     return string_value(reply.get("token", reply.get("access_token")))
 
@@ -545,30 +594,23 @@ class Installation:
     def read(cls, directory: Path) -> Installation:
         """Load the operator's persistent updater selection."""
         value = object_value(json.loads((directory / "installation.json").read_bytes()))
-        selection = object_value(value["selection"])
         result = cls(
             string_value(value["service"]),
             string_value(value["project"]),
             value["localnet"] is True,
-            Selection(
-                ref=string_value(selection["ref"]),
-                source=string_value(selection["source"]),
-                git_url=string_value(selection["git_url"]),
-                judge=string_value(selection.get("judge", JUDGE_REPOSITORY)),
-            ),
+            Selection.read(value["selection"]),
             {key: string_value(item) for key, item in object_value(value["identity"]).items()},
         )
         result.validate()
         return result
 
 
-def updated_selection(previous: Installation, arguments: argparse.Namespace) -> Selection:
+def updated_selection(previous: Selection, arguments: argparse.Namespace) -> Selection:
     """Keep the persisted selection unless the operator overrides its ref or source."""
-    return Selection(
-        cast(str | None, arguments.ref) or previous.selection.ref,
-        cast(str | None, arguments.source) or previous.selection.source,
-        previous.selection.git_url,
-        previous.selection.judge,
+    return replace(
+        previous,
+        ref=cast(str | None, arguments.ref) or previous.ref,
+        source=cast(str | None, arguments.source) or previous.source,
     )
 
 
@@ -761,16 +803,19 @@ def apply_release(
         ):
             raise ReleaseError("Candidate executor does not execute with the advertised protocol")
         judge: str | None = None
+        validator: str | None = None
         if application:
             owned_directory(Path(config.get("TASK_DIRECTORY") or directory / "tasks"))
-            host.compose(compose(directory, installation, "config", "--quiet", source=stage))
-            # Localnet selects its judge in .env; every other installation runs its release's judge.
+            # Localnet selects its validator and judge in .env; every other installation runs its release's.
             if not installation.localnet:
                 if revision == "snapshot":
                     raise ReleaseError("Only localnet installs a local snapshot; select a published release")
-                judge = published_judge(revision, installation.selection.judge)
-                # Fetch it now, so that rounds do not wait for it and a missing image changes nothing.
-                run(["docker", "pull", "--platform", "linux/amd64", judge], quiet=True)
+                registry = installation.selection.registry
+                validator = published_image(revision, f"{registry}/{VALIDATOR_REPOSITORY}")
+                judge = published_image(revision, f"{registry}/{JUDGE_REPOSITORY}")
+                pull(validator, judge)
+                render_image(stage / COMPOSE_FILE, validator)
+            host.compose(compose(directory, installation, "config", "--quiet", source=stage))
         expected_unit = unit_content(stage, directory, config)
         installed_unit = host.unit(installation.service)
         if installed_unit.exists() and f"{directory}/executor/executor.py" not in installed_unit.read_text():
@@ -852,6 +897,8 @@ def apply_release(
         }
         if judge is not None:
             state["judge_image"] = judge
+        if validator is not None:
+            state["validator_image"] = validator
         atomic_write(directory / "applied-release.json", json_bytes(state))
         try:
             active = host.active(installation.service)
@@ -929,7 +976,7 @@ def main() -> None:
         directory = canonical(selected_directory)
         pinned = os.environ.get(HANDOFF) if arguments.command == "update" else None
         if arguments.command == "update" and pinned is None and (directory / "installation.json").exists():
-            pinned, status = hand_off(updated_selection(Installation.read(directory), arguments), directory)
+            pinned, status = hand_off(updated_selection(Installation.read(directory).selection, arguments), directory)
             if status is not None:
                 sys.exit(status)
         with update_lock(directory):
@@ -937,7 +984,7 @@ def main() -> None:
             application = arguments.command != "executor"
             if not install:
                 previous = Installation.read(directory)
-                selection = updated_selection(previous, arguments)
+                selection = updated_selection(previous.selection, arguments)
                 installation = Installation(
                     previous.service, previous.project, previous.localnet, selection, previous.identity
                 )

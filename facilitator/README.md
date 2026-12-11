@@ -273,173 +273,108 @@ payment, and builds sent without a key run on the runner operator's Claude subsc
 `CLAUDE_CODE_OAUTH_TOKEN`).
 Neither the facilitator nor the runner checks the key before the build starts.
 
-# Setup production environment (git deployment)
+# Setup production environment
 
-Direct deployment uses a Git remote named `production` pointing to a bare repository on the application server.
-Each push to that server's `master` branch runs `./deploy.sh` through an `update` hook.
-The server advances `master` only when deployment succeeds; a deployment failure rejects the branch update and makes `git push` fail.
-`production` is a remote name; you do not need to create a branch with that name.
-
-- `origin` points to GitHub or your other source repository. Pushing there does not trigger this direct deployment hook.
-- `production` points to the application server. Pushing to its `master` branch deploys the application.
-- Your local branch can be named `main`, `master`, or anything else. `HEAD:master` pushes your currently checked-out commit to the server's `master` branch.
+The server follows a `deploy-facilitator-<chain>` branch of the FactoryHorde repository on GitHub:
+`deploy-facilitator-production`, or `deploy-facilitator-refinery` for Refinery. A push to the branch is a release.
+`.github/workflows/deploy-facilitator.yml` publishes the facilitator image built from the pushed commit, and
+`bin/follow-release.sh`, run every five minutes by root's cron, deploys that commit once its image exists. See
+[the deploy procedures](../knowledge/validator.deploy.md) for releasing.
 
 ## Prerequisites
 
 - An Ubuntu server with Git and `ufw` installed. `bin/prepare-os.sh` installs Docker, the Compose plugin and other host dependencies.
-- SSH access from your computer as `root`. Replace `<server>` below with the server's hostname or IP address. Install your computer's public SSH key in `/root/.ssh/authorized_keys` on the server, and verify that `ssh root@<server>` works.
-- A committed application version in your local repository. Git pushes send committed files only.
 - A hostname and TLS certificates; see [TLS certificates](#tls-certificates) for public and internal deployments. Allow inbound TCP ports 80 and 443 through the host and provider firewalls for a public deployment.
 - A monitoring certificate, key and CA certificate for this project, generated as described in [nginx/monitoring_certs/README.md](nginx/monitoring_certs/README.md). nginx does not start without them.
 
-The paths and hook below assume the SSH user is `root` and its home directory is `/root`.
-The server's repository holds the whole FactoryHorde repository, pushed from the root of a clone; the facilitator is its
-`facilitator/` directory, `/root/domains/facilitator/facilitator` on the server, called the application directory below.
-Code is pushed from your computer to the server, so the server does not need a GitHub deploy key or SSH agent forwarding for this workflow.
+The paths below assume the server is administered as `root`, whose home directory is `/root`. The server's checkout
+holds the whole FactoryHorde repository; the facilitator is its `facilitator/` directory,
+`/root/domains/facilitator/facilitator`, called the application directory below. The repository and the facilitator
+image are public, so the server needs no GitHub or registry credentials.
 
-## 1. Create the server repository
-
-On the server, logged in as `root`:
-
-```sh
-mkdir -p ~/repos
-cd ~/repos
-git init --bare --initial-branch=master facilitator.git
-mkdir -p ~/domains/facilitator
-```
-
-## 2. Add the remote and upload the initial version
-
-On your computer, from the application repository:
-
-```sh
-git remote add production root@<server>:~/repos/facilitator.git
-git remote -v
-git push production HEAD:master
-```
-
-Remotes are local to each clone: every owner or maintainer who deploys must add this remote on their own computer.
-If `production` already exists, inspect its URL with `git remote get-url production`; use `git remote set-url production root@<server>:~/repos/facilitator.git` if it needs correcting.
-
-This initial push only uploads the code. Install the deployment hook after completing the first deployment below.
-
-## 3. Check out and configure the application
+## 1. Check out and configure the application
 
 On the server, logged in as `root`:
 
 ```sh
-export GIT_DIR=/root/repos/facilitator.git
-export GIT_WORK_TREE=/root/domains/facilitator
-git checkout -f master
-cd "$GIT_WORK_TREE/facilitator"
+git clone --branch deploy-facilitator-production https://github.com/backend-developers-ltd/factory-horde.git /root/domains/facilitator
+cd /root/domains/facilitator/facilitator
 bin/prepare-os.sh
 ./setup-prod.sh
 ```
 
-Keep this server shell open for the next step. The exported variables let Git find the bare repository from the application directory.
 Edit `envs/prod/.env` (`.env` is a symlink to it), filling in secrets, database and backup settings and `NGINX_HOST`.
 To protect the whole site with a password, also set `NGINX_BASIC_AUTH`; see [Basic authentication](#basic-authentication).
 Configure any credentials required by enabled monitoring and observability services as well.
 These environment files stay on the server and are not committed to Git.
 
-## 4. Run the first deployment
-
-Copy the monitoring certificate files to `nginx/monitoring_certs/` as `cert.crt`, `cert.key` and `ca.crt`.
-
-Then, in the same server shell, from the application directory:
+Copy the monitoring certificate files to `nginx/monitoring_certs/` as `cert.crt`, `cert.key` and `ca.crt`, then
+set up the certificates nginx serves:
 
 ```sh
 mkdir -p letsencrypt
 ./letsencrypt_setup.sh  # or ./selfsign_setup.sh; see "TLS certificates" below
-./deploy.sh
-docker compose ps
 ```
 
-`deploy.sh` checks that the certificate files nginx needs are in place before it changes anything.
-Check that the application is reachable over HTTPS before enabling deployment on push.
-`deploy.sh` builds the application, pulls service images, backs up the database, stops the app and Celery services for migrations, and starts the services again. Deployments include a period of downtime.
+## 2. Follow the release branch
+
+Install the follower outside the checkout it updates, and its cron entry:
+
+```sh
+install -m 0755 /root/domains/facilitator/facilitator/bin/follow-release.sh /usr/local/sbin/factory-horde-follow-release
+cat > /etc/cron.d/factory-horde-follow-release <<'CRON'
+*/5 * * * * root /usr/local/sbin/factory-horde-follow-release --branch deploy-facilitator-production --facilitator /root/domains/facilitator --runner /opt/factory-horde-runner/src >> /var/log/factory-horde-follow-release.log 2>&1
+CRON
+```
+
+Leave out `--runner` when the [runner](../runner/README.md) runs on another host; that host then runs the same
+follower with `--runner` alone. When the work tree's Git directory is elsewhere, such as a bare repository, name it
+with `--git-dir`. Run the installed command once by hand to deploy immediately, and follow
+`/var/log/factory-horde-follow-release.log`.
+
+Each run fetches the branch and does nothing while its newest commit is the deployed one. For a new commit:
+
+1. It waits, changing nothing, until `factory-horde-facilitator:sha-<commit>` is published, then pulls it.
+2. It moves the runner's checkout to the commit and restarts the runner when `runner/` changed (see
+   [the runner](../runner/README.md#running-on-a-server)).
+3. When `facilitator/` or the image changed, it checks out the commit, pins the image's digest for `app`,
+   `celery-worker` and `celery-beat` in `docker-compose.override.yml`, which Compose reads next to
+   `docker-compose.yml`, and runs `./deploy.sh`. A commit that changes neither is recorded without a deployment.
+
+The follower records each part's deployed commit in `/var/lib/factory-horde-follow-release/` and installs the
+release's own `bin/follow-release.sh` over its installed copy for the next run.
+
+## Deployment
+
+`deploy.sh` checks that the certificate files nginx needs are in place before it changes anything. It pulls the
+pinned application image and the service images, builds the backup image, backs up the database, stops the app and
+Celery services for migrations, and starts the services again. Deployments include a period of downtime.
 It fails if the database does not become ready, a migration fails, a service does not pass its health check within 5 minutes, or the app does not answer over HTTPS through nginx. Services stay as they were left at that step: a failed migration leaves the app stopped.
 
-## 5. Enable deployment on push
+The server runs one deployment at a time: the follower and a manual `./deploy.sh` share a lock on the application
+directory, and one started while another deployment runs is refused before it changes anything.
 
-After the first deployment succeeds, install the hook on the server:
+### Failed deployment
 
-```sh
-cd ~/repos/facilitator.git
-install -m 0755 /root/domains/facilitator/facilitator/bin/deploy-update-hook.sh hooks/update
-if [ -f hooks/post-receive ]; then
-    chmod -x hooks/post-receive
-fi
-```
+A failed deployment is not retried: the follower records the commit in
+`/var/lib/factory-horde-follow-release/facilitator.failed` and leaves the server as the failure left it. Inspect the
+log and the server's `docker compose ps` / `docker compose logs` output, then fix the cause. Rejection does not roll
+back the checked-out files, database migrations or container changes already performed. Release a fixed commit, or
+remove the `facilitator.failed` file to deploy the same commit again.
 
-Git invokes `hooks/update` with the branch name and old/new commit IDs before updating the branch. There is no separate manual invocation step.
-The hook checks out the incoming commit with a detached HEAD, then deploys it. This ensures the build uses the incoming version while `master` still points to the previously accepted version.
-The hook writes the full deployment output to `/root/repos/facilitator.git/deploy.log` and streams it to the push output. It allows up to two seconds for the stream to finish after deployment. The previous deployment's log is kept as `deploy.log.1`.
-The installation disables any `post-receive` hook to prevent a second deployment after the push.
-The installed hook is a copy outside the checked-out application. After changing `bin/deploy-update-hook.sh`, repeat this installation step on the server.
-
-## Deploy updates
-
-On your computer, check out the committed version you want to deploy, then run:
+To rerun deployment of the checked-out release by hand, log in to the server as `root` and run:
 
 ```sh
-git push production HEAD:master
-```
-
-Watch the push output for the deployment result. `git push production main:master` and `git push production master:master` explicitly select a local branch instead.
-Pushing to another branch on the `production` remote only stores that branch; the hook deploys updates to `master` only.
-The hook rejects attempts to delete `master`.
-The server runs one deployment at a time. A push or a manual `./deploy.sh` started while another deployment runs is refused before it changes anything; run it again after that deployment finishes.
-
-### Deploy a different branch or an older commit
-
-For a different local branch whose history includes the deployed version:
-
-```sh
-git push production local-branch-to-deploy:master
-```
-
-If Git rejects it as a non-fast-forward update, first review the currently deployed version with `git fetch production` and `git log -1 production/master`.
-To deliberately replace that version after review:
-
-```sh
-git push --force-with-lease production local-branch-to-deploy:master
-```
-
-This replaces the server's branch history and deploys the selected version. Database backups and migrations still run; deploying older code does not reverse database migrations.
-
-### Retry a failed deployment
-
-If deployment fails, `git push` reports `hook declined` and the server's `master` remains at its previous commit.
-Inspect the push output and the server's `docker compose ps` / `docker compose logs` output, then fix the cause. If a maintenance or optimization task blocks deployment, wait for it to finish or stop it according to that project's runbook.
-Retry the same command from your computer; the branch update was rejected, so this runs deployment again:
-
-```sh
-git push production HEAD:master
-```
-
-Rejection does not roll back the checked-out files, database migrations or container changes already performed. Inspect the application's state after a partial deployment failure.
-Git acceptance and deployment are not a single transaction: a connection failure or a reference update error after deployment may still require checking the server before retrying.
-
-### Interrupted push
-
-If `git push` is interrupted (Ctrl-C or a dropped connection) during deployment, the deployment continues on the server. Follow it in its log:
-
-```sh
-tail -f /root/repos/facilitator.git/deploy.log
-```
-
-After the deployment finishes, run `git fetch production` to check whether the server accepted the commit. If `production/master` still points to the previous commit, pushing the same version again reruns the deployment.
-
-To rerun deployment of the currently checked-out code independently of a push, log in to the server as `root` and run:
-
-```sh
-export GIT_DIR=/root/repos/facilitator.git
-export GIT_WORK_TREE=/root/domains/facilitator
-cd "$GIT_WORK_TREE/facilitator"
+cd /root/domains/facilitator/facilitator
 ./deploy.sh
 docker compose ps
 ```
+
+### Deploy an older commit
+
+Push that commit to the branch (`git push --force-with-lease origin <commit>:deploy-facilitator-production`); its
+image is still published, so the follower deploys it like any other. Database backups and migrations still run;
+deploying older code does not reverse database migrations.
 
 # Subnet dashboard
 
@@ -588,7 +523,7 @@ The following variables describe the deployed service in traces, metrics and log
 - `OTEL_SERVICE_NAMESPACE` — namespace of the project, defaults to the repository name. Shared by every service of one project (app, celery, celery-beat, nginx).
 - `OTEL_DEPLOYMENT_ENVIRONMENT` — `development` / `staging` / `production`. Used for filtering in Grafana.
 - `OTEL_SERVICE_INSTANCE_ID` — optional stable id for a worker. If left empty, every worker generates a fresh random UUID at startup, which is fine for autoscaled instances.
-- `GIT_SHA` — version of the running code, exposed as `service.version`. `deploy.sh` computes it from `git rev-parse --short HEAD`, passes it as the Docker build arg `GIT_SHA`, and the application image stores it permanently as `GIT_SHA` and `OTEL_SERVICE_VERSION`. For manual builds, export `GIT_SHA` before `docker compose build`; otherwise it defaults to `unknown`.
+- `GIT_SHA` — version of the running code, exposed as `service.version`. `.github/workflows/deploy-facilitator.yml` passes the commit it builds as the Docker build arg `GIT_SHA`, and the application image stores it permanently as `GIT_SHA` and `OTEL_SERVICE_VERSION`. An image is built once per `facilitator/` tree, so a release that leaves `facilitator/` unchanged keeps the commit that first built it. For manual builds, pass `--build-arg GIT_SHA=…`; otherwise it defaults to `unknown`.
 
 `OTEL_EXPORTER_OTLP_ENDPOINT` points at the local Alloy collector (`http://alloy:4318` in docker-compose). Do not point the app directly at `tempo.reef.pl` — Alloy handles batching, tail-sampling and auth.
 

@@ -1,8 +1,10 @@
 name: Build baseline images
 
+# Localnet and test fixtures, not deployments: the prototype baseline factory and the behavioral control
+# images. They are published when a change to them reaches master; nothing follows them automatically.
 on:
   push:
-    branches: ['deploy-build-*']
+    branches: [master]
     paths:
       - '.github/workflows/build-baselines.yml'
       - 'miner/factory/**'

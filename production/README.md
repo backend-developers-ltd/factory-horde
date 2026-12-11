@@ -15,11 +15,11 @@ Nothing is registered or funded for this deployment. Each server gets only the e
 
 ## Validator
 
-Follow [published operator installation](../installer/README.md#published-operator-installation) with `RELEASE_REF=deploy-config-production`, using [`validator.env.example`](validator.env.example) as the operator environment file. Fill in the wallet names, `VALIDATOR_HOTKEY`, `CLAUDE_CODE_OAUTH_TOKEN` and the metrics login. The validator image is the one the release pins, and the judge the one published for the release commit. Rounds, task, inference proxy, monitoring and [score reports](../installer/README.md#score-reports) to the mainnet facilitator's subnet dashboard are the same as on Refinery.
+Follow [published operator installation](../installer/README.md#published-operator-installation) with `RELEASE_REF=deploy-validator-production`, using [`validator.env.example`](validator.env.example) as the operator environment file. Fill in the wallet names, `VALIDATOR_HOTKEY`, `CLAUDE_CODE_OAUTH_TOKEN` and the metrics login. The validator and the judge are the ones published for the release commit. Rounds, task, inference proxy, monitoring and [score reports](../installer/README.md#score-reports) to the mainnet facilitator's subnet dashboard are the same as on Refinery.
 
 ## Miners
 
-The miner server runs the `oneshot` and `openhands` demo miners from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) (its `server/` folder, with `MINERS='["oneshot", "openhands"]'`). Another miner uses [`miner.env.example`](miner.env.example) with `miner/docker-compose.yml` and schedules `docker compose run --rm -T submit`.
+The miner server runs the `oneshot` and `openhands` demo miners from [factory-horde-demo-miners](https://github.com/backend-developers-ltd/factory-horde-demo-miners) (its `server/` folder, with `MINERS='["oneshot", "openhands"]'`). Another miner uses [`miner.env.example`](miner.env.example) with [the miner's Compose file](../miner/README.md#submitting-from-a-server) and schedules `docker compose run --rm -T submit`.
 
 ## Before the first commitment
 

@@ -41,8 +41,8 @@ services:
 
   # Not started by "up". Run: docker compose run --rm submit [IMAGE]
   submit:
-    # The environment's published submitter release, bumped via knowledge/validator.deploy.md (Procedure 2).
-    image: "ghcr.io/backend-developers-ltd/factory-horde-submitter-${ENVIRONMENT:?}@sha256:a8f387fd08f869d4bd9cee958c9aff3f950513580c389893dc551713bf85b22e"
+    # A miner image published by .github/workflows/deploy-miner.yml, by digest (see miner/README.md).
+    image: "${MINER_IMAGE:?Set MINER_IMAGE in .env to a published ghcr.io/backend-developers-ltd/factory-horde-miner@sha256:... reference}"
     platform: linux/amd64
     profiles: [submit]
     environment:
