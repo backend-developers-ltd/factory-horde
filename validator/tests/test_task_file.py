@@ -9,8 +9,15 @@ import pytest
 import structlog.testing
 from nexus.v1 import Hotkey
 
-from validator.coordinator import RoundCoordinator, Schedule
-from validator.records import CriterionVerdict, JobIdentity, ReviewEvidence, request_for
+from validator.coordinator import CHECKS, RoundCoordinator, Schedule
+from validator.records import (
+    CriterionVerdict,
+    EvaluationPolicy,
+    JobIdentity,
+    ReviewEvidence,
+    RoundPlan,
+    request_for,
+)
 from validator.result_repository import ResultRepository
 from validator.result_store import FileTaskResultStore
 from validator.round_repository import RoundRepository
@@ -231,3 +238,65 @@ def test_non_file_entries_are_ignored_and_a_broken_task_is_logged_once(tmp_path:
     (tasks / "beta.json").write_text(json.dumps({"specification": "beta"}))
     coordinator.tick(START, BEAT)
     assert [task.filename for task in fixture.repository.rounds.rounds()[0].plan.tasks] == ["alpha.json", "beta.json"]
+
+
+def _admit(tmp_path: Path, task: dict[str, object]) -> RoundPlan:
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    (tmp_path / "data").mkdir()
+    (tasks / "task.json").write_text(json.dumps(task))
+    fixture = Fixture(ResultRepository(RoundRepository(tmp_path / "data")))
+    RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery, task_directory=tasks).tick(START, BEAT)
+    plan = fixture.repository.rounds.rounds()[0].plan
+    evaluation = fixture.repository.files.read_bytes(
+        f"{request_for(plan, plan.cohort[0], 'factory').input_dir}/evaluation.json"
+    )
+    assert plan.tasks[0].evaluation == EvaluationPolicy.model_validate_json(evaluation)
+    return plan
+
+
+def test_checks_append_their_requirements_after_the_written_ones(tmp_path: Path) -> None:
+    plan = _admit(tmp_path, {"specification": "bakery", "requirements": ["a", "b"], "checks": ["visual-v1"]})
+    evaluation = plan.tasks[0].evaluation
+    assert evaluation.requirements == ("a", "b", *CHECKS["visual-v1"])
+    assert [c.split("]")[0] for c in CHECKS["visual-v1"]] == [
+        f"[visual-v1:{name}" for name in ("render", "layout", "finish", "imagery")
+    ]
+    assert evaluation.weights is None
+
+
+@pytest.mark.parametrize(
+    ("extra", "weights"),
+    [
+        ({"weights": [3, 2]}, (3, 2, 1, 1, 1, 1)),
+        ({"check_weights": {"visual-v1": 4}}, (1, 1, 4, 4, 4, 4)),
+        ({"weights": [3, 2], "check_weights": {"visual-v1": 5}}, (3, 2, 5, 5, 5, 5)),
+        ({"check_weights": {}}, (1, 1, 1, 1, 1, 1)),
+    ],
+)
+def test_check_weights(tmp_path: Path, extra: dict[str, object], weights: tuple[int, ...]) -> None:
+    task = {"specification": "bakery", "requirements": ["a", "b"], "checks": ["visual-v1"], **extra}
+    assert _admit(tmp_path, task).tasks[0].evaluation.weights == weights
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v2"]},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1", "visual-v1"]},
+        {"specification": "ok", "requirements": ["a"], "checks": []},
+        {"specification": "ok", "requirements": ["a"], "checks": "visual-v1"},
+        {"specification": "ok", "requirements": ["a"], "check_weights": {"visual-v1": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"other": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"visual-v1": 0}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"visual-v1": 1001}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "weights": [1, 1, 1, 1, 1]},
+        {"specification": "ok", "requirements": ["[visual-v1:render] Renders cleanly"]},
+        {"specification": "ok", "requirements": ["a", "[visual-v2:layout] Orderly"]},
+        {"specification": "ok", "requirements": ["a", "[django-v1:x] Migrates"]},
+        {"specification": "ok", "checks": ["visual-v1"]},
+    ],
+)
+def test_invalid_checks_block_admission(tmp_path: Path, task: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        _admit(tmp_path, task)

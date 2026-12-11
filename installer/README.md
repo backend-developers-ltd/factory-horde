@@ -305,34 +305,30 @@ missing expected executions are not permission to create replacements.
 
 ### Server task files
 
-The installer creates its default `tasks/` directory as the operator without replacing its contents. Set `TASK_DIRECTORY` to an absolute operator-owned directory. The validator discovers every non-hidden `*.json` file directly in that directory at each new admission; no `TASK_FILE` selector is needed. Filenames are descriptive operator choices, such as `todo.json` or `calculator.json`; `current.json` has no special meaning. Each file contains one JSON object with `specification`, an optional ordered `requirements` list and optional `weights`. The directory is mounted read-only at `/tasks` and passed to the validator as `VALIDATOR_TASK_DIRECTORY`.
+The installer creates its default `tasks/` directory as the operator without replacing its contents. Set `TASK_DIRECTORY` to an absolute operator-owned directory. The validator discovers every non-hidden `*.json` file directly in that directory at each new admission; no `TASK_FILE` selector is needed. Filenames are descriptive operator choices, such as `todo.json` or `calculator.json`; `current.json` has no special meaning. Each file contains one JSON object with `specification`, an optional ordered `requirements` list, optional `weights`, an optional `checks` list and optional `check_weights`. The directory is mounted read-only at `/tasks` and passed to the validator as `VALIDATOR_TASK_DIRECTORY`.
 
 All discovered tasks run for every miner in every round, with separate factory and judge executions and isolated input/output directories per task. Admission freezes the complete task set before discovery and persists every execution identity before publishing work. Recovery uses that snapshot, including when source files are edited, added or removed. The round score is the equal-weight mean of a miner’s task scores. A miner must have an accepted score for every task to participate; any missing score, whether from a submission failure or unavailable judging, excludes only that miner, and the other miners are still weighted. Existing 90/10 allocation and tie handling apply to the mean scores.
 
 A task is judged only through what the judge can run in its networkless application sandbox: Python, Node.js, POSIX shell and headless Chromium with Playwright, plus declared PyPI wheels and npm packages through the registry proxy. For a static website, ask for ready-to-serve files with an `index.html` in a stated directory, no build step and no resources from other hosts, which fail offline; state visual requirements in terms the judge can check on a screenshot, such as a viewport width. `localnet/fixtures/behavioral/site-task.json` is an example.
 
-A website task can ask for a visual evaluation by listing requirements that start with `[visual-v1:render]`, `[visual-v1:layout]`, `[visual-v1:finish]` or `[visual-v1:imagery]`, each followed by a space and its text. The judge grades these with a fixed routine (a scripted audit of the rendered site and a vision checklist, described in `judge/README.md`) instead of exploring the site; untagged requirements are still tested by the agent. Use each tag at most once, and list `imagery` only when the brief asks for imagery. A tag of another routine or an unknown name makes the judge's evaluation unavailable for every miner, so spell tags exactly. Factories see only the specification, so the brief must state what the routine assumes: every asset is bundled in the project or drawn as SVG or CSS (the site is rendered offline), `index.html` is in the project root, the site must look professionally designed at 1280 and 390 pixels wide without horizontal scrolling, and whether imagery is required. A factory that delivers no site gets every visual criterion unmet. For example, abridged, a bakery task reads:
+`checks` lists fixed checks the judge runs on the submission, by name. Each check appends its own fixed requirements after the task's written ones at admission, in the listed order, and the judge grades them with a fixed routine instead of exploring the submission; the written requirements are still tested by the agent. `visual-v1`, the only check today, grades a static website's appearance with four criteria: `render` (the site renders without failed assets, horizontal overflow, overlapping, illegibly small or low-contrast text at desktop and mobile widths), `layout` (clear visual hierarchy and orderly layout), `finish` (coherent, finished colour, typography and component styling) and `imagery` (imagery that fits the brief and is well integrated). Its routine is a scripted audit of the rendered site and a vision checklist, described in `judge/README.md`. An unknown or repeated name, an empty list or a value that is not a list makes the task invalid. A task with `checks` needs at least one written requirement, and written requirements must not start with a check tag such as `[visual-v1:`, which is reserved for the requirements admission adds. Factories see only the specification, so for `visual-v1` the brief must state what the routine assumes: every asset is bundled in the project or drawn as SVG or CSS (the site is rendered offline), `index.html` is in the project root, and the site must look professionally designed at 1280 and 390 pixels wide without horizontal scrolling. `imagery` is always graded, so the brief must ask for imagery. A factory that delivers no site gets every visual criterion unmet. For example, abridged, a bakery task reads:
 
 ```json
 {
   "specification": "Build a static website for Maple Street Bakery ... index.html in the project root ... Include imagery of the bakery's products. Bundle every asset or draw graphics as SVG or CSS; nothing may be loaded from another host.",
-  "requirements": [
-    "The home page lists the opening hours Tuesday to Sunday, 7:00 to 15:00.",
-    "[visual-v1:render] The site renders without failed assets, horizontal overflow, overlapping text, illegibly small text or low-contrast text at desktop and mobile widths.",
-    "[visual-v1:layout] The page has a clear visual hierarchy and an orderly layout on desktop and mobile.",
-    "[visual-v1:finish] Colour, typography and component styling are coherent and look finished.",
-    "[visual-v1:imagery] The page shows imagery of the bakery's products that fits the brief and is well integrated."
-  ]
+  "requirements": ["The home page lists the opening hours Tuesday to Sunday, 7:00 to 15:00."],
+  "checks": ["visual-v1"]
 }
 ```
 
-`weights` gives each requirement a positive integer weight of at most 1000, in the order of `requirements`; the task's score is then `sum(weight × points) / sum(weights)` instead of the plain mean of the verdict points (met 1, partial 0.5, unmet 0). Without `weights` every requirement counts equally. A weights list of another length, a non-integer, zero, a value over 1000, or weights without requirements make the task invalid. This task counts its two visual criteria twice as much as its functional one (the tagged requirements stay in the weights list like any other):
+`weights` gives each requirement a positive integer weight of at most 1000, in the order of `requirements`; the task's score is then `sum(weight × points) / sum(weights)` instead of the plain mean of the verdict points (met 1, partial 0.5, unmet 0). Without `weights` every requirement counts equally. A weights list of another length, a non-integer, zero, a value over 1000, or weights without requirements make the task invalid. `weights` covers only the written requirements. `check_weights` maps a listed check to the weight, in the same range, of each requirement that check appends; listed checks it does not name count 1, and a name that is not in `checks` makes the task invalid. When a task with checks has `weights` or `check_weights`, written requirements without `weights` count 1 each. This task counts each visual criterion twice as much as each of its functional requirements:
 
 ```json
 {
   "specification": "Build a static website for a bakery ...",
-  "requirements": ["Shows the opening hours", "[visual-v1:render] Renders cleanly", "[visual-v1:layout] Has an orderly layout"],
-  "weights": [1, 2, 2]
+  "requirements": ["Shows the opening hours", "Shows the address"],
+  "checks": ["visual-v1"],
+  "check_weights": {"visual-v1": 2}
 }
 ```
 

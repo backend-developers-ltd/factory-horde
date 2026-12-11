@@ -1,5 +1,6 @@
 """Durable application rounds, driven only by the owning Nexus actor's wall-clock ticks."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -23,6 +24,7 @@ from validator.records import (
     ImageReference,
     JobIdentity,
     JobRequest,
+    JudgeMode,
     Record,
     RoundPlan,
     RoundRecord,
@@ -40,6 +42,18 @@ _logger = structlog.get_logger(__name__)
 _events = Counter("factory_horde_coordinator_total", "Round coordinator events", ("event",))
 _latency = Histogram("factory_horde_coordinator_seconds", "Round reconciliation latency")
 SPECIFICATION = "Produce the fixed FactoryHorde greeting project. No model inference.\n"
+# The judge's fixed checks a task can list, with the requirements each appends at admission. The judge grades them by
+# their tags and never reads the text after a tag.
+CHECKS: dict[str, tuple[str, ...]] = {
+    "visual-v1": (
+        "[visual-v1:render] The site renders without failed assets, horizontal overflow, overlapping text, illegibly "
+        "small text or low-contrast text at desktop and mobile widths.",
+        "[visual-v1:layout] The page has a clear visual hierarchy and an orderly layout on desktop and mobile.",
+        "[visual-v1:finish] Colour, typography and component styling are coherent and look finished.",
+        "[visual-v1:imagery] The page shows imagery that fits the brief and is well integrated.",
+    ),
+}
+CHECK_TAG = re.compile(r"\[[a-z0-9-]+:")
 
 
 class RoundTiming(Record):
@@ -83,6 +97,8 @@ class TaskDefinition(Record):
     specification: Annotated[str, Field(min_length=1, max_length=200_000)]
     requirements: tuple[Criterion, ...] = ()
     weights: tuple[Weight, ...] | None = None
+    checks: Annotated[tuple[str, ...], Field(min_length=1)] | None = None
+    check_weights: dict[str, Weight] | None = None
 
     @model_validator(mode="after")
     def _nonempty(self) -> Self:
@@ -90,7 +106,32 @@ class TaskDefinition(Record):
             raise ValueError("Task specification is empty")
         if self.weights is not None and len(self.weights) != len(self.requirements):
             raise ValueError("Task weights must match its requirements")
+        if any(CHECK_TAG.match(requirement) for requirement in self.requirements):
+            raise ValueError("Task requirements must not start with a check tag")
+        checks = self.checks or ()
+        if any(name not in CHECKS for name in checks) or len(set(checks)) != len(checks):
+            raise ValueError("Task checks must be distinct known checks")
+        if not set(self.check_weights or ()) <= set(checks):
+            raise ValueError("Task check_weights must name listed checks")
+        if checks and not self.requirements:
+            raise ValueError("Tasks with checks need written requirements")
         return self
+
+    def policy(self, mode: JudgeMode, model: str | None) -> EvaluationPolicy:
+        """Freeze the written requirements, followed by those of each listed check."""
+        if self.checks is None:
+            return EvaluationPolicy(
+                mode=mode, model=model, requirements=self.requirements or (self.specification,), weights=self.weights
+            )
+        appended = tuple(requirement for name in self.checks for requirement in CHECKS[name])
+        weights = None
+        if self.weights is not None or self.check_weights is not None:
+            check_weights = self.check_weights or {}
+            weights = (
+                *(self.weights or (1,) * len(self.requirements)),
+                *(check_weights.get(name, 1) for name in self.checks for _ in CHECKS[name]),
+            )
+        return EvaluationPolicy(mode=mode, model=model, requirements=(*self.requirements, *appended), weights=weights)
 
 
 class RoundSeed(Record):
@@ -198,12 +239,7 @@ class RoundCoordinator:
                                 task_id=sha256(path.name.encode()).hexdigest(),
                                 filename=path.name,
                                 specification=task.specification,
-                                evaluation=EvaluationPolicy(
-                                    model=self.judge_model,
-                                    mode=self.repository.judge_mode,
-                                    requirements=task.requirements or (task.specification,),
-                                    weights=task.weights,
-                                ),
+                                evaluation=task.policy(self.repository.judge_mode, self.judge_model),
                             )
                         )
                     specification, evaluation = tasks[0].specification, tasks[0].evaluation

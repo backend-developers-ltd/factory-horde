@@ -23,18 +23,18 @@ Factories that build static websites are scored on how the site looks: clean ren
 
 ### 1. Visual criteria are frozen requirements with a version tag
 
-A task opts in by listing tagged requirements, which the validator freezes at admission like any other requirement:
+A task opts in by listing the check in one field, `"checks": ["visual-v1"]`; the field is a list because the judge may gain other fixed checks. Admission appends each listed check's fixed tagged requirements (the `CHECKS` registry in `validator/src/validator/coordinator.py`) after the task's written requirements and freezes them like any other requirement; written requirements may not start with a check tag such as `[visual-v1:`, and a task with checks needs at least one written requirement:
 
 | Tag | Meaning | Decided by |
 |---|---|---|
 | `[visual-v1:render]` | Renders without broken assets, overflow, overlapping or unreadable text at desktop and mobile widths | Script only |
 | `[visual-v1:layout]` | Clear hierarchy and orderly layout on desktop and mobile | Vision checklist, capped by script findings |
 | `[visual-v1:finish]` | Coherent colour, typography and component styling; looks finished | Vision checklist |
-| `[visual-v1:imagery]` | Imagery that fits the brief and is well integrated; listed only when the brief asks for imagery | Script presence gate, then vision checklist |
+| `[visual-v1:imagery]` | Imagery that fits the brief and is well integrated | Script presence gate, then vision checklist |
 
-The text after the tag is for readers; the tag selects the packaged rubric. An unknown tag or version makes the evaluation unavailable (judge-side), never a miner penalty. Because the criteria are part of the task, every factory in the cohort faces them, including one that delivers no site (all visual criteria unmet). Factories see only the specification, so a task that uses visual criteria states the visual expectations in its brief: bundled assets only, `index.html` at the project root, and whether imagery is required.
+The text after the tag is for readers; the tag selects the packaged rubric. The judge still checks the frozen tags: an unknown tag or version makes the evaluation unavailable (judge-side), never a miner penalty. Because the criteria are part of the task, every factory in the cohort faces them, including one that delivers no site (all visual criteria unmet). Factories see only the specification, so a task that uses visual criteria states the visual expectations in its brief: bundled assets only, `index.html` at the project root, and imagery, since `imagery` is always graded.
 
-The judge agent does not choose whether to run the routine: frozen tags trigger it. Judge-selected routines for general software tasks are out of scope; the routine is packaged so that another tag namespace can be added later.
+The judge agent does not choose whether to run the routine: the frozen tags trigger it. Judge-selected routines for general software tasks are out of scope; the routine is packaged so that another tag namespace can be added later.
 
 ### 2. Fixed audit script in the judge image
 
@@ -61,13 +61,13 @@ Before the agent loop, the controller runs the audit and views the three screens
 
 The controller takes five independent samples, decides each question by majority, and maps the count of "yes" per criterion to a verdict: all is met, at least half partial, fewer unmet. Reasons are generated from the question outcomes and script findings, not from model prose, so equal answers give equal records. Every sample, the majorities, the caps applied and the verdicts are retained in `visual.json`; samples are persisted individually so recovery never asks again.
 
-The agent then judges only the remaining criteria, as today, and sees the audit result and screenshots as earlier evidence. The controller merges both sets of verdicts into `review.json` in the frozen order. A task with only visual criteria skips the agent loop.
+The agent then judges only the remaining criteria, as today, and sees the audit result and screenshots as earlier evidence. The controller merges both sets of verdicts into `review.json` in the frozen order. Evaluation input with only visual criteria skips the agent loop; the validator never freezes such a task, since a task with checks needs a written requirement.
 
 Failures of the audit for judge-side reasons (browser cannot start, runner unavailable, model calls keep failing) make the evaluation unavailable. Site defects only ever lower verdicts.
 
 ### 5. Configurable weights
 
-A task file may carry `weights`, one positive integer per requirement. The validator freezes them in the evaluation policy; the judge scores `sum(weight x points) / sum(weights)` and the validator verifies the same arithmetic. Without `weights` everything behaves as today. Integer weights keep both sides' arithmetic exact. This is a small protocol extension (`spec/file-protocol.md`, `records.py`, task loading, judge) and can ship separately from the routine.
+A task file may carry `weights`, one positive integer per requirement. The validator freezes them in the evaluation policy; the judge scores `sum(weight x points) / sum(weights)` and the validator verifies the same arithmetic. Without `weights` everything behaves as today. `weights` covers the written requirements; `check_weights` (default 1 per listed check) weights each requirement a check appends, and the frozen weights are written then appended. Integer weights keep both sides' arithmetic exact. This is a small protocol extension (`spec/file-protocol.md`, `records.py`, task loading, judge) and can ship separately from the routine.
 
 ### 6. Repeatability checks
 
@@ -87,7 +87,7 @@ The intended end state. Steps 7 to 11 are new; the rest is existing behaviour.
 
 Round setup and build:
 
-1. Admission: the validator freezes every task's brief and requirements (including tagged visual ones and any weights), the judge model, the judge image and the deadlines.
+1. Admission: the validator freezes every task's brief and requirements (with the tagged visual criteria appended when the task lists `visual-v1` in `checks`, and any weights), the judge model, the judge image and the deadlines.
 2. Discovery: it reads the miners' commitments to find their factory images.
 3. Generation: the executor runs every factory on every task in its own container with access only to the model proxy; each factory writes its project.
 4. Stop: factories are stopped and the stop is confirmed; late output does not count.
