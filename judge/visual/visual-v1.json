@@ -1,0 +1,36 @@
+{
+  "routine": "visual-v1",
+  "samples": 5,
+  "criteria": {
+    "layout": [
+      {"id": "L1", "question": "On the desktop first screen it is immediately clear what the site is about and what its main content or action is."},
+      {"id": "L2", "question": "On desktop, related elements are grouped and aligned to a consistent structure with even spacing; nothing looks cramped, stranded or misaligned."},
+      {"id": "L3", "question": "On the mobile first screen the content fits the width in a sensible reading order; nothing is cut off, squeezed or tiny."},
+      {"id": "L4", "question": "Space is used deliberately across all three screenshots: there are no large accidental empty areas and no overcrowded areas."},
+      {"id": "L5", "question": "The desktop page is divided into visibly distinct sections, such as a header, a main area and separate content blocks, not one undivided column."},
+      {"id": "L6", "question": "On desktop, body text has a comfortable line length and does not run across the full width of the screen."},
+      {"id": "L7", "question": "On the first screen the main heading or message clearly stands out in size or weight from everything else."},
+      {"id": "L8", "question": "Content keeps consistent margins: text and blocks do not touch the edges of the screen or of their containers."}
+    ],
+    "finish": [
+      {"id": "F1", "question": "The colours form a deliberate, limited palette that is used consistently."},
+      {"id": "F2", "question": "Typography is consistent and legible, with a clear difference between headings and body text."},
+      {"id": "F3", "question": "Recurring elements such as buttons, links, cards and sections share one consistent style."},
+      {"id": "F4", "question": "The page looks like a finished, professionally designed site, not an unstyled or browser-default document."},
+      {"id": "F5", "question": "All headings share one typeface and one colour scheme; no heading uses an unrelated font or colour."},
+      {"id": "F6", "question": "Links, buttons and navigation are styled deliberately, not left as default underlined blue links."},
+      {"id": "F7", "question": "The page uses a chosen background or surface treatment, not plain browser-default black text on a white page."},
+      {"id": "F8", "question": "Nothing looks accidental: no default table borders, stray bullets, unstyled controls or leftover placeholder text."}
+    ],
+    "imagery": [
+      {"id": "I1", "question": "At least one picture or illustration, beyond icons and plain backgrounds, is visible in the screenshots."},
+      {"id": "I2", "question": "The imagery shows subject matter that fits the brief."},
+      {"id": "I3", "question": "The imagery is rendered properly: not stretched, pixelated, badly cropped, missing or a placeholder."},
+      {"id": "I4", "question": "The imagery is integrated into the layout: sensibly sized and placed on both desktop and mobile."},
+      {"id": "I5", "question": "Each item the brief asks to show with imagery has its own recognisable picture or illustration."},
+      {"id": "I6", "question": "Imagery appears on the desktop first screen."},
+      {"id": "I7", "question": "All imagery shares one consistent style, such as photographs throughout or illustrations in one style and palette."},
+      {"id": "I8", "question": "No image area is empty, shows a broken-image icon or shows only its alternative text."}
+    ]
+  }
+}
