@@ -4,19 +4,19 @@
   "criteria": {
     "layout": [
       {
-        "id": "L8",
+        "id": "L1",
         "question": "Content keeps consistent margins: text and blocks do not touch the edges of the screen or of their containers."
       },
       {
-        "id": "L10",
+        "id": "L2",
         "question": "Spacing between elements on desktop is even and generous; no text or blocks are crowded against each other."
       },
       {
-        "id": "L12",
+        "id": "L3",
         "question": "On the mobile first screen, text is comfortably readable without zooming and no content is cut off at the right edge."
       },
       {
-        "id": "L14",
+        "id": "L4",
         "question": "The page looks composed for the screen, with a deliberate width and structure, not like a plain document flowing from the top left."
       }
     ],
@@ -40,19 +40,19 @@
     ],
     "imagery": [
       {
-        "id": "I2",
+        "id": "I1",
         "question": "The imagery shows subject matter that fits the brief."
       },
       {
-        "id": "I4",
+        "id": "I2",
         "question": "The imagery is integrated into the layout: sensibly sized and placed on both desktop and mobile."
       },
       {
-        "id": "I10",
+        "id": "I3",
         "question": "No picture is blurry, pixelated or visibly low-resolution at the size it is shown."
       },
       {
-        "id": "I11",
+        "id": "I4",
         "question": "Pictures sit within the layout's structure, such as in cards, columns or a hero area, not scattered across the page."
       }
     ]
