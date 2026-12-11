@@ -2,11 +2,12 @@
 
 import math
 import os
+import re
 import subprocess
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import IO, cast
@@ -59,6 +60,15 @@ OPENROUTER_PROXY = ProxyKind(HERE / "openrouter.Caddyfile", "OPENROUTER_API_KEY"
 # from `claude setup-token`, which starts with SUBSCRIPTION_TOKEN_PREFIX and which the runner refuses.
 OPENROUTER_KEY_PREFIX = "sk-or-"
 SUBSCRIPTION_TOKEN_PREFIX = "sk-ant-oat"
+# One file per stock a build can bring a key for, <provider>.Caddyfile: the routes /stock/<provider>/... that a build's
+# own proxy imports, and the stock's label on its first line, `# label: <label>`. Nothing else in the runner names a
+# stock. A build's proxy gets its stock's file in STOCK_FOLDER, and the customer's key in STOCK_VARIABLE, the same
+# for every stock.
+STOCKS = HERE / "stocks"
+STOCK_FOLDER = "/etc/caddy/stocks"
+STOCK_VARIABLE = "STOCK_API_KEY"
+STOCK_PROVIDER = re.compile(r"[a-z0-9-]+")
+STOCK_LABEL = "# label:"
 
 
 class KeyKind(StrEnum):
@@ -85,6 +95,26 @@ class Prepared:
 
     image_id: str
     interviews: bool
+
+
+@dataclass(frozen=True)
+class Stock:
+    """A build's stock: the provider, the stem of its file in STOCKS, and the customer's key for it."""
+
+    provider: str
+    api_key: str = field(repr=False)
+
+
+def stocks() -> dict[str, str]:
+    """The stocks this runner can route to, each provider with its label (the provider itself when its file has
+    none), sorted by provider. Only files named like STOCK_PROVIDER count."""
+    found: dict[str, str] = {}
+    for path in sorted(STOCKS.glob("*.Caddyfile"), key=lambda path: path.stem):
+        if STOCK_PROVIDER.fullmatch(path.stem):
+            first = path.read_text(encoding="utf-8").partition("\n")[0]
+            label = first.removeprefix(STOCK_LABEL).strip() if first.startswith(STOCK_LABEL) else ""
+            found[path.stem] = label or path.stem
+    return found
 
 
 def proxy_kind(api_key: str) -> ProxyKind:
@@ -118,13 +148,15 @@ def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subproc
 
 class Proxy:
     """One inference proxy: a container that `docker create` makes, then an attached `docker start` runs and
-    hands its secret on stdin. Making the object touches nothing; start() does.
+    hands its secret on stdin. With a stock, the proxy also gets that stock's file mounted into STOCK_FOLDER, which
+    its Caddyfile imports, and the stock's key as a second secret, in STOCK_VARIABLE. Making the object touches
+    nothing; start() does.
 
-    Docker keeps a container's environment in its configuration, on disk and in `docker inspect`, so the secret
-    never goes there: the container's shell reads it from stdin into its own environment, prints PROXY_READY
-    and becomes Caddy. The secret is in no command line, no file and not in the Docker CLI's environment, and
-    it only goes to a container whose creation has finished, so once Docker confirms the container removed, no
-    container holding the secret can still appear. The output is read to its end, so Caddy never waits on it,
+    Docker keeps a container's environment in its configuration, on disk and in `docker inspect`, so the secrets
+    never go there: the container's shell reads them from stdin, one per line, into its own environment, prints
+    PROXY_READY and becomes Caddy. The secrets are in no command line, no file and not in the Docker CLI's
+    environment, and they only go to a container whose creation has finished, so once Docker confirms the container
+    removed, no container holding them can still appear. The output is read to its end, so Caddy never waits on it,
     in a thread of reader_type; `docker logs` still has it.
     """
 
@@ -135,31 +167,40 @@ class Proxy:
         label: str,
         network: str,
         reader_type: type[threading.Thread] = threading.Thread,
+        stock: Stock | None = None,
     ):
         self.name = name
         self.kind = kind
         self.label = label
         self.network = network
         self.reader_type = reader_type
+        self.stock = stock
         self._process: subprocess.Popen[str] | None = None
         self._ready = threading.Event()
         self._ended = threading.Event()
         self._output: deque[str] = deque(maxlen=10)
 
     def start(self, secret: str, ends: float, stop: threading.Event) -> bool:
-        """Create the container, start it with its secret and wait until it holds it; False when ends
-        (time.monotonic()) passes or stop is set first. However this ends, raising included, the caller removes
-        the proxy afterwards: reap(), then the container.
+        """Create the container, start it with its secret, and its stock's key, and wait until it holds them;
+        False when ends (time.monotonic()) passes or stop is set first. However this ends, raising included, the
+        caller removes the proxy afterwards: reap(), then the container.
 
         Raises:
             DockerError: The container could not be created, or docker start ended before the proxy was ready.
         """
-        script = (
-            f"read -r {self.kind.variable} && export {self.kind.variable} && echo {PROXY_READY}"
-            " && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"
-        )
+        variables, secrets = [self.kind.variable], [secret]
         create = ["create", "--interactive", "--name", self.name, "--label", self.label, "--network", self.network]
         create += ["--volume", f"{self.kind.caddyfile}:/etc/caddy/Caddyfile:ro", "--entrypoint", "/bin/sh"]
+        if self.stock is not None:
+            variables.append(STOCK_VARIABLE)
+            secrets.append(self.stock.api_key)
+            stock_file = f"{self.stock.provider}.Caddyfile"
+            create += ["--volume", f"{STOCKS / stock_file}:{STOCK_FOLDER}/{stock_file}:ro"]
+        reads = " && ".join(f"read -r {variable}" for variable in variables)
+        script = (
+            f"{reads} && export {' '.join(variables)} && echo {PROXY_READY}"
+            " && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"
+        )
         left = ends - time.monotonic()
         if stop.is_set() or left <= 0:
             return False
@@ -183,7 +224,8 @@ class Proxy:
         self.reader_type(target=self._follow, args=(output,), name=self.name, daemon=True).start()
         try:
             with stdin:
-                stdin.write(secret + "\n")
+                # One line each: a line break inside a secret must never shift the next one into another variable.
+                stdin.write("".join(value.split("\n", 1)[0] + "\n" for value in secrets))
         except BrokenPipeError:
             pass  # docker start has already ended; waiting says so
         return self._wait_until_ready(ends, stop)
@@ -229,8 +271,8 @@ class Sandbox:
 
     Every workload gets an internal network of its own whose only other member is a proxy, so two
     customers' containers can never reach each other: the shared proxy with the runner's key, or one
-    started for that workload alone with a customer's key. The proxies reach Anthropic or OpenRouter
-    through the runner's egress network, where they cannot reach each other. Everything is named
+    started for that workload alone with a customer's key or stock key. The proxies reach Anthropic, OpenRouter
+    or a stock through the runner's egress network, where they cannot reach each other. Everything is named
     fh-runner-<owner>-... and labelled fh-runner=<owner>; the owner identifies the runner's data folder.
 
     A workload's proxy that is not removed at once is tried again every removal_seconds. Each proxy's output is
@@ -295,12 +337,15 @@ class Sandbox:
         timeout: float,
         stop: threading.Event | None = None,
         api_key: str | None = None,
+        stock: Stock | None = None,
     ) -> tuple[int, bool]:
         """Run one container of the image image_id to its end, keeping its output in log_path.
 
-        With an api_key, a customer's Claude Console API key or OpenRouter API key, the workload gets a proxy of
-        its own, `<name>-proxy`, of the kind proxy_kind chooses, which sends that key instead of the runner's and
-        is removed when the run ends (see _remove_proxy). timeout counts from this call, so starting that proxy
+        With an api_key, a customer's Claude Console API key or OpenRouter API key, or with a stock, the workload
+        gets a proxy of its own, `<name>-proxy`, which is removed when the run ends (see _remove_proxy): of the kind
+        proxy_kind chooses, sending that key instead of the runner's, or without an api_key the shared proxy's kind
+        with the runner's key. With a stock it also serves that stock's routes with its key; the shared proxy never
+        does. timeout counts from this call, so starting that proxy
         and setting up the network are part of it. Once it passes or stop is set, the container is removed,
         retrying while Docker may still be creating it. When the time is up or stop is set before the container
         starts, none starts (exit code -1); stop wins when both are. Returns the exit code and whether the time ran
@@ -311,11 +356,13 @@ class Sandbox:
         """
         ends = time.monotonic() + timeout
         stop = stop or threading.Event()
-        if api_key is None:
+        if api_key is None and stock is None:
             return self._run_behind(self.proxy, name, image_id, entrypoint, mounts, log_path, ends, stop)
-        proxy = Proxy(f"{name}-proxy", proxy_kind(api_key), self.label, self.egress, self.reader_type)
+        kind = RUNNER_PROXY if api_key is None else proxy_kind(api_key)
+        secret = os.environ.get(RUNNER_PROXY.variable, "") if api_key is None else api_key
+        proxy = Proxy(f"{name}-proxy", kind, self.label, self.egress, self.reader_type, stock)
         try:
-            if not proxy.start(api_key, ends, stop):
+            if not proxy.start(secret, ends, stop):
                 return -1, not stop.is_set()
             return self._run_behind(proxy.name, name, image_id, entrypoint, mounts, log_path, ends, stop)
         finally:

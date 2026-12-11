@@ -33,10 +33,12 @@ from .values import (
     FactoryReply,
     InterviewTurn,
     Money,
+    OfferedStock,
     OptionImage,
     PaidWith,
     ProgressEntry,
     RunnerBuildStatus,
+    StockCredentials,
     TurnCompleted,
     TurnFailed,
     TurnRunning,
@@ -58,6 +60,10 @@ MAX_PROGRESS_TEXT_LENGTH = 500
 MAX_ERROR_LENGTH = 2_000
 MAX_RUN_INSTRUCTIONS_LENGTH = 65_536
 MAX_RUNNER_MESSAGE_LENGTH = 2_000
+# far above the stocks a runner has: each is one file of the runner
+MAX_STOCKS = 50
+MAX_STOCK_PROVIDER_LENGTH = 64
+MAX_STOCK_LABEL_LENGTH = 100
 # the runner's limits on a question's options
 MAX_OPTIONS = 6
 MAX_OPTION_LABEL_LENGTH = 80
@@ -71,6 +77,8 @@ OPTION_IMAGE_SIGNATURES: dict[str, Callable[[bytes], bool]] = {
 }
 
 _CURRENCY_PATTERN = re.compile(r"[A-Z]{3}")
+# the runner's names of stocks: the stems of its files in runner/stocks/
+_STOCK_PROVIDER_PATTERN = re.compile(r"[a-z0-9-]+")
 _MAX_COST = Decimal("9999999999.99")
 # JSON decoding joins a valid surrogate pair into one character, so only unpaired halves remain
 _DISALLOWED_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
@@ -90,8 +98,14 @@ def encode_turn(turn: InterviewTurn) -> dict[str, Any]:
     return _with_factory(document, turn.factory)
 
 
-def encode_build_request(specification: str, api_key: str, factory: Factory | None) -> dict[str, Any]:
-    return _with_factory({"specification": specification, "api_key": api_key}, factory)
+def encode_build_request(
+    specification: str, api_key: str, factory: Factory | None, stock: StockCredentials | None = None
+) -> dict[str, Any]:
+    """The build request, with `stock` only when the build has one."""
+    document: dict[str, Any] = {"specification": specification, "api_key": api_key}
+    if stock is not None:
+        document["stock"] = {"provider": stock.provider, "api_key": stock.api_key.secret}
+    return _with_factory(document, factory)
 
 
 def encode_factory_request(image: str) -> dict[str, Any]:
@@ -175,6 +189,18 @@ def decode_factory_readiness(document: object) -> FactoryReadiness:
             )
         case status:
             raise FactoryReplyError(f"factory readiness has unknown status {status!r}")
+
+
+def decode_stocks(document: object) -> tuple[OfferedStock, ...]:
+    """The runner's stocks, at most `MAX_STOCKS` with unique providers; raises `FactoryReplyError` for anything
+    outside the protocol."""
+    fields = _Fields(document, "stock list")
+    if not isinstance(fields.get("stocks"), list):
+        raise FactoryReplyError("stock list field 'stocks' is not a list")
+    stocks = tuple(_decode_stock(item) for item in fields.items("stocks", MAX_STOCKS))
+    if len({stock.provider for stock in stocks}) != len(stocks):
+        raise FactoryReplyError("stock list field 'stocks' holds two stocks with the same provider")
+    return stocks
 
 
 def replace_disallowed_characters(text: str) -> str:
@@ -263,6 +289,14 @@ def _decode_option_image(document: object) -> OptionImage | None:
     if not OPTION_IMAGE_SIGNATURES[media_type](data):
         raise FactoryReplyError(f"option image is not {media_type}")
     return OptionImage(media_type=media_type, data=data)
+
+
+def _decode_stock(document: object) -> OfferedStock:
+    fields = _Fields(document, "stock")
+    provider = fields.text("provider", MAX_STOCK_PROVIDER_LENGTH)
+    if not _STOCK_PROVIDER_PATTERN.fullmatch(provider):
+        raise FactoryReplyError(f"stock has invalid provider {provider!r}")
+    return OfferedStock(provider=provider, label=fields.text("label", MAX_STOCK_LABEL_LENGTH).strip())
 
 
 def _decode_suggestions(fields: _Fields) -> tuple[str, ...]:

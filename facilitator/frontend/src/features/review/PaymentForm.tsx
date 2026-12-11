@@ -1,13 +1,15 @@
 import { useState, type SubmitEvent } from "react";
 import { ApiKey } from "../../api/apiKey";
 import { formErrors } from "../../api/errorMessages";
-import type { PaymentMethod } from "../../api/types";
+import type { PaymentMethod, Stock } from "../../api/types";
 import { useStartBuild } from "../../state/projectMutations";
 import { Field } from "../../ui/Field";
 import { ArrowRightIcon } from "../../ui/icons";
 import { RadioCard } from "../../ui/RadioCard";
 
-const FIELDS = ["payment_method", "api_key"] as const;
+const FIELDS = ["payment_method", "api_key", "stock"] as const;
+
+const STOCK_NOTICE = "Used when the factory supports it";
 
 const KEY_NOTICE =
   "We don’t check the key in advance. Giving a valid key for the AI provider the factory uses is your " +
@@ -18,17 +20,23 @@ interface PaymentFormProps {
   methods: readonly PaymentMethod[];
   selected: PaymentMethod | null;
   onSelect: (code: string) => void;
+  /** The stocks the customer may bring a key for; the stock block is left out when there are none. */
+  stocks: readonly Stock[];
 }
 
 /**
- * Pays for the build with the chosen method and starts it.
+ * Pays for the build with the chosen method and starts it, with a stock's key when the customer picks a stock.
  *
- * The API key leaves the form state the moment the order is sent, so it is never shown again.
+ * The keys leave the form state the moment the order is sent, so they are never shown again.
  */
-export function PaymentForm({ methods, selected, onSelect }: PaymentFormProps) {
+export function PaymentForm({ methods, selected, onSelect, stocks }: PaymentFormProps) {
   const [apiKey, setApiKey] = useState("");
   const [keyMissing, setKeyMissing] = useState(false);
+  const [stockProvider, setStockProvider] = useState("");
+  const [stockKey, setStockKey] = useState("");
+  const [stockKeyMissing, setStockKeyMissing] = useState(false);
   const startBuild = useStartBuild();
+  const pickedStock = stocks.find((stock) => stock.provider === stockProvider) ?? null;
 
   if (methods.length === 0) {
     return (
@@ -45,16 +53,21 @@ export function PaymentForm({ methods, selected, onSelect }: PaymentFormProps) {
       return;
     }
     const key = selected.requires_api_key ? new ApiKey(apiKey) : null;
-    if (key?.isBlank) {
-      setKeyMissing(true);
+    const stock = pickedStock ? { provider: pickedStock.provider, apiKey: new ApiKey(stockKey) } : null;
+    if (key?.isBlank || stock?.apiKey.isBlank) {
+      setKeyMissing(Boolean(key?.isBlank));
+      setStockKeyMissing(Boolean(stock?.apiKey.isBlank));
       return;
     }
     setApiKey("");
-    startBuild.mutate({ paymentMethod: selected.code, apiKey: key });
+    setStockKey("");
+    startBuild.mutate({ paymentMethod: selected.code, apiKey: key, stock });
   };
 
   const errors = formErrors(startBuild.error, FIELDS);
   const keyError = keyMissing ? "Enter your API key." : (errors.fields.api_key ?? null);
+  const stockError = stockKeyMissing ? "Enter your key for this stock." : (errors.fields.stock ?? null);
+  const clearedKeys = [selected?.requires_api_key, pickedStock !== null].filter(Boolean).length;
 
   return (
     <form className="payment-form" onSubmit={submit} noValidate>
@@ -96,13 +109,60 @@ export function PaymentForm({ methods, selected, onSelect }: PaymentFormProps) {
           )}
         </Field>
       )}
+      {stocks.length > 0 && (
+        <Field label="Stock photos (optional)" error={pickedStock ? null : stockError}>
+          {(control) => (
+            <select
+              {...control}
+              className="field__input"
+              value={stockProvider}
+              onChange={(event) => {
+                setStockProvider(event.target.value);
+                setStockKey("");
+                setStockKeyMissing(false);
+              }}
+            >
+              <option value="">None</option>
+              {stocks.map((stock) => (
+                <option key={stock.provider} value={stock.provider}>
+                  {stock.label}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      )}
+      {pickedStock && (
+        <div className="payment-form__stock-key">
+          <Field label={`${pickedStock.label} API key`} error={stockError} hint={STOCK_NOTICE}>
+            {(control) => (
+              <input
+                {...control}
+                className="field__input payment-form__key"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Paste your key here"
+                value={stockKey}
+                onChange={(event) => {
+                  setStockKey(event.target.value);
+                  setStockKeyMissing(false);
+                }}
+              />
+            )}
+          </Field>
+        </div>
+      )}
       {errors.general && (
         <p className="notice notice--error" role="alert">
           {errors.general}
         </p>
       )}
-      {startBuild.isError && selected?.requires_api_key && (
+      {startBuild.isError && clearedKeys === 1 && (
         <p className="field__hint">The key field was cleared for your safety. Paste the key again to retry.</p>
+      )}
+      {startBuild.isError && clearedKeys === 2 && (
+        <p className="field__hint">The key fields were cleared for your safety. Paste the keys again to retry.</p>
       )}
       <button
         type="submit"

@@ -34,7 +34,8 @@ The facilitator side lives in `app/src/facilitator/factory/`:
   it runs.
 - The conversation ID is the project's ID and the build ID is the facilitator's build ID, both canonical UUIDs.
 - Each request waits up to `FACTORY_REQUEST_TIMEOUT` (default 30 s) to connect and for each read of the answer;
-  starting a build waits `FACTORY_START_TIMEOUT` (default 10 s) instead. A whole interview turn is bounded as
+  starting a build waits `FACTORY_START_TIMEOUT` (default 10 s) instead, and listing the stocks at most 3 s. A
+  whole interview turn is bounded as
   [Waiting for the reply](#waiting-for-the-reply) describes, and a whole archive download by
   `FACTORY_ARCHIVE_TIMEOUT` (default 900 s).
 - Redirects are not followed, so a request, and the user's API key with it, never reaches another address; a 3xx
@@ -55,7 +56,8 @@ read, the times are used as the runner sent them. `runner_clock_offset` in `tran
 | `next_interview_reply` | `POST /conversations/{project id}/turns`, then `GET /conversations/{project id}/turns/latest` until the turn ends |
 | `forget_conversation` | `DELETE /conversations/{project id}` |
 | `prepare_factory` | `POST /factories` with `{"image"}` |
-| `start_build` | `PUT /builds/{build id}` with `{"specification", "api_key", "factory"}` |
+| `list_stocks` | `GET /stocks` |
+| `start_build` | `PUT /builds/{build id}` with `{"specification", "api_key", "stock", "factory"}` |
 | `get_build_status` | `GET /builds/{build id}` |
 | `download_build_archive` | `GET /builds/{build id}/artifact` |
 
@@ -124,6 +126,28 @@ valid envelope, the sync logs a warning and chooses as without the override.
   answer carry the stored one.
 - Before any factory was chosen, requests that would ask the factory for a reply and build starts are refused with
   503 "No factory is available right now. Try again later.", and a queued turn fails with that message.
+
+## Stocks
+
+A build may bring the user's own key to a stock of photos, which the runner adds to the factory's requests under
+`/stock/<provider>/…` (see the runner's README). The facilitator names no stock itself: `list_stocks` reads the ones
+the runner has from `GET /stocks`,
+
+```json
+{"stocks": [{"provider": "pixabay", "label": "Pixabay"}]}
+```
+
+as `OfferedStock` values, in the runner's order. `provider` is what a build request names, `label` what the user
+sees.
+
+- `builds/stocks.py` keeps the list in the cache for 5 minutes (key `factory:stocks`), and the catalog
+  (`GET /api/v0/catalog/`) serves it as `stocks`, `[{"provider", "label"}]`. The web client shows the stock block
+  under the API key only when the list is not empty.
+- A runner that does not answer, or answers outside the protocol, is logged as a warning and offers no stocks; that
+  empty list is kept for 30 seconds, so pages do not wait for a dead runner on every load.
+- `stocks` must be a list of at most 50 objects with unique providers. A `provider` is 1 to 64 lowercase letters,
+  digits and `-`, as the runner names its files, and a `label` 1 to 100 characters. Anything else is a reply outside
+  the protocol (`FactoryReplyError`); unknown keys are ignored.
 
 ## Interview turns
 
@@ -333,8 +357,16 @@ reports it in the build's status.
   `{"error": "api_key must be a string"}`, and a Claude subscription token from `claude setup-token`
   (`sk-ant-oat…`) with 400 and an error that asks for an OpenRouter or Claude Console API key; the user sees that
   error as the reason the build did not start.
+- `stock` is there only when the user picked a stock: `{"provider": "pixabay", "api_key": "…"}`, the user's key to
+  it, whatever the payment method. The facilitator accepts only a provider of the [stocks](#stocks) it offers and a
+  non-blank key of at most 1_000 characters, and answers 400 on the `stock` field otherwise ("This stock is not
+  available.", "Enter your key for this stock.", "Choose a stock and enter your key for it.", "A key can be at most
+  1000 characters long."). It sends the key on as it is, without checking it in advance, and treats it like
+  `api_key`: kept only inside `ApiKey`, never stored, logged, returned or quoted. The runner answers 400 to a stock
+  that is not an object, a provider it has no file for, or a key that is not a non-blank string, and reports only the
+  provider in the build's `stock`.
 - Each payment starts a build under a new build ID. The runner answers 202, or 200 when the same request arrives
-  again, so a repeated request never starts a second build; the repeated request's key and factory are ignored.
+  again, so a repeated request never starts a second build; the repeated request's keys, stock and factory are ignored.
 
 | Runner answer | Facilitator reading | What the user sees |
 |---|---|---|
@@ -344,8 +376,8 @@ reports it in the build's status.
 | 503 (the runner is stopping) or another 5xx, a timeout, a broken connection | `FactoryOutcomeUnknownError` | The build stays `starting` until the status sync learns the runner's state. A runner 404 more than `FACTORY_START_TIMEOUT` + 60 s after the start fails it with "The build could not be started." |
 
 The facilitator relies on a 4xx answer meaning that nothing was started, since the user may then pay again. In the
-runner's message, the key the request carried and anything else that looks like a key are replaced by
-`[redacted]`.
+runner's message, the keys the request carried (the API key and the stock's) and anything else that looks like a key
+are replaced by `[redacted]`.
 
 ### Build status
 
@@ -370,7 +402,8 @@ The build sync, a task on the `celery` queue that runs every `BUILD_SYNC_INTERVA
   facilitator only knows what it sent. A missing or unknown value counts as none and keeps the one last reported.
   The facilitator returns it as the build's `paid_with` in its API, or `null` until the runner reports it. The build
   page shows it to everyone who can open the build, and a `free` build as free of charge whatever the runner reports.
-- `factory` (the miner's hotkey and image) and any other field are ignored.
+- `factory` (the miner's hotkey and image), `stock` (the provider of the build's stock, or `null`) and any other
+  field are ignored.
 
 Before storing them, the facilitator replaces anything that looks like an API key in `error` and in progress texts
 with `[redacted]`.
@@ -430,6 +463,7 @@ and in a `README.md` used as run instructions.
 | build error, failed turn's error, error of a 4xx answer | cut to 2_000 characters |
 | run instructions | 65_536 characters |
 | archive | `FACTORY_ARCHIVE_MAX_BYTES` (default 200_000_000 bytes) |
+| stocks | 50, each with a provider of up to 64 characters and a label of up to 100; more makes the reply invalid |
 
 ## Extensions the runner does not provide
 
@@ -495,6 +529,9 @@ contact tests need neither Docker nor an inference key:
   answers.
 - Like the runner, it answers 400 to a build whose `api_key` is not a string, reports each build's `paid_with` by
   the runner's rule for its key, and ignores the `Authorization` header.
+- `GET /stocks` lists its `stocks`, by default one, `example` labelled `Example stock`. A build's `stock` is checked
+  against them with the runner's 400 answers, and the build's status shows its provider; the fake drops the key at
+  once and reaches no stock.
 - Turns and builds may name a `factory`, which it checks like the runner, with the same 400. A turn's factory is no
   part of its conversation; whichever factory is named, the scripted factory answers. A build's status reports the
   factory the build named, or the fake's default, `fake-factory:dev` without a miner's hotkey. `POST /factories`

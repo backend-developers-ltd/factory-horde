@@ -130,9 +130,8 @@ class BuildProgressTests(RunnerCase):
         record: dict[str, object] = {"id": build_id, "specification_sha256": "0", "status": "completed", "factory": {}}
         (folder / "status.json").write_text(json.dumps(record))
         self.start()
-        self.assertEqual(
-            self.call("GET", f"/builds/{build_id}"), (200, {"status": "completed", "factory": {}, "progress": []})
-        )
+        answer = self.call("GET", f"/builds/{build_id}")
+        self.assertEqual(answer, (200, {"status": "completed", "factory": {}, "stock": None, "progress": []}))
 
     def test_progress_that_cannot_be_saved_is_logged_and_the_build_goes_on(self):
         self.plan("build", lines=[progress("Planning")], hold="release", files={"/output/index.html": "x"})

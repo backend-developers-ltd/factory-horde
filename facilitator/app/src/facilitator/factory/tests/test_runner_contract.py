@@ -56,6 +56,7 @@ from facilitator.factory.values import (
     OptionImage,
     PaidWith,
     RunnerBuildStatus,
+    StockCredentials,
 )
 
 RUNNER_PACKAGE = Path(__file__).resolve().parents[6] / "runner"
@@ -673,6 +674,67 @@ def test_the_fake_runner_answers_requests_like_the_real_one(
     assert _raw_request(fake_runner_url, method, path, body, sends_length=sends_length) == _raw_request(
         real_runner.url, method, path, body, sends_length=sends_length
     )
+
+
+def test_the_fake_runner_lists_stocks_like_the_real_one(real_runner):
+    stocks = contact_for(real_runner.url).list_stocks()
+    fake = FakeRunner(stocks={stock.provider: stock.label for stock in stocks})
+
+    with serving(fake) as fake_runner_url:
+        assert contact_for(fake_runner_url).list_stocks() == stocks
+        assert _raw_request(fake_runner_url, "GET", "/stocks", None, sends_length=False) == _raw_request(
+            real_runner.url, "GET", "/stocks", None, sends_length=False
+        )
+    assert stocks != ()
+
+
+def _stock_requests(provider: str) -> list[object]:
+    return [
+        "example",
+        {"provider": "no-such-stock", "api_key": "stock-contract-test-key"},
+        {"provider": 5, "api_key": "stock-contract-test-key"},
+        {"provider": provider},
+        {"provider": provider, "api_key": " "},
+        {"provider": provider, "api_key": 5},
+    ]
+
+
+def test_the_fake_runner_refuses_a_malformed_stock_like_the_real_one(real_runner):
+    stocks = contact_for(real_runner.url).list_stocks()
+    fake = FakeRunner(stocks={stock.provider: stock.label for stock in stocks})
+
+    with serving(fake) as fake_runner_url:
+        answers = [
+            [
+                _raw_request(url, "PUT", f"/builds/{BUILD}", body, sends_length=True)
+                for body in (
+                    json.dumps({"specification": SPECIFICATION, "stock": stock}).encode()
+                    for stock in _stock_requests(stocks[0].provider)
+                )
+            ]
+            for url in (fake_runner_url, real_runner.url)
+        ]
+
+    assert answers[0] == answers[1]
+    assert {status for status, _ in answers[1]} == {400}
+
+
+def test_a_build_with_a_stock_names_it_in_its_status_like_the_fake_runners(real_runner):
+    stocks = contact_for(real_runner.url).list_stocks()
+    stock = StockCredentials(stocks[0].provider, ApiKey("stock-contract-test-key"))
+    fake = FakeRunner(stocks={stock.provider: stock.label for stock in stocks})
+
+    with serving(fake) as fake_runner_url:
+        reported = []
+        for url in (real_runner.url, fake_runner_url):
+            contact_for(url).start_build(BUILD, SPECIFICATION, BuildCredentials(CREDENTIALS.api_key, stock), None)
+            without_stock = BuildId(UUID("00000000-0000-4000-8000-0000000000b2"))
+            contact_for(url).start_build(without_stock, SPECIFICATION, CREDENTIALS, None)
+            reported.append(
+                [requests.get(f"{url}/builds/{build}", timeout=10).json()["stock"] for build in (BUILD, without_stock)]
+            )
+
+    assert reported == [[stock.provider, None]] * 2
 
 
 def wait_for(condition: Callable[[], object]) -> None:

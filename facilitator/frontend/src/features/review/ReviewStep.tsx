@@ -45,7 +45,7 @@ export function ReviewStep({ project, catalog, chrome }: ReviewStepProps) {
         {title}
       </h2>
       {!isMobile && cost}
-      <PaymentForm methods={methods} selected={selectedMethod} onSelect={setMethodCode} />
+      <PaymentForm methods={methods} selected={selectedMethod} onSelect={setMethodCode} stocks={catalog.stocks} />
     </section>
   );
 

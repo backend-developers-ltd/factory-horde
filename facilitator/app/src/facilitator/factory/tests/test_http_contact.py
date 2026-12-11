@@ -36,6 +36,7 @@ from facilitator.factory.testing.fake_runner import (
     PROGRESS_STEPS,
     QUESTIONS,
     README,
+    STOCK_UNKNOWN,
     CannedResponse,
     Disconnect,
     Endpoint,
@@ -59,9 +60,11 @@ from facilitator.factory.values import (
     FactoryReadinessStatus,
     FactoryRefusal,
     InterviewTurn,
+    OfferedStock,
     PaidWith,
     ProgressEntry,
     RunnerBuildStatus,
+    StockCredentials,
 )
 
 TOKEN = "runner-test-token"
@@ -555,6 +558,45 @@ def test_a_build_runs_to_completion_and_its_archive_can_be_downloaded(contact, r
             "README.md": README,
             "index.html": "<!doctype html><title>Built by the fake factory</title><h1>Hello</h1>\n",
         }
+
+
+def test_the_runners_stocks_are_listed(contact, runner):
+    runner.stocks = {"other": "Other stock", "example": "Example stock"}
+
+    assert contact.list_stocks() == (OfferedStock("example", "Example stock"), OfferedStock("other", "Other stock"))
+    assert runner.requests[-1] == RecordedRequest("GET", "/stocks", f"Bearer {TOKEN}", None)
+
+
+def test_a_stock_list_outside_the_protocol_is_an_invalid_reply(contact, runner):
+    invalid_before = requests_total("list_stocks", "invalid_reply")
+    runner.interrupt(Endpoint.LIST_STOCKS, json_response({"stocks": "example"}))
+
+    with pytest.raises(FactoryReplyError):
+        contact.list_stocks()
+
+    assert requests_total("list_stocks", "invalid_reply") == invalid_before + 1
+
+
+def test_a_build_with_a_stock_sends_the_stocks_key_on_and_the_runner_names_the_stock(contact, runner):
+    stock = StockCredentials("example", ApiKey("stock-test-key"))
+
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY), stock), None)
+
+    assert runner.requests[0].body == {
+        "specification": SPECIFICATION,
+        "api_key": API_KEY,
+        "stock": {"provider": "example", "api_key": "stock-test-key"},
+    }
+    assert runner.builds[str(BUILD)].stock == "example"
+
+
+def test_a_stock_the_runner_does_not_have_is_rejected_with_its_explanation(contact):
+    stock = StockCredentials("unknown", ApiKey("stock-test-key"))
+
+    with pytest.raises(FactoryRejectedError) as rejected:
+        contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY), stock), None)
+
+    assert str(rejected.value) == STOCK_UNKNOWN
 
 
 def test_a_build_runs_on_the_factory_its_first_request_names(contact, runner):

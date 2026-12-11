@@ -52,8 +52,9 @@ QUESTION = {
 # removes it.
 # A proxy follows the FAKE_PROXY plan. `docker create --interactive` takes `create_seconds`, then makes the
 # container: the file container-<name>, which `docker rm` deletes and `container inspect` looks for. `docker start`
-# fails without that container; otherwise it keeps its pid in pid-<name>, reads its secret from stdin and keeps
-# only its SHA-256 and whether the secret was also in its arguments or environment, in proxy-<name>.json. Then it
+# fails without that container; otherwise it keeps its pid in pid-<name>, reads its secrets from stdin, one per line,
+# and keeps only the first one's SHA-256, those of the others in `more` when there are any, and whether a secret was
+# also in its arguments or environment, in proxy-<name>.json. Then it
 # waits for the file `ready_hold` if the plan names one, says it is ready unless the plan stalls it, and runs until
 # the container is removed. Removing a proxy takes `rm_seconds` and fails the plan's `rm_failures` first times.
 FAKE_DOCKER = f"""#!{sys.executable}
@@ -120,9 +121,11 @@ elif args[0] == "start":
     if not container.exists():
         sys.exit("Error response from daemon: No such container: " + name)
     (home / ("pid-" + name)).write_text(str(os.getpid()))
-    secret = sys.stdin.readline().removesuffix("\\n")
-    exposed = secret != "" and any(secret in text for text in [*args, *os.environ.values()])
-    record = {{"sha256": hashlib.sha256(secret.encode()).hexdigest(), "exposed": exposed}}
+    secrets = sys.stdin.read().splitlines() or [""]
+    texts = [*args, *os.environ.values()]
+    exposed = any(secret != "" and any(secret in text for text in texts) for secret in secrets)
+    hashes = [hashlib.sha256(secret.encode()).hexdigest() for secret in secrets]
+    record = {{"sha256": hashes[0], "exposed": exposed}} | ({{"more": hashes[1:]}} if hashes[1:] else {{}})
     (home / ("proxy-" + name + ".json")).write_text(json.dumps(record))
     while "ready_hold" in proxy_plan and not (home / proxy_plan["ready_hold"]).exists():
         time.sleep(0.005)
@@ -351,8 +354,8 @@ class RunnerCase(unittest.TestCase):
         return self.log.named(event).count({"event": event, **fields})
 
     def proxy_record(self, name: str) -> dict[str, object]:
-        """What the fake proxy `name` kept of the secret it read from stdin: its SHA-256 and whether it was
-        exposed."""
+        """What the fake proxy `name` kept of the secrets it read from stdin: the first one's SHA-256, the others' in
+        `more` when there are any, and whether one was exposed."""
         return json.loads((self.fake / f"proxy-{name}.json").read_text())
 
     def workload_runs(self, entrypoint: str) -> list[list[str]]:
@@ -384,10 +387,13 @@ class RunnerCase(unittest.TestCase):
         wait_for(lambda: views.append(self.call("GET", f"{path}/latest")[1]) or views[-1]["status"] != "running")
         return views[-1]
 
-    def build(self, specification: str = "# Bakery\n", api_key: str | None = None) -> str:
-        """Start a build, paid with api_key when one is given, and return its ID."""
+    def build(
+        self, specification: str = "# Bakery\n", api_key: str | None = None, stock: dict[str, str] | None = None
+    ) -> str:
+        """Start a build, paid with api_key and bringing stock when they are given, and return its ID."""
         build_id = str(uuid.uuid4())
-        body = {"specification": specification} | ({} if api_key is None else {"api_key": api_key})
+        body: dict[str, object] = {"specification": specification}
+        body |= ({} if api_key is None else {"api_key": api_key}) | ({} if stock is None else {"stock": stock})
         status, _ = self.call("PUT", f"/builds/{build_id}", body)
         self.assertEqual(status, 202)
         return build_id

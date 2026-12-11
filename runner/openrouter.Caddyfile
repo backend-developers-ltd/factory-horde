@@ -35,6 +35,8 @@
 			header_up Authorization "Bearer {env.OPENROUTER_API_KEY}"
 		}
 	}
+	# The routes of the stock a build brought a key for (runner/stocks/), mounted only into that build's proxy.
+	import /etc/caddy/stocks/*.Caddyfile
 	handle {
 		respond 404
 	}

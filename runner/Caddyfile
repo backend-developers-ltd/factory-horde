@@ -1,6 +1,7 @@
 # The runner's copy of the validator's inference proxy (envs/deployed/docker-compose.yml), the shared proxy of turns
-# and builds without a key: requests go to OpenRouter's Anthropic-compatible endpoint, under /api, with the runner's
-# OpenRouter API key as a bearer token. The factory's Claude Code runs on a placeholder subscription token, so it may
+# and builds without a key, and the own proxy of a build that brings only a stock key: requests go to OpenRouter's
+# Anthropic-compatible endpoint, under /api, with the runner's OpenRouter API key as a bearer token. The factory's
+# Claude Code runs on a placeholder subscription token, so it may
 # ask for the oauth-YYYY-MM-DD beta, which is removed from anthropic-beta. Unlike openrouter.Caddyfile it has no
 # image route, so the runner's key never pays for images.
 {
@@ -23,6 +24,8 @@
 			flush_interval -1
 		}
 	}
+	# The routes of the stock a build brought a key for (runner/stocks/), mounted only into that build's proxy.
+	import /etc/caddy/stocks/*.Caddyfile
 	handle {
 		respond 404
 	}

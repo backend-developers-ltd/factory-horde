@@ -13,7 +13,7 @@ from typing import BinaryIO, cast
 from . import files
 from .factories import NO_DEFAULT_ERROR, BadFactory, Factories, Factory, NotPrepared, named_factory
 from .log import log
-from .sandbox import FACTORY, SUBSCRIPTION_TOKEN_PREFIX, Sandbox, key_kind
+from .sandbox import FACTORY, SUBSCRIPTION_TOKEN_PREFIX, Sandbox, Stock, key_kind, stocks
 from .settings import Settings
 
 # task.json is part of the build contract. The runner fills in placeholders: a customer build belongs
@@ -33,6 +33,34 @@ BUILD_NOT_STARTED = "the runner could not start the build"
 SUBSCRIPTION_TOKEN_REFUSED = (
     "a Claude subscription token cannot pay for a build: send an OpenRouter or Claude Console API key"
 )
+STOCK_NOT_AN_OBJECT = "stock must be an object with a provider and an api_key"
+STOCK_UNKNOWN = "stock.provider is not a stock this runner has (see GET /stocks)"
+STOCK_KEY_MISSING = "stock.api_key must be a non-blank string"
+
+
+class BadStock(ValueError):
+    """A build request's stock is malformed; the message says how."""
+
+
+def requested_stock(fields: dict[str, object]) -> Stock | None:
+    """The stock a build request brings a key for, if any: `stock` is absent or null, or an object with the
+    provider of a file in runner/stocks/ and a non-blank api_key.
+
+    Raises:
+        BadStock: The stock is malformed.
+    """
+    stock = fields.get("stock")
+    if stock is None:
+        return None
+    if not isinstance(stock, dict):
+        raise BadStock(STOCK_NOT_AN_OBJECT)
+    stock_fields = cast(dict[str, object], stock)
+    provider, key = stock_fields.get("provider"), stock_fields.get("api_key")
+    if not isinstance(provider, str) or provider not in stocks():
+        raise BadStock(STOCK_UNKNOWN)
+    if not isinstance(key, str) or not key.strip():
+        raise BadStock(STOCK_KEY_MISSING)
+    return Stock(provider, key.strip())
 
 
 class ProjectRejected(Exception):
@@ -116,6 +144,10 @@ class Build:
     # The customer's OpenRouter or Claude Console API key, kept only in memory until the run ends; None: the runner's
     # own key pays.
     api_key: str | None = field(default=None, repr=False)
+    # The provider of the stock the build brought a key for, fixed when it is created; None: no stock.
+    stock: str | None = None
+    # That stock with the customer's key, kept like api_key.
+    stock_key: Stock | None = field(default=None, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
@@ -124,6 +156,7 @@ class Build:
         result: dict[str, object] = {"status": self.status, "factory": self.factory}
         if self.paid_with is not None:
             result["paid_with"] = self.paid_with
+        result["stock"] = self.stock
         if self.deadline is not None:
             result["deadline"] = self.deadline
         result["progress"] = self.progress
@@ -156,6 +189,10 @@ class Build:
             return False
         return True
 
+    def forget_keys(self) -> None:
+        """Drop the customer's keys, once the build has no more use for them."""
+        self.api_key = self.stock_key = None
+
     def finish(self, status: str, error: str | None = None) -> None:
         """Record how the build ended, on disk first, unless it was cancelled or the runner stopped first."""
         with self.lock:
@@ -184,6 +221,7 @@ class Build:
             error=record.get("error"),
             progress=record.get("progress", []),
             paid_with=record.get("paid_with"),
+            stock=record.get("stock"),
         )
 
 
@@ -346,8 +384,9 @@ class Builds:
 
     def put(self, build_id: str, body: object) -> tuple[int, dict[str, object]]:
         """PUT /builds/{id}. An optional api_key, the customer's OpenRouter or Claude Console API key, pays for a new
-        build, and an optional factory names what it runs; a repeated request's key and factory are ignored. A Claude
-        subscription token is refused."""
+        build, an optional stock brings the customer's key for one of the runner's stocks, and an optional factory
+        names what it runs; a repeated request's keys, stock and factory are ignored. A Claude subscription token is
+        refused."""
         fields = cast(dict[str, object], body) if isinstance(body, dict) else {}
         specification, key = fields.get("specification"), fields.get("api_key")
         if not isinstance(specification, str) or not specification.strip():
@@ -356,7 +395,8 @@ class Builds:
             return 400, {"error": "api_key must be a string"}
         try:
             named = named_factory(fields)
-        except BadFactory as bad:
+            stock = requested_stock(fields)
+        except (BadFactory, BadStock) as bad:
             return 400, {"error": str(bad)}
         api_key = (key or "").strip() or None
         if api_key is not None and api_key.startswith(SUBSCRIPTION_TOKEN_PREFIX):
@@ -377,17 +417,19 @@ class Builds:
                 return 400, {"error": NO_DEFAULT_ERROR}
             if self._stopping:
                 return 503, {"error": "the runner is stopping"}
-            build = self._create(build_id, specification, digest, factory, paid_with_for(api_key))
-            build.api_key = api_key
+            provider = None if stock is None else stock.provider
+            build = self._create(build_id, specification, digest, factory, paid_with_for(api_key), provider)
+            build.api_key, build.stock_key = api_key, stock
             self._builds[build_id] = build
         try:
             self.worker_type(target=self._run, args=(build, factory.image), daemon=True).start()
         except RuntimeError as error:
-            build.api_key = None
+            build.forget_keys()
             log("build_not_started", build=build_id, error=str(error))
             build.finish("failed", BUILD_NOT_STARTED)
             return 500, {"error": BUILD_NOT_STARTED}
-        log("build_started", build=build_id, paid_by="runner" if api_key is None else "customer")
+        paid_by = "runner" if api_key is None else "customer"
+        log("build_started", build=build_id, paid_by=paid_by, stock=build.stock)
         with build.lock:
             return 202, build.view()
 
@@ -466,7 +508,9 @@ class Builds:
                 log("build_not_saved", build=build.id, error=str(error))
         return build
 
-    def _create(self, build_id: str, specification: str, digest: str, factory: Factory, paid_with: str) -> Build:
+    def _create(
+        self, build_id: str, specification: str, digest: str, factory: Factory, paid_with: str, stock: str | None
+    ) -> Build:
         """Write the build's input the way the validator does, and its first status. Call with _guard held
         and only for an ID with no folder: an existing build's files are never replaced."""
         folder = self.folder / build_id
@@ -484,17 +528,22 @@ class Builds:
         }
         (folder / "input" / "task.json").write_text(json.dumps(task), encoding="utf-8")
         build = Build(
-            id=build_id, folder=folder, specification_sha256=digest, factory=factory.view(), paid_with=paid_with
+            id=build_id,
+            folder=folder,
+            specification_sha256=digest,
+            factory=factory.view(),
+            paid_with=paid_with,
+            stock=stock,
         )
         build.save()
         return build
 
     def _run(self, build: Build, image: str) -> None:
         """Wait for a slot, get the factory's image ready, run the build command, then zip /output for the
-        customer, dropping the build's key once it is over. The time limit counts from the slot."""
+        customer, dropping the build's keys once it is over. The time limit counts from the slot."""
         while not self._slots.acquire(timeout=1):
             if build.stop.is_set():
-                build.api_key = None
+                build.forget_keys()
                 return
         try:
             with build.lock:
@@ -528,6 +577,7 @@ class Builds:
                     ends - time.monotonic(),
                     build.stop,
                     build.api_key,
+                    build.stock_key,
                 )
             finally:
                 follower.finish()
@@ -545,7 +595,7 @@ class Builds:
         except Exception as error:  # noqa: BLE001 - a build thread must always leave a final status
             build.finish("failed", f"the runner could not run the build: {error}")
         finally:
-            build.api_key = None
+            build.forget_keys()
             self._slots.release()
 
     def _timed_out(self) -> str:

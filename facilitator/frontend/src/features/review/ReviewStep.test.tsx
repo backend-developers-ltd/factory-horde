@@ -15,6 +15,8 @@ import { renderApp, test } from "../../test/renderApp";
 import { setViewport } from "../../test/viewport";
 
 const API_KEY = "sk-ant-api03-test-key";
+const STOCK_KEY = "stock-test-key-2024";
+const EXAMPLE_STOCK = { provider: "example", label: "Example stock" };
 
 function reviewProject(overrides: Partial<Project> = {}): Project {
   return briefedProjectFixture({
@@ -169,6 +171,75 @@ describe("step 5: review and pay", () => {
     await user.click(screen.getByRole("radio", { name: "Bring your own key" }));
 
     expect(screen.getByLabelText("API key")).toBeInTheDocument();
+  });
+
+  test("offers no stock photos when the catalog lists no stock", async ({ api }) => {
+    api.serveWizard(catalogFixture(), reviewProject());
+
+    renderApp();
+
+    await screen.findByLabelText("API key");
+    expect(screen.queryByLabelText("Stock photos (optional)")).not.toBeInTheDocument();
+  });
+
+  test("asks for a stock's key once the stock is picked, and refuses a blank one", async ({ api }) => {
+    api.serveWizard(catalogFixture({ stocks: [EXAMPLE_STOCK] }), reviewProject());
+    const { user } = renderApp();
+
+    const picker = await screen.findByLabelText("Stock photos (optional)");
+    expect(picker).toHaveValue("");
+    expect(screen.queryByLabelText("Example stock API key")).not.toBeInTheDocument();
+    await user.selectOptions(picker, "Example stock");
+    await user.type(screen.getByLabelText("API key"), API_KEY);
+    await user.click(screen.getByRole("button", { name: "Start the build" }));
+
+    const stockKey = screen.getByLabelText("Example stock API key");
+    expect(stockKey).toHaveAttribute("type", "password");
+    expect(stockKey).toHaveAccessibleDescription("Enter your key for this stock. Used when the factory supports it");
+    expect(api.changes()).toEqual([]);
+  });
+
+  test("sends the picked stock with its key whatever the payment method, and does not keep the key", async ({
+    api,
+  }) => {
+    api
+      .serveWizard(catalogFixture({ payment_methods: [FREE], stocks: [EXAMPLE_STOCK] }), reviewProject())
+      .on("POST", "project/build/", { status: 201, body: startedProject() });
+    const { user } = renderApp();
+
+    await user.selectOptions(await screen.findByLabelText("Stock photos (optional)"), "Example stock");
+    await user.type(screen.getByLabelText("Example stock API key"), STOCK_KEY);
+    await user.click(screen.getByRole("button", { name: "Start the build" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Waiting for the factory" })).toBeInTheDocument();
+    expect(api.changes()).toEqual([
+      {
+        method: "POST",
+        path: "project/build/",
+        body: { payment_method: "free", stock: { provider: "example", api_key: STOCK_KEY } },
+      },
+    ]);
+    expect(document.body.innerHTML).not.toContain(STOCK_KEY);
+  });
+
+  test("shows a refused stock at the stock's key and clears both keys", async ({ api }) => {
+    api.serveWizard(catalogFixture({ stocks: [EXAMPLE_STOCK] }), reviewProject()).on("POST", "project/build/", {
+      status: 400,
+      body: { stock: ["This stock is not available."] },
+    });
+    const { user } = renderApp();
+
+    await user.type(await screen.findByLabelText("API key"), API_KEY);
+    await user.selectOptions(screen.getByLabelText("Stock photos (optional)"), "Example stock");
+    await user.type(screen.getByLabelText("Example stock API key"), STOCK_KEY);
+    await user.click(screen.getByRole("button", { name: "Start the build" }));
+
+    expect(await screen.findByText("This stock is not available.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Example stock API key")).toHaveValue("");
+    expect(screen.getByLabelText("API key")).toHaveValue("");
+    expect(
+      screen.getByText("The key fields were cleared for your safety. Paste the keys again to retry."),
+    ).toBeInTheDocument();
   });
 
   test("says that no build can be ordered when no payment method is available", async ({ api }) => {

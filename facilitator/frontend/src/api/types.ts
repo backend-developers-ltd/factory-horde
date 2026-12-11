@@ -56,6 +56,13 @@ export interface PaymentMethod {
   requires_api_key: boolean;
 }
 
+/** A stock of photos the factory may use with the customer's own key to it. */
+export interface Stock {
+  /** What a build request names the stock by. */
+  provider: string;
+  label: string;
+}
+
 export interface CatalogLimits {
   name_max_length: number;
   description_max_length: number;
@@ -67,6 +74,8 @@ export interface Catalog {
   app_types: AppType[];
   /** Only the methods that are currently available. */
   payment_methods: PaymentMethod[];
+  /** The stocks a build may bring a key for, whatever the payment method; empty when there are none to offer. */
+  stocks: Stock[];
   limits: CatalogLimits;
 }
 

@@ -197,6 +197,7 @@ class ProjectBuildView(PublicView):
             serializer.validated_data["payment_method"],
             serializer.api_key_value(),
             staff=request.user.is_staff,
+            stock=serializer.stock_value(),
         )
         return project_response(request, project_id, status.HTTP_201_CREATED)
 

@@ -15,6 +15,7 @@ from ..values import (
     FactoryReadinessStatus,
     FactoryReply,
     InterviewTurn,
+    OfferedStock,
     RunnerBuildStatus,
 )
 
@@ -81,6 +82,8 @@ class MockFactoryContact(FactoryContact):
     - `archives`: archive contents (or errors) per build.
     - `factory_readiness`: what `prepare_factory` answers (or raises) for each image; an image it does not name is
       ready and interviews.
+    - `stocks`: what `list_stocks` answers (or raises); none by default. Every page load may list them, so those
+      calls are counted in `stock_listings` rather than recorded in `calls`.
     """
 
     interview_replies: list[FactoryReply | FactoryError] = field(default_factory=list)
@@ -89,6 +92,8 @@ class MockFactoryContact(FactoryContact):
     build_states: dict[BuildId, BuildStatusReport | FactoryError] = field(default_factory=dict)
     archives: dict[BuildId, bytes | FactoryError] = field(default_factory=dict)
     factory_readiness: dict[str, FactoryReadiness | FactoryError] = field(default_factory=dict)
+    stocks: tuple[OfferedStock, ...] | FactoryError = ()
+    stock_listings: int = 0
     calls: list[ContactCall] = field(default_factory=list)
 
     def queue_interview_replies(self, *outcomes: FactoryReply | FactoryError) -> None:
@@ -124,6 +129,12 @@ class MockFactoryContact(FactoryContact):
         if self.start_build_error is not None:
             raise self.start_build_error
         self.build_states.setdefault(build_id, WAITING)
+
+    def list_stocks(self) -> tuple[OfferedStock, ...]:
+        self.stock_listings += 1
+        if isinstance(self.stocks, FactoryError):
+            raise self.stocks
+        return self.stocks
 
     def prepare_factory(self, image: str) -> FactoryReadiness:
         self.calls.append(PrepareFactoryCall(image))
