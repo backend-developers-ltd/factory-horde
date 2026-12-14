@@ -116,6 +116,18 @@ def mean_task_scores(accepted: Sequence[AcceptedResult]) -> dict[Hotkey, float]:
     return {key: fsum(values) / len(values) for key, values in grouped.items()}
 
 
+def mean_category_scores(accepted: Sequence[AcceptedResult]) -> dict[Hotkey, dict[str, float]]:
+    """Average each category over a miner's tasks that have it; results without categories add none."""
+    grouped: dict[Hotkey, dict[str, list[float]]] = {}
+    for result in accepted:
+        for name, score in (result.categories or {}).items():
+            grouped.setdefault(Hotkey(result.miner_hotkey), {}).setdefault(name, []).append(score)
+    return {
+        key: {name: fsum(values) / len(values) for name, values in sorted(scores.items())}
+        for key, scores in grouped.items()
+    }
+
+
 class Weigher:
     """Read the shared task provider's repository; only the newest completed round supplies scores."""
 
