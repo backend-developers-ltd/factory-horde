@@ -9,7 +9,7 @@ import pytest
 import structlog.testing
 from nexus.v1 import Hotkey
 
-from validator.coordinator import CHECKS, RoundCoordinator, Schedule
+from validator.coordinator import RoundCoordinator, Schedule
 from validator.records import (
     CriterionVerdict,
     EvaluationPolicy,
@@ -255,45 +255,40 @@ def _admit(tmp_path: Path, task: dict[str, object]) -> RoundPlan:
     return plan
 
 
-def test_checks_append_their_requirements_after_the_written_ones(tmp_path: Path) -> None:
-    plan = _admit(tmp_path, {"specification": "bakery", "requirements": ["a", "b"], "checks": ["visual-v1"]})
-    evaluation = plan.tasks[0].evaluation
-    assert evaluation.requirements == ("a", "b", *CHECKS["visual-v1"])
-    assert [c.split("]")[0] for c in CHECKS["visual-v1"]] == [
-        f"[visual-v1:{name}" for name in ("render", "layout", "finish", "imagery")
-    ]
-    assert evaluation.weights is None
+def test_checks_and_category_weights_are_frozen_as_written(tmp_path: Path) -> None:
+    task: dict[str, object] = {
+        "specification": "bakery",
+        "requirements": ["a", "b"],
+        "weights": [3, 2],
+        "checks": ["visual-v1"],
+        "category_weights": {"functional": 4, "imagery": 2},
+    }
+    evaluation = _admit(tmp_path, task).tasks[0].evaluation
+    assert evaluation.requirements == ("a", "b")
+    assert evaluation.weights == (3, 2)
+    assert evaluation.checks == ("visual-v1",)
+    assert evaluation.category_weights == {"functional": 4, "imagery": 2}
 
 
-@pytest.mark.parametrize(
-    ("extra", "weights"),
-    [
-        ({"weights": [3, 2]}, (3, 2, 1, 1, 1, 1)),
-        ({"check_weights": {"visual-v1": 4}}, (1, 1, 4, 4, 4, 4)),
-        ({"weights": [3, 2], "check_weights": {"visual-v1": 5}}, (3, 2, 5, 5, 5, 5)),
-        ({"check_weights": {}}, (1, 1, 1, 1, 1, 1)),
-    ],
-)
-def test_check_weights(tmp_path: Path, extra: dict[str, object], weights: tuple[int, ...]) -> None:
-    task = {"specification": "bakery", "requirements": ["a", "b"], "checks": ["visual-v1"], **extra}
-    assert _admit(tmp_path, task).tasks[0].evaluation.weights == weights
+def test_a_task_without_checks_freezes_no_check_fields(tmp_path: Path) -> None:
+    evaluation = _admit(tmp_path, {"specification": "cli", "requirements": ["a"]}).tasks[0].evaluation
+    dumped = evaluation.model_dump(mode="json")
+    assert "checks" not in dumped and "category_weights" not in dumped
 
 
 @pytest.mark.parametrize(
     "task",
     [
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v2"]},
         {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1", "visual-v1"]},
         {"specification": "ok", "requirements": ["a"], "checks": []},
         {"specification": "ok", "requirements": ["a"], "checks": "visual-v1"},
-        {"specification": "ok", "requirements": ["a"], "check_weights": {"visual-v1": 2}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"other": 2}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"visual-v1": 0}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"visual-v1": 1001}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "weights": [1, 1, 1, 1, 1]},
-        {"specification": "ok", "requirements": ["[visual-v1:render] Renders cleanly"]},
-        {"specification": "ok", "requirements": ["a", "[visual-v2:layout] Orderly"]},
-        {"specification": "ok", "requirements": ["a", "[django-v1:x] Migrates"]},
+        {"specification": "ok", "requirements": ["a"], "checks": ["Visual_v1"]},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"visual-v1": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 0}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 1001}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"Render": 2}},
+        {"specification": "ok", "requirements": ["a"], "category_weights": {"layout": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "weights": [1, 1]},
         {"specification": "ok", "checks": ["visual-v1"]},
     ],
 )

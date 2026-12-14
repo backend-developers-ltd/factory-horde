@@ -348,3 +348,10 @@ def test_weighted_policy_and_review_arithmetic(plan: RoundPlan) -> None:
     evidence = ReviewEvidence(**identity, model="claude-test-1", score=0.75, requirements=verdicts)
     assert evidence.matches(policy, 0.75)
     assert not evidence.matches(EvaluationPolicy(mode="review", requirements=("Add", "Remove")), 0.75)
+    staged = EvaluationPolicy(
+        mode="review", requirements=("Add",), checks=("visual-v1",), category_weights={"functional": 2}
+    )
+    assert staged.model_dump(mode="json")["checks"] == ["visual-v1"]
+    for bad in ({"checks": ()}, {"checks": ("a", "a")}, {"category_weights": {"x": 0}}, {"checks": ("A",)}):
+        with pytest.raises(ValidationError):
+            EvaluationPolicy.model_validate({"mode": "review", "requirements": ("Add",), **bad})

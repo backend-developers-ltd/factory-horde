@@ -47,6 +47,8 @@ type Criterion = Annotated[str, StringConstraints(strip_whitespace=True, min_len
 type JudgeModel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$")]
 type Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 type Weight = Annotated[int, Field(strict=True, ge=1, le=1000)]
+# Check and category names: lowercase words joined by hyphens, such as visual-v1 or functional.
+type Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")]
 type NonnegativeInt = Annotated[int, Field(ge=0)]
 
 
@@ -111,6 +113,12 @@ class EvaluationPolicy(Record):
     model: JudgeModel | None = Field(default=None, exclude_if=lambda v: v is None)
     # Optional per-requirement weights; absent means equal weighting.
     weights: tuple[Weight, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
+    # The judge's checks, in order; the judge adds their criteria and categories. Absent in older rounds.
+    checks: Annotated[tuple[Name, ...], Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    # Weight of each category in the score; categories it does not name weigh 1. Absent in older rounds.
+    category_weights: dict[Name, Weight] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("requirements")
     @classmethod
@@ -120,9 +128,11 @@ class EvaluationPolicy(Record):
         return value
 
     @model_validator(mode="after")
-    def _weights_match(self) -> Self:
+    def _consistent(self) -> Self:
         if self.weights is not None and len(self.weights) != len(self.requirements):
             raise ValueError("Evaluation weights must match the requirements")
+        if self.checks is not None and len(set(self.checks)) != len(self.checks):
+            raise ValueError("Evaluation checks must be distinct")
         return self
 
 
