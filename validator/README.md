@@ -114,7 +114,8 @@ checks and phases; job and round identities stay in records and logs.
 For dashboards the same endpoint exports `round_sequence`, `round_miners`,
 `round_start_timestamp_seconds`, `round_end_timestamp_seconds`,
 `usable_round_sequence`, `usable_score{miner_hotkey,factory}`,
-`calculated_weight{miner_hotkey,factory}` and `weight_calculation_age_seconds` from records.
+`usable_category_score{miner_hotkey,factory,category}` (the latest scored round's score per category, averaged
+over the miner's tasks that have it), `calculated_weight{miner_hotkey,factory}` and `weight_calculation_age_seconds` from records.
 `factory` is the `OWNER/PACKAGE` of the image the miner committed for the round that produced the value, so a
 miner that switches packages starts a new series and the old package keeps its history.
 With Pylon identity credentials a separate Nexus actor reads current neurons about once a minute and
@@ -194,4 +195,4 @@ env -u UV_EXCLUDE_NEWER uv run basedpyright
 env -u UV_EXCLUDE_NEWER uv run pytest -q --tb=line -r f
 ```
 
-Server task discovery uses `VALIDATOR_TASK_DIRECTORY` (the operator-owned host `TASK_DIRECTORY` in Compose). Admission freezes every non-hidden JSON task before discovery. Each miner receives a separate factory/judge execution for every task, and its round score averages all task scores. A task's optional `weights` are frozen with its requirements; each check a task lists in `checks` appends its fixed tagged requirements from `CHECKS` in `coordinator.py` after the written ones, weighted by the optional `check_weights`, and the validator accepts a review only if its score is the weighted mean of its verdicts. See the [operator task-file instructions](../installer/README.md#server-task-files). Behavioral evaluations retain per-step decisions, captured observations, assessments and final reasons; see the [judge guide](../judge/README.md).
+Server task discovery uses `VALIDATOR_TASK_DIRECTORY` (the operator-owned host `TASK_DIRECTORY` in Compose). Admission freezes every non-hidden JSON task before discovery. Each miner receives a separate factory/judge execution for every task, and its round score averages all task scores. A task's requirements, optional `weights`, `checks` and `category_weights` are frozen as written; the judge adds the criteria of each listed check from its own definition and scores the weighted mean of categories (`functional` for the written requirements, one per check criterion). The validator accepts a review only if its categories match the frozen policy and its score is their weighted mean, and keeps the category scores with the accepted result. See the [operator task-file instructions](../installer/README.md#server-task-files). Behavioral evaluations retain per-step decisions, captured observations, assessments and final reasons; see the [judge guide](../judge/README.md).
