@@ -361,6 +361,7 @@ def test_report_categories_fixture_decodes() -> None:
         {"score": None, "failure": "Review unavailable: x"},
         {"categories": {}},
         {"categories": {"Render": 1.0}},
+        {"categories": {"a" * 65: 1.0}},
     )
     for bad in bad_updates:
         with pytest.raises(ValidationError):

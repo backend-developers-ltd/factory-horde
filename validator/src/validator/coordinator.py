@@ -167,7 +167,7 @@ class RoundCoordinator:
         self.judge_model = judge_model
         fields: dict[str, object] = {
             "mode": repository.judge_mode,
-            "requirements": list(requirements or (specification,)),
+            "requirements": [item.strip() for item in (requirements or (specification,))],
         }
         if judge_model is not None:
             fields["model"] = judge_model

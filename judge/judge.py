@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TypeIs, cast
 from uuid import UUID, uuid4
 
 LIMIT = 1024 * 1024
@@ -40,6 +40,7 @@ CHECK_FILES = {ROUTINE: VISUAL / f"{ROUTINE}.json"}
 FUNCTIONAL = "functional"
 # Check and category names: lowercase words joined by hyphens, such as visual-v1 or functional.
 NAME = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+NAME_LIMIT = 64
 POLICY_KEYS = frozenset({"protocol_version", "mode", "model", "requirements", "weights", "checks", "category_weights"})
 VISUAL_INSTRUCTIONS = """You grade the appearance of a website from three screenshots taken by a fixed procedure, \
 in this order: the desktop first screen at 1280x800, the mobile first screen at 390x844, and the desktop view one \
@@ -347,6 +348,11 @@ def manifest_identity(input_dir: Path) -> tuple[dict[str, object], str]:
     }, specification_hash
 
 
+def valid_name(value: object) -> TypeIs[str]:
+    """Accept a bounded lowercase hyphenated check or category name."""
+    return isinstance(value, str) and len(value) <= NAME_LIMIT and NAME.fullmatch(value) is not None
+
+
 def unit_score(value: object) -> bool:
     """Accept a finite JSON number from 0 to 1, but not a boolean."""
     return type(value) in (float, int) and isinstance(value, (float, int)) and math.isfinite(value) and 0 <= value <= 1
@@ -367,8 +373,7 @@ def report_exit_code(report: dict[str, object], identity: dict[str, object]) -> 
         or not isinstance(categories, dict)
         or not categories
         or not all(
-            isinstance(key, str) and NAME.fullmatch(key) is not None and unit_score(value)
-            for key, value in cast(dict[object, object], categories).items()
+            valid_name(key) and unit_score(value) for key, value in cast(dict[object, object], categories).items()
         )
     ):
         raise ValueError("Invalid existing report categories")
@@ -650,7 +655,7 @@ def parse_policy(
     if (
         not isinstance(checks_raw, list)
         or ("checks" in policy and not checks_raw)
-        or not all(isinstance(c, str) and NAME.fullmatch(c) is not None for c in cast(list[object], checks_raw))
+        or not all(valid_name(c) for c in cast(list[object], checks_raw))
     ):
         raise ReviewError("Invalid frozen checks")
     checks = cast(list[str], checks_raw)
@@ -662,9 +667,7 @@ def parse_policy(
         raise ReviewError("Invalid category weights")
     chosen_map = cast(dict[object, object], chosen_raw)
     invalid = [
-        f"{name}={value!r}"
-        for name, value in chosen_map.items()
-        if not isinstance(name, str) or NAME.fullmatch(name) is None or not valid_weight(value)
+        f"{name}={value!r}" for name, value in chosen_map.items() if not valid_name(name) or not valid_weight(value)
     ]
     if invalid:
         raise ReviewError(f"Invalid category weight: {', '.join(invalid)}"[:256])
@@ -1060,10 +1063,14 @@ def checklist_majority(taken: Sequence[Mapping[str, bool]]) -> dict[str, bool]:
     return {key: 2 * sum(sample[key] for sample in taken) > len(taken) for key in taken[0]}
 
 
+def mobile_width() -> str:
+    """The mobile viewport width from the packaged definition, as an audit summary key."""
+    return str(cast(dict[str, list[int]], check_definition(ROUTINE)["viewports"])["mobile"][0])
+
+
 def mobile_overflow(audit: Mapping[str, object]) -> bool:
     """The page is wider than the mobile viewport."""
-    width = str(cast(dict[str, list[int]], check_definition(ROUTINE)["viewports"])["mobile"][0])
-    return cast(dict[str, bool], audit["overflow"])[width]
+    return cast(dict[str, bool], audit["overflow"])[mobile_width()]
 
 
 def broken_image(audit: Mapping[str, object]) -> bool:
@@ -1309,7 +1316,7 @@ def audit_summary(row: Mapping[str, object]) -> dict[str, object]:
         or not isinstance(imagery, dict)
         or not {"present", "broken"} <= set(cast(dict[str, object], imagery))
         or not isinstance(overflow, dict)
-        or "390" not in overflow
+        or type(cast(dict[str, object], overflow).get(mobile_width())) is not bool
     ):
         raise ReviewError("Visual audit summary is malformed")
     return summary
@@ -1627,8 +1634,7 @@ def review(
     score = overall_score(policy, scores)
     if (
         any(evidence.get(k) != v for k, v in identity.items())
-        or not isinstance(evidence.get("model"), str)
-        or not evidence["model"]
+        or evidence.get("model") != model
         or type(evidence.get("score")) not in (int, float)
         or evidence["score"] != score
         or evidence.get("requirements") != [asdict(item) for item in items]

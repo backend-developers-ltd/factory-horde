@@ -158,7 +158,7 @@ def main() -> None:
         judge_image=images["GHCR_JUDGE_IMAGE"] or "",
         stop_grace_seconds=5,
         specification_sha256=hashlib.sha256(specification.encode()).hexdigest(),
-        evaluation=EvaluationPolicy(mode="fixture"),
+        evaluation=EvaluationPolicy.model_validate({"mode": "fixture", "requirements": [specification.strip()]}),
     )
     record = repository.prepare_round(plan, specification)
     factory, judge = request_for(plan, member, "factory"), request_for(plan, member, "judge")

@@ -46,7 +46,7 @@ type JudgeMode = Literal["review", "fixture"]
 type JudgeModel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$")]
 type Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 # Category names reported by a judge: lowercase words joined by hyphens, such as functional or render.
-type Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")]
+type Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", max_length=64)]
 type NonnegativeInt = Annotated[int, Field(ge=0)]
 
 

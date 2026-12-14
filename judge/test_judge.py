@@ -1235,8 +1235,15 @@ def test_audit_time_bound_is_a_site_defect(directories: Directories, exit_code: 
 
 @pytest.mark.parametrize(
     "audit",
-    [{}, RENDERED, {**RENDERED, "routine": "visual-v2"}, {**RENDERED, "imagery": None}],
-    ids=["empty", "failed", "other-routine", "malformed"],
+    [
+        {},
+        RENDERED,
+        {**RENDERED, "routine": "visual-v2"},
+        {**RENDERED, "imagery": None},
+        {**RENDERED, "overflow": {"1280": False}},
+        {**RENDERED, "overflow": {"1280": False, judge.mobile_width(): "yes"}},
+    ],
+    ids=["empty", "failed", "other-routine", "malformed", "missing-mobile-overflow", "non-bool-mobile-overflow"],
 )
 def test_failed_audit_makes_the_review_unavailable(directories: Directories, audit: dict[str, object]) -> None:
     checked_policy(directories)
@@ -1328,9 +1335,9 @@ def test_review_resumed_from_its_record_keeps_the_categories(directories: Direct
     assert load(directories[2] / "report.json") == first
 
 
-@pytest.mark.parametrize("damage", ["changed", "missing"])
+@pytest.mark.parametrize("damage", ["changed", "missing", "model"])
 def test_review_record_with_other_categories_is_unavailable(directories: Directories, damage: str) -> None:
-    checked_policy(directories)
+    checked_policy(directories, model="claude-test-1")
     sandbox = audit_runner(directories, RENDERED)
     model = FakeModel(*[answers()] * 5, decision(), decision("finish", requirements=[HOURS]))
     assert run_judge(directories, model, sandbox) == 0
@@ -1339,8 +1346,10 @@ def test_review_record_with_other_categories_is_unavailable(directories: Directo
     record = load(path)
     if damage == "changed":
         cast(list[dict[str, object]], record["categories"])[1]["weight"] = 2
-    else:
+    elif damage == "missing":
         record.pop("categories")
+    else:
+        record["model"] = "sonnet"
     path.write_text(json.dumps(record))
     assert run_judge(directories, FakeModel(), sandbox) == 75
     assert "Persisted review differs" in str(load(directories[2] / "report.json")["failure"])
@@ -1443,11 +1452,13 @@ def test_validate_task_cli_accepts_valid_tasks(tmp_path: Path, capsys: pytest.Ca
         {"specification": "ok", "requirements": ["a"], "checks": []},
         {"specification": "ok", "requirements": ["a"], "checks": "visual-v1"},
         {"specification": "ok", "requirements": ["a"], "checks": ["Visual_v1"]},
+        {"specification": "ok", "requirements": ["a"], "checks": ["a" * 65]},
         {"specification": "ok", "requirements": ["a"], "checks": ["unknown-v1"]},
         {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"visual-v1": 2}},
         {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 0}},
         {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 1001}},
         {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"Render": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"a" * 65: 2}},
         {"specification": "ok", "requirements": ["a"], "category_weights": {"layout": 2}},
         {"specification": "ok", "checks": ["visual-v1"]},
     ],
@@ -1458,14 +1469,15 @@ def test_validate_task_cli_rejects_invalid_tasks(tmp_path: Path, task: dict[str,
     assert judge.main(["--validate-task", str(path)]) == 1
 
 
-def test_report_exit_code_rejects_invalid_category_names(directories: Directories) -> None:
+@pytest.mark.parametrize("name", ["Render", "a" * 65])
+def test_report_exit_code_rejects_invalid_category_names(directories: Directories, name: str) -> None:
     identity, _ = judge.manifest_identity(directories[0])
     report: dict[str, object] = {
         **identity,
         "checked_files": ["index.html"],
         "score": 1.0,
         "failure": None,
-        "categories": {"Render": 1.0},
+        "categories": {name: 1.0},
     }
     with pytest.raises(ValueError, match="Invalid existing report categories"):
         judge.report_exit_code(report, identity)

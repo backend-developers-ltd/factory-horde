@@ -696,3 +696,9 @@ def test_judge_model_is_frozen_into_round_inputs(tmp_path: Path) -> None:
         assert repository.files.read(f"{job.input_dir}/evaluation.json", EvaluationPolicy).model == "claude-test-1"
     legacy = EvaluationPolicy(mode="review")
     assert "model" not in legacy.model_dump()
+
+
+def test_default_specification_freezes_trimmed_criterion(fixture: Fixture) -> None:
+    coordinator = RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery)
+    dumped = coordinator.evaluation.model_dump(mode="json")
+    assert dumped["requirements"] == ["Produce the fixed FactoryHorde greeting project. No model inference."]
