@@ -39,10 +39,12 @@ On Refinery (validator revision `837f0e8`, judge `sha256:c8642b04…`) the `visu
 ### Decisions this plan takes (tell the user if one turns out wrong)
 
 - A visual category's score stays the verdict points of its criterion (1, 0.5 or 0). Scoring it as the share of questions that hold (3 of 4 = 0.75) was discussed as an option and is not part of this plan.
-- Category weights default to 1 for every category; this plan does not change any server's task file. With five equal categories the functional requirements count 1/5. The rollout (Task 9) asks the user which weights to set, with the trade-off table there.
+- Category weights default to 1 for every category. With five equal categories the functional requirements count 1/5, and that applies from the first round after a release until the task file names other weights. The validator before this change rejects a task file with `category_weights` (unknown key), so the file cannot be changed in place ahead of the release. Task 9 therefore asks the user for the weights before the release (trade-off table there), stages the new task file as a hidden file and renames it as soon as the updater has applied the release. Production moves real emissions, so it gets the same steps explicitly.
 - Check names and category names are lowercase words joined by hyphens (`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`). The validator checks this format, uniqueness, and that a task without `checks` weights no category other than `functional`.
 - Category names must be unique across all checks a task lists; the judge refuses a collision as unavailable.
-- `check_weights` is removed, not kept as an alias. No server task file uses it (verify in Task 9).
+- `check_weights` is removed, not kept as an alias. This assumes no server task file uses it: the coordinator verifies that on both hosts before dispatching Task 3 (see "Check before Task 3" below) and again before each release (Task 9). If a file uses it, stop and tell the user.
+- Scores before and after this change are not comparable, so score charts show a step at the changeover. The user expects this.
+- Once a round is admitted with `checks` in its frozen policy, a validator from before this change cannot decode that round plan. Rolling the validator back after the release therefore needs the user's decision (Task 9 says so).
 - Rounds admitted before the upgrade keep their judge image (frozen in the round plan) and their old flat policy. The validator keeps a legacy verification path for them: a review without `categories` is checked with today's flat arithmetic against a policy without `checks` and `category_weights`.
 - The judge no longer understands `[visual-v1:…]` tags. A new judge image never sees an old policy, because each round freezes its judge image.
 - The judge keeps the signatures of `rubric()`, `samples()`, `ask_checklist()`, `checklist_majority()` and `visual_verdicts(names, audit, majority)`, because the separate repository `factory-horde-website-validation-tool` imports them. Its `--write` option writes the old rubric format and will need a follow-up there (Task 8 reports this; it is not changed here).
@@ -58,9 +60,13 @@ On Refinery (validator revision `837f0e8`, judge `sha256:c8642b04…`) the `visu
 
 | When | What |
 |---|---|
+| Task 9, before the release | The category weights for the Refinery task file, if any (and later for production) |
 | Task 9 | Trigger the release (push to `deploy-validator-refinery`); releases are triggered by the user, not by Claude |
-| Task 9 | The category weights for the Refinery task file, if any |
 | After both PRs | Merging the Grafana PR; the dashboard syncs from `master` |
+
+### Check before Task 3 (coordinator, read-only)
+
+On the Refinery and production validator hosts (routes in the user's memory notes `refinery-validator-host` and `production-hosts`): `grep -l '"check_weights"' ~/factory-horde/tasks/* ~/factory-horde/tasks/.??* 2>/dev/null` → no output on either host. Subagents do not open SSH sessions; Fable runs this itself.
 
 ### Where this plan is least certain
 
@@ -86,7 +92,7 @@ The code in this plan was written without being run. Keep the interfaces, names 
 ### Where `render` is decided today
 
 - Criterion text: `CHECKS` in `coordinator.py:49-50`.
-- Defects: `judge/site_audit.py:314-320` (`assets`, `overflow`, `overlap`, `small_text`, `contrast`) with thresholds at lines 29-31 (`SMALL_TEXT_SHARE`, `CONTRAST_NODES`, `CONTRAST_SHARE`) and literals in the `MEASURE` JavaScript (font size `< 12` at line 79, overflow `+ 1` at line 142, image size `>= 100` and `>= 22500` at line 127).
+- Defects: `judge/site_audit.py:314-320` (`assets`, `overflow`, `overlap`, `small_text`, `contrast`) with thresholds at lines 29-31 (`SMALL_TEXT_SHARE`, `CONTRAST_NODES`, `CONTRAST_SHARE`) and literals in the `MEASURE` JavaScript (font size `< 12` at line 79, minimum line box `> 2` at line 87, overlap share `0.3` at line 108, overflow `+ 1` at line 142, image size `>= 100` and `>= 22500` at line 127); the viewports are `DESKTOP`, `MOBILE` and `TABLET` at line 24.
 - Verdict: `judge/judge.py:931-936` with `DECISIVE_DEFECTS` at line 42; caps for `layout` and `imagery` at lines 928-930; the image presence rule at lines 938-940.
 
 ### Score arithmetic after this change
@@ -146,7 +152,7 @@ prometheus-grafana-monitoring:
 
 ### Task 1: Check definition and audit thresholds in `visual-v1.json`
 
-**Goal:** `judge/visual/visual-v1.json` holds every rule, threshold, criterion text and question of `visual-v1` in readable form, and `site_audit.py` measures with the thresholds from that file.
+**Goal:** `judge/visual/visual-v1.json` holds every rule, threshold, viewport, criterion text and question of `visual-v1` in readable form, and `site_audit.py` measures with the thresholds and viewports from that file.
 
 **Files:**
 - Modify: `judge/visual/visual-v1.json`
@@ -155,8 +161,9 @@ prometheus-grafana-monitoring:
 - Test: `judge/test_site_audit.py`, `judge/test_judge.py`
 
 **Acceptance Criteria:**
-- [ ] `visual-v1.json` has `check`, `samples` and an ordered `categories` list `render`, `layout`, `finish`, `imagery`; each has `name`, `criterion`, `decided_by` (`audit` or `checklist`); `render` has rules `R1`–`R5`; `layout` has cap `C1`; `imagery` has requirement `P1` and cap `C2`; checklist categories keep the existing questions `L1`–`L4`, `F1`–`F4`, `I1`–`I4` unchanged.
-- [ ] `site_audit.py` contains no numeric threshold literal for small text, contrast, overflow tolerance or image size; it reads them from the rule `limits`.
+- [ ] `visual-v1.json` has `check`, `samples`, `viewports` and an ordered `categories` list `render`, `layout`, `finish`, `imagery`; each has `name`, `criterion`, `decided_by` (`audit` or `checklist`); `render` has rules `R1`–`R5`; `layout` has cap `C1`; `imagery` has requirement `P1` and cap `C2`; checklist categories keep the existing questions `L1`–`L4`, `F1`–`F4`, `I1`–`I4` unchanged.
+- [ ] `site_audit.py` contains no numeric literal that decides a render rule, `P1` or a viewport: small text, contrast, overflow tolerance, overlap share, minimum line box, image size and the three viewport sizes all come from the definition. Limits are keyed by rule id (`LIMITS.R4.max_share`), so two rules can use the same limit name. Literals that only bound the audit's work (at most 1000 lines, 200 probes) or feed fields no rule reads (`distorted`) stay.
+- [ ] A test asserts that every width a rule, requirement or cap statement names ("At 1280 and 390 pixels wide") is the width of a viewport in the definition.
 - [ ] The audit summary format is unchanged (same keys, same `defects` names).
 - [ ] A test asserts that every `finding` of a render rule is a defect name the audit can report and vice versa.
 - [ ] `rubric()` still returns `{category: [questions]}` for the checklist categories and `samples()` returns 5.
@@ -171,6 +178,7 @@ prometheus-grafana-monitoring:
 {
   "check": "visual-v1",
   "samples": 5,
+  "viewports": {"desktop": [1280, 800], "tablet": [768, 1024], "mobile": [390, 844]},
   "verdicts": {
     "audit": "met when every rule holds; unmet when more than one rule fails and at least one failing rule is decisive; partial otherwise",
     "checklist": "unmet when a requirement fails; otherwise met when every question holds, partial when at least half hold and unmet when fewer do; a triggered cap lowers met to partial",
@@ -200,8 +208,8 @@ prometheus-grafana-monitoring:
           "id": "R3",
           "finding": "overlap",
           "decisive": false,
-          "statement": "At 1280 and 390 pixels wide no two painted lines of text overlap. Text in fixed or sticky layers, text faded out or clipped by an ancestor and text under an opaque cover are ignored.",
-          "limits": {}
+          "statement": "At 1280 and 390 pixels wide no two painted lines of text of different elements overlap by 30% or more of the smaller line's area. Lines of 2 pixels or less in width or height, text in fixed or sticky layers, text faded out or clipped by an ancestor and text under an opaque cover are ignored.",
+          "limits": {"min_overlap_share": 0.3, "min_box_px": 2}
         },
         {
           "id": "R4",
@@ -279,18 +287,29 @@ def test_render_rules_name_exactly_the_audit_findings() -> None:
     assert {rule["finding"] for rule in render["rules"]} == set(site_audit.AUDIT_FINDINGS)
 
 
-def test_audit_thresholds_come_from_the_definition() -> None:
+def test_audit_thresholds_and_viewports_come_from_the_definition() -> None:
     assert site_audit.LIMITS == {
-        "tolerance_px": 1,
-        "min_font_px": 12,
-        "max_share": 0.2,
-        "min_elements": 3,
-        "min_share": 0.05,
-        "min_side_px": 100,
-        "min_area_px": 22500,
+        "R2": {"tolerance_px": 1},
+        "R3": {"min_overlap_share": 0.3, "min_box_px": 2},
+        "R4": {"min_font_px": 12, "max_share": 0.2},
+        "R5": {"min_elements": 3, "min_share": 0.05},
+        "P1": {"min_side_px": 100, "min_area_px": 22500},
     }
     assert "const LIMITS = " in site_audit.measure_script()
+    assert (site_audit.DESKTOP, site_audit.TABLET, site_audit.MOBILE) == ((1280, 800), (768, 1024), (390, 844))
+
+
+def test_statements_name_only_the_definition_viewports() -> None:
+    definition = judge.check_definition("visual-v1")
+    widths = {str(size[0]) for size in cast(dict[str, list[int]], definition["viewports"]).values()}
+    for category in judge.check_categories("visual-v1"):
+        items = [*category.get("rules", []), *category.get("requires", []), *category.get("caps", [])]
+        for item in cast(list[dict[str, object]], items):
+            for phrase in re.findall(r"[Aa]t ([0-9, andor]+) pixels wide", cast(str, item["statement"])):
+                assert set(re.findall(r"[0-9]+", phrase)) <= widths, item["id"]
 ```
+
+(Add the `re` and `cast` imports. Every statement that names a width must use the form "at … pixels wide" so this test sees it; C1's statement does.)
 
 and in `judge/test_judge.py`:
 
@@ -301,7 +320,7 @@ def test_packaged_definition_keeps_the_rubric_interface() -> None:
     assert [q["id"] for q in judge.rubric()["layout"]] == ["L1", "L2", "L3", "L4"]
 ```
 
-Run `uv run --frozen --project validator pytest judge/test_site_audit.py judge/test_judge.py -q -k "definition or thresholds or render_rules"` → fails (`check_categories`, `AUDIT_FINDINGS`, `LIMITS`, `measure_script` missing).
+Run `uv run --frozen --project validator pytest judge/test_site_audit.py judge/test_judge.py -q -k "definition or thresholds or render_rules"` → fails (`check_definition`, `check_categories`, `AUDIT_FINDINGS`, `LIMITS`, `measure_script` missing).
 
 - [ ] **Step 3: Loader in `judge/judge.py`.** Replace `rubric()` and `samples()` (lines 839-848) and add the loader next to them:
 
@@ -343,22 +362,25 @@ def samples() -> int:
 
 `CHECKLISTS` (line 39) stays for now; Task 2 removes it.
 
-- [ ] **Step 4: Thresholds in `judge/site_audit.py`.** Remove `SMALL_TEXT_SHARE`, `CONTRAST_NODES` and `CONTRAST_SHARE` (lines 27-31) and add:
+- [ ] **Step 4: Thresholds and viewports in `judge/site_audit.py`.** Remove `SMALL_TEXT_SHARE`, `CONTRAST_NODES` and `CONTRAST_SHARE` (lines 27-31) and the literal `DESKTOP, MOBILE, TABLET = …` (line 24), and add:
 
 ```python
-DEFINITION = Path(__file__).with_name("visual") / f"{ROUTINE}.json"
+DEFINITION = json.loads((Path(__file__).with_name("visual") / f"{ROUTINE}.json").read_text())
 # The defect names this audit reports; render's rules in the definition name exactly these.
 AUDIT_FINDINGS = ("assets", "overflow", "overlap", "small_text", "contrast")
+DESKTOP, TABLET, MOBILE = (
+    cast(tuple[int, int], tuple(DEFINITION["viewports"][name])) for name in ("desktop", "tablet", "mobile")
+)
 
 
-def load_limits() -> dict[str, float]:
-    """Merge the limits of render's rules and imagery's requirement from the packaged definition."""
-    categories = json.loads(DEFINITION.read_text())["categories"]
-    limits: dict[str, float] = {}
-    for category in categories:
-        for item in [*category.get("rules", []), *category.get("requires", [])]:
-            limits.update(item.get("limits", {}))
-    return limits
+def load_limits() -> dict[str, dict[str, float]]:
+    """The limits of render's rules and imagery's requirement from the packaged definition, by their id."""
+    return {
+        item["id"]: item["limits"]
+        for category in DEFINITION["categories"]
+        for item in [*category.get("rules", []), *category.get("requires", [])]
+        if item.get("limits")
+    }
 
 
 LIMITS = load_limits()
@@ -369,7 +391,7 @@ def measure_script() -> str:
     return MEASURE.replace("(() => {", "(() => {\n  const LIMITS = " + json.dumps(LIMITS, sort_keys=True) + ";", 1)
 ```
 
-In the `MEASURE` string replace the literals: `< 12` (line 79) with `< LIMITS.min_font_px`; `window.innerWidth + 1` (line 142) with `window.innerWidth + LIMITS.tolerance_px`; in `large` (line 127) `r.width >= 100 && r.height >= 100 && r.width * r.height >= 22500` with `r.width >= LIMITS.min_side_px && r.height >= LIMITS.min_side_px && r.width * r.height >= LIMITS.min_area_px`. Call `run(measure_script())` instead of `run(MEASURE)` (line 293). In the defect computation (lines 314-320) use `LIMITS["max_share"]`, `LIMITS["min_elements"]` and `LIMITS["min_share"]`. Build the dictionary with the keys of `AUDIT_FINDINGS` in that order. In the image (`/usr/local/bin/site-audit`), `Path(__file__).with_name("visual")` is `/usr/local/bin/visual`, which `judge/Dockerfile:25` already populates.
+In the `MEASURE` string replace the literals: `< 12` (line 79) with `< LIMITS.R4.min_font_px`; both `> 2` of the line box (line 87) with `> LIMITS.R3.min_box_px`; `0.3 *` (line 108) with `LIMITS.R3.min_overlap_share *`; `window.innerWidth + 1` (line 142) with `window.innerWidth + LIMITS.R2.tolerance_px`; in `large` (line 127) `r.width >= 100 && r.height >= 100 && r.width * r.height >= 22500` with `r.width >= LIMITS.P1.min_side_px && r.height >= LIMITS.P1.min_side_px && r.width * r.height >= LIMITS.P1.min_area_px`. Call `run(measure_script())` instead of `run(MEASURE)` (line 293). In the defect computation (lines 314-320) use `LIMITS["R4"]["max_share"]`, `LIMITS["R5"]["min_elements"]` and `LIMITS["R5"]["min_share"]`. The view labels `"1280"`, `"390"` and `"768"` (line 287) are keys of the unchanged summary format: derive them as `str(size[0])` from the three viewports instead of repeating the numbers, and keep the places that pick the desktop and mobile views by label consistent with that. Build the dictionary with the keys of `AUDIT_FINDINGS` in that order. In the image (`/usr/local/bin/site-audit`), `Path(__file__).with_name("visual")` is `/usr/local/bin/visual`, which `judge/Dockerfile:25` already populates.
 
 - [ ] **Step 5: Run the tests** of Step 2 and the whole judge suite: `uv run --frozen --project validator pytest judge -q` → passes. Then `uv run --project validator ruff check judge && uv run --project validator ruff format --check judge && uv run --project validator basedpyright judge` from the repository root → clean.
 
@@ -677,7 +699,8 @@ def visual_verdicts(
         if missing:
             verdicts[name] = ("unmet", f"{ROUTINE} audit: {', '.join(missing)} not met")
             continue
-        ids = [question["id"] for question in cast(list[dict[str, str]], category["questions"])]
+        # The same source ask_checklist() asks from, so a caller that swaps rubric() gets matching verdicts.
+        ids = [question["id"] for question in rubric()[name]]
         failed_ids = [key for key in ids if not majority[key]]
         yes = len(ids) - len(failed_ids)
         verdict = "met" if not failed_ids else "partial" if 2 * yes >= len(ids) else "unmet"
@@ -689,7 +712,7 @@ def visual_verdicts(
     return verdicts
 ```
 
-The signature of `visual_verdicts` stays as it is because `factory-horde-website-validation-tool` calls it.
+The signature of `visual_verdicts` stays as it is because `factory-horde-website-validation-tool` calls it. That tool also replaces `judge.rubric` with candidate questions while measuring, so `ask_checklist()` and `visual_verdicts()` must both take the questions from `rubric()`, never directly from the definition.
 
 - [ ] **Step 5: `grade_visual()`** keeps its flow. Add `"outcomes": visual_outcomes(audit)` to the `graded` record, next to `"verdicts"`.
 
@@ -1124,9 +1147,10 @@ git commit -m "Export each miner's score per category"
 - Modify: `validator/README.md:105-117` (metrics list)
 
 **Acceptance Criteria:**
-- [ ] No document mentions `CHECKS`, `check_weights`, tagged requirements or `[visual-v1:` except as history in `docs/superpowers/` (`grep -rn "check_weights\|\[visual-v1:\|CHECKS" --include=*.md . | grep -v "docs/superpowers\|research_notes\|reports/"` → no output).
+- [ ] No document mentions `CHECKS`, `check_weights`, tagged requirements or `[visual-v1:` except as history in `docs/superpowers/` (`grep -rn "check_weights\|\[visual-v1:\|CHECKS" --include=*.md . | grep -v "docs/superpowers\|research_notes\|reports/\|personal_docs/\|\.venv\|node_modules\|check_weights\.py"` → no output; the last exclusion keeps the mentions of the script `localnet/check_weights.py` in `AGENTS.md` and `validator/README.md`, which stay).
 - [ ] `installer/README.md` documents `category_weights` with the scoring formula, the default of 1, the `functional` name, the rule that without checks only `functional` can be weighted, that misspelt check or category names make every evaluation of the round unavailable (not blocked at admission), and an example.
-- [ ] `judge/README.md` says that `visual-v1.json` is the complete definition, lists where `render`'s rules, `P1` and the caps are, and that `visual.json` records `outcomes` by id.
+- [ ] `judge/README.md` says that `visual-v1.json` is the complete definition, lists where `render`'s rules, `P1`, the caps and the viewports are, and that `visual.json` records `outcomes` by id.
+- [ ] `installer/README.md` says that `/input/evaluation.json` names a check but no longer carries its criterion texts, and where a factory author finds them (`judge/visual/visual-v1.json`).
 - [ ] `spec/file-protocol.md` describes the policy fields `checks` and `category_weights`, the `categories` of `review.json` and `report.json`, the category formula and the legacy verification path.
 - [ ] `validator/README.md` lists `usable_category_score{miner_hotkey,factory,category}`.
 
@@ -1147,9 +1171,9 @@ git commit -m "Export each miner's score per category"
 }
 ```
 
-In the "Factories are given the task" sentence replace "The frozen requirements, with any weights," with "The frozen requirements, weights, checks and category weights".
+In the "Factories are given the task" sentence replace "The frozen requirements, with any weights," with "The frozen requirements, weights, checks and category weights", and add after that sentence: "It names each check but not its criteria; their texts and rules are in the judge's definition of the check (`judge/visual/visual-v1.json` in this repository)." Keep the rest of the passage (what the brief must state for `visual-v1`).
 
-- [ ] **Step 2: `judge/README.md` "Visual criteria".** First paragraph: "They are the judge's `visual-v1` check, which a task file lists in `checks` (see the task-file instructions). The judge adds the check's four criteria, `render`, `layout`, `finish` and `imagery`, after the written requirements; each is a scoring category of its own (see below). Every miner of the cohort faces them, and the judge grades them with a fixed routine instead of the agent. The agent receives only the written requirements and is told not to assess appearance. `judge/visual/visual-v1.json` is the check's complete definition: the criterion texts, `render`'s rules `R1`–`R5` with their thresholds and which are decisive, imagery's requirement `P1`, the caps `C1` and `C2`, the checklist questions and the sample count. The audit reads its thresholds from that file." In the audit paragraph replace "The thresholds are constants of the routine version." with "The thresholds are the `limits` of the rules in `visual-v1.json`." In the verdict paragraph replace the hard-coded description with a description of the definition's `verdicts` texts and the ids, and add: "`visual.json` also records `outcomes`, whether each rule holds, each requirement is met and each cap is not triggered, by id." Add a paragraph "Scoring": the category formula from installer/README, the `categories` in `review.json` and `report.json`, and that the judge's `judge_reviewed` log event carries them.
+- [ ] **Step 2: `judge/README.md` "Visual criteria".** First paragraph: "They are the judge's `visual-v1` check, which a task file lists in `checks` (see the task-file instructions). The judge adds the check's four criteria, `render`, `layout`, `finish` and `imagery`, after the written requirements; each is a scoring category of its own (see below). Every miner of the cohort faces them, and the judge grades them with a fixed routine instead of the agent. The agent receives only the written requirements and is told not to assess appearance. `judge/visual/visual-v1.json` is the check's complete definition: the criterion texts, `render`'s rules `R1`–`R5` with their thresholds and which are decisive, imagery's requirement `P1`, the caps `C1` and `C2`, the viewports, the checklist questions and the sample count. The audit reads its thresholds and viewports from that file." In the audit paragraph replace "The thresholds are constants of the routine version." with "The thresholds are the `limits` of the rules in `visual-v1.json`." In the verdict paragraph replace the hard-coded description with a description of the definition's `verdicts` texts and the ids, and add: "`visual.json` also records `outcomes`, whether each rule holds, each requirement is met and each cap is not triggered, by id." Add a paragraph "Scoring": the category formula from installer/README, the `categories` in `review.json` and `report.json`, and that the judge's `judge_reviewed` log event carries them.
 
 - [ ] **Step 3: `spec/file-protocol.md`.** Line 90: replace the sentence about checks appending tagged requirements and `check_weights` with the policy fields `checks` and `category_weights` (frozen as written, omitted when absent), the category order (functional, then each check's categories in its definition order) and the formula; state that the validator verifies identity, the written rubric, the category structure and the arithmetic, and that a review without `categories` is verified by the flat rule only for policies without `checks` and `category_weights`. Line 88: "Successful `/report/review.json` contains the verdicts, `categories` (`name`, `check`, `weight`, `requirements`, `score`) and the weighted category mean". Line 50 and the report row: `report.json` carries `categories` (category name to score) for a successful review.
 
@@ -1176,8 +1200,8 @@ git commit -m "Document category scoring"
 
 **Acceptance Criteria:**
 - [ ] A `table` panel with id 61, title "Category scores", at `gridPos {x: 0, y: 51, w: 24, h: 9}` in the "Rounds and weights" row; every panel that had `y >= 51` moved down by 9; panel ids unique.
-- [ ] Query A reads `factory_horde_usable_category_score`, query B `factory_horde_usable_score` relabelled as category `overall`; both are instant queries in table format with the same label handling as the "Miner scores" panel (`unknown factory`, five-character hotkey).
-- [ ] Columns: Factory, Hotkey, Category, Score; Score shown as percent with 1 decimal and a red/yellow/green background at 0.5 and 0.8; rows sorted by Factory.
+- [ ] Query A reads `factory_horde_usable_category_score`, query B `factory_horde_usable_score` relabelled as category `(overall)`, which sorts before every category name; both are instant queries in table format with the same label handling as the "Miner scores" panel (`unknown factory`, five-character hotkey).
+- [ ] Columns: Factory, Hotkey, Category, Score; Score shown as percent with 1 decimal and a red/yellow/green background at 0.5 and 0.8; rows sorted by Factory, then Hotkey, then Category through the table's own `options.sortBy`, so each miner's rows stay together with `(overall)` first.
 - [ ] The file is valid JSON (`python3 -m json.tool` succeeds) and the README paragraph mentions the table.
 
 **Verify:** `cd /home/jan/Projects/reef/prometheus-grafana-monitoring && python3 -m json.tool grafana/dashboards/factory-horde/factory-horde-validator.json > /dev/null && echo ok` → `ok`.
@@ -1211,7 +1235,7 @@ panel = {
     "description": (
         "Judge score of each miner per category in the scored round, which sets the weights: functional for the "
         "task's written requirements and one category per criterion of each check the task lists (render, layout, "
-        "finish and imagery for visual-v1), averaged over the miner's tasks. Overall is the score the weights use."
+        "finish and imagery for visual-v1), averaged over the miner's tasks. (overall) is the score the weights use."
     ),
     "datasource": source,
     "targets": [
@@ -1227,7 +1251,7 @@ panel = {
             "datasource": source,
             "expr": labelled(
                 f'label_replace(max by (miner_hotkey, factory) (factory_horde_usable_score{{{selector}}}), '
-                '"category", "overall", "miner_hotkey", ".*")'
+                '"category", "(overall)", "miner_hotkey", ".*")'
             ),
             "instant": True,
             "range": False,
@@ -1245,7 +1269,6 @@ panel = {
                 "renameByName": {"factory": "Factory", "hotkey": "Hotkey", "category": "Category", "Value": "Score"},
             },
         },
-        {"id": "sortBy", "options": {"sort": [{"field": "Factory"}]}},
     ],
     "fieldConfig": {
         "defaults": {
@@ -1270,7 +1293,17 @@ panel = {
             }
         ],
     },
-    "options": {"showHeader": True, "cellHeight": "sm", "footer": {"show": False}},
+    # The sortBy transformation takes one field only; the table's own sort takes several.
+    "options": {
+        "showHeader": True,
+        "cellHeight": "sm",
+        "footer": {"show": False},
+        "sortBy": [
+            {"displayName": "Factory", "desc": False},
+            {"displayName": "Hotkey", "desc": False},
+            {"displayName": "Category", "desc": False},
+        ],
+    },
     "gridPos": {"x": 0, "y": 51, "w": 24, "h": 9},
     "id": 61,
 }
@@ -1308,7 +1341,7 @@ git commit -m "feat(factory-horde): show each miner's score per category on the 
 - [ ] Validator: `cd validator && uv run ruff check && uv run ruff format --check && uv run basedpyright && uv run pytest -q` → all pass.
 - [ ] Root projects: `uv run --project validator ruff check`, `uv run --project validator ruff format --check`, `uv run --project validator basedpyright` from the repository root → clean; `uv run --project validator pytest -q judge runner/tests executor` → passes.
 - [ ] Container tests with a judge image built from this branch: `docker build --platform linux/amd64 -t fh-judge:category judge` then `FH_RUNNER_IMAGE_TEST=1 FH_RUNNER_BROWSER_IMAGE=fh-judge:category uv run --frozen --project validator pytest -q executor/test_application_runner.py judge/test_website_judging.py localnet/fixtures/behavioral/test_sites.py judge/test_site_audit.py` → passes (proxy-network tests skip).
-- [ ] `grep -rn "check_weights\|CHECKS\b\|\[visual-v1:" judge validator/src localnet --include=*.py --include=*.json` → no output (fixture task files such as `localnet/fixtures/behavioral/site-task.json` use `checks`, not tags or `check_weights`; fix them if not).
+- [ ] `grep -rn "check_weights\|CHECKS\b\|\[visual-v1:" judge validator/src localnet --include=*.py --include=*.json | grep -v "check_weights\.py"` → no output (fixture task files such as `localnet/fixtures/behavioral/site-task.json` use `checks`, not tags or `check_weights`; fix them if not).
 - [ ] Both pull requests exist; neither branch is `master`; no commit carries a Co-Authored-By line.
 
 **Verify:** `gh pr list --head category-scoring` and, in the monitoring repository, `gh pr list --head factory-horde-category-scores` → one open PR each.
@@ -1326,30 +1359,29 @@ gh pr create --base master --head category-scoring --title "Score tasks by categ
 ```
 
 - [ ] **Step 4:** Same for the monitoring repository (branch `factory-horde-category-scores`, title "Show FactoryHorde category scores", body: one sentence on the new table and that it needs a validator with `factory_horde_usable_category_score`). Link the two PRs in each other's description.
-- [ ] **Step 5:** Report to the user: the PR links, and that `factory-horde-website-validation-tool`'s `--write` writes the old `criteria` format of `visual-v1.json` and needs updating there before it is used again (its `check` and `select` paths keep working because the judge functions they import kept their signatures; confirm by running `uv run python validation_tool.py --help` in that repository against this branch only if the user asks).
+- [ ] **Step 5:** Report to the user: the PR links, and what `factory-horde-website-validation-tool` needs before it is used again. Its `--write` writes the old `criteria` format of `visual-v1.json`. `behavioral_round.py` defines `VISUAL_TAG = "[visual-v1:"`: run `grep -rn "VISUAL_TAG\|\[visual-v1" /home/jan/Projects/reef/factory-horde-website-validation-tool --include=*.py --include=*.json` and list every place that finds visual criteria by their tag or writes tagged requirements, because review texts and task files no longer carry tags (the review's `categories` name them instead). `capture/live.py` executes `/usr/local/bin/site-audit` from the judge image and keeps working as long as the image has `/usr/local/bin/visual`. Its `check` and `select` paths keep working because the judge functions they import kept their signatures and both read questions through `rubric()`; confirm by running `uv run python validation_tool.py --help` in that repository against this branch only if the user asks. Do not change that repository in this plan.
 
 ---
 
 ### Task 9: Release and verification on Refinery (with the user)
 
-**Goal:** After the user merges and releases, Refinery's evaluations carry category scores, the gauge reaches the central Grafana, and the user has chosen the category weights.
+**Goal:** The user has chosen the category weights before the release, they take effect as soon as the released validator runs, Refinery's evaluations carry category scores, and the gauge reaches the central Grafana.
 
-**Files:** none in the repositories; on Refinery only `~/factory-horde/tasks/site.json` if the user chooses weights.
+**Files:** none in the repositories; on Refinery only `~/factory-horde/tasks/site.json` (through a staged hidden file) if the user chooses weights.
 
-**Verify:** a `report.json` of the first round admitted after the release contains `categories`, and the Grafana table shows rows for every miner.
+**Verify:** a `report.json` of the first round admitted after the release contains `categories` whose weights in `review.json` are the chosen ones, and the Grafana table shows rows for every miner.
 
 **Acceptance Criteria:**
-- [ ] Before the release, the task files on Refinery and production contain no `check_weights` (`ssh … 'grep -l check_weights ~/factory-horde/tasks/* ~/factory-horde/tasks/.??* 2>/dev/null'` → no output on either host; routes are in the user's memory notes `refinery-validator-host` and `production-hosts`).
-- [ ] After the user pushes `deploy-validator-refinery` and the updater applies it (`~/factory-horde/applied-release.json` shows the merge commit), the first round admitted afterwards has `report.json` files with `categories` and `review.json` with `categories` whose `score` matches.
+- [ ] Before the release, the task files on Refinery and production contain no `check_weights` (the command of "Check before Task 3", repeated; no output on either host).
+- [ ] Before the release, the user has decided the category weights. If any, the new task file is staged on Refinery as a hidden file in `~/factory-horde/tasks/` (hidden files are not discovered) and has been validated with the judge image of the release.
+- [ ] After the user pushes `deploy-validator-refinery` and the updater applies it (`~/factory-horde/applied-release.json` shows the merge commit), the staged file is renamed over `site.json` before the next admission, and the first round admitted afterwards has `report.json` files with `categories` and `review.json` with `categories` whose weights and `score` match.
 - [ ] `curl -s localhost:<validator metrics port>/metrics | grep usable_category_score` on the Refinery host shows one series per miner and category after that round completes, and the Grafana table shows them.
-- [ ] The user has decided the category weights; if any, they are written to `~/factory-horde/tasks/site.json` by writing a temporary hidden file and renaming it.
+- [ ] Production is released only as its own run of these steps, with weights the user chose for production.
 
 **Steps:**
 
-- [ ] **Step 1:** Check the task files for `check_weights` on both hosts (read-only).
-- [ ] **Step 2:** Ask the user to merge the PR and push `deploy-validator-refinery`. Claude does not push release branches.
-- [ ] **Step 3:** Once applied, wait for a round admitted after the release to complete (rounds start every two hours at :30), then inspect one evaluation directory: `python3 -c "import json,sys; r=json.load(open(sys.argv[1])); print(r['score'], r['categories'])" <round>/<miner>/tasks/<task>/evaluation/report.json` and the `outcomes` in its `visual.json`.
-- [ ] **Step 4:** Ask the user for category weights, showing this table for the current Refinery task (9 written requirements, `visual-v1`):
+- [ ] **Step 1:** Repeat the `check_weights` check on both hosts (read-only).
+- [ ] **Step 2:** Ask the user for the category weights before anything is released, showing this table for the current Refinery task (9 written requirements, `visual-v1`). Say that without `category_weights` the functional requirements count 1/5 from the first round after the release.
 
 | `category_weights` | One functional requirement unmet | One visual criterion partial | All visual unmet, functional perfect |
 |---|---|---|---|
@@ -1357,4 +1389,27 @@ gh pr create --base master --head category-scoring --title "Score tasks by categ
 | `{"functional": 4}` | 0.944 | 0.938 | 0.500 |
 | `{"functional": 2}` | 0.963 | 0.917 | 0.333 |
 
-- [ ] **Step 5:** Production follows only after the user merges to the production release branch; the staged `.site.json.next` there (memory note `visual-v1-task-rollout`) uses `checks` without `check_weights` and needs no change for this work.
+- [ ] **Step 3:** If the user chose weights, stage the file: copy `~/factory-horde/tasks/site.json` to a hidden file in the same directory (for example `.site.json.categories`) and add `category_weights` there. Do not touch `site.json` yet: the running validator rejects the unknown key, and an invalid task file blocks admission. If a `.site.json.next` is already staged there (memory note `visual-v1-task-rollout`), ask the user which file is the base.
+- [ ] **Step 4:** Ask the user to merge the PR and push `deploy-validator-refinery`. Claude does not push release branches. Tell the user that after the first round is admitted with the new validator, rolling the validator back needs their decision: an older validator cannot decode a round plan whose policy has `checks`.
+- [ ] **Step 5:** Once the updater has applied the release, validate the staged file with the released judge image before renaming it, because a misspelt check or category name is detected only by the judge and would make every evaluation of a round unavailable. Take the image from `~/factory-horde/judge.env` (`VALIDATOR_JUDGE_IMAGE`) and run, on the host, with the staged file mounted read-only:
+
+```bash
+docker run --rm --network none --entrypoint /usr/local/bin/python3 \
+  -v "$HOME/factory-horde/tasks/.site.json.categories:/task.json:ro" "$JUDGE_IMAGE" -I -c '
+import importlib.machinery, importlib.util, json, pathlib, tempfile
+loader = importlib.machinery.SourceFileLoader("judge", "/usr/local/bin/factory-horde-judge")
+judge = importlib.util.module_from_spec(importlib.util.spec_from_loader("judge", loader))
+loader.exec_module(judge)
+task = json.load(open("/task.json"))
+policy = {"protocol_version": 1, "mode": "review", "requirements": task["requirements"]}
+policy |= {key: task[key] for key in ("weights", "checks", "category_weights") if key in task}
+directory = pathlib.Path(tempfile.mkdtemp())
+(directory / "evaluation.json").write_text(json.dumps(policy))
+frozen = judge.evaluation_policy(directory, b"")
+print([(c.name, c.weight) for c in frozen.categories])
+'
+```
+
+It must print every category with the intended weight; a `ReviewError` names the bad value. This command was written without being run: if importing the judge that way fails (for example because the module runs its entry point on import), check how `judge/test_judge.py` imports it and adapt. Then rename the staged file over `site.json` (`mv`, same directory) before the next admission (rounds start every two hours at :30). Without chosen weights, skip Steps 3 and 5.
+- [ ] **Step 6:** Wait for a round admitted after the rename to complete, then inspect one evaluation directory: `python3 -c "import json,sys; r=json.load(open(sys.argv[1])); print(r['score'], r['categories'])" <round>/<miner>/tasks/<task>/evaluation/report.json`, the weights in its `review.json` categories and the `outcomes` in its `visual.json`. Check the gauge and the Grafana table.
+- [ ] **Step 7:** Production moves real emissions and is its own run of Steps 1 to 6 after the user decides to release there: ask for production's weights first (they need not equal Refinery's), stage them into the task file that will be live after the release (the staged `.site.json.next` of memory note `visual-v1-task-rollout` uses `checks` without `check_weights`; with default weights it would count the functional requirements 1/5), validate with production's judge image, and rename only after production's updater has applied the release the user pushed.
