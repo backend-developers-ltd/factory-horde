@@ -38,6 +38,9 @@ ROUTINE = "visual-v1"
 CHECK_FILES = {ROUTINE: VISUAL / f"{ROUTINE}.json"}
 # The category of the task's written requirements, which the agent grades.
 FUNCTIONAL = "functional"
+# Check and category names: lowercase words joined by hyphens, such as visual-v1 or functional.
+NAME = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+POLICY_KEYS = frozenset({"protocol_version", "mode", "model", "requirements", "weights", "checks", "category_weights"})
 VISUAL_INSTRUCTIONS = """You grade the appearance of a website from three screenshots taken by a fixed procedure, \
 in this order: the desktop first screen at 1280x800, the mobile first screen at 390x844, and the desktop view one \
 screen further down. checklist.json holds statements. Answer each one yes or no from what is visible in the \
@@ -363,7 +366,10 @@ def report_exit_code(report: dict[str, object], identity: dict[str, object]) -> 
         report["score"] is None
         or not isinstance(categories, dict)
         or not categories
-        or not all(unit_score(value) for value in cast(dict[str, object], categories).values())
+        or not all(
+            isinstance(key, str) and NAME.fullmatch(key) is not None and unit_score(value)
+            for key, value in cast(dict[object, object], categories).items()
+        )
     ):
         raise ValueError("Invalid existing report categories")
     if type(report["protocol_version"]) is not int or any(report[key] != value for key, value in identity.items()):
@@ -594,39 +600,42 @@ def valid_weight(value: object) -> bool:
     return type(value) is int and 1 <= value <= 1000
 
 
-def evaluation_policy(
-    input_dir: Path,
+def parse_policy(
+    policy: Mapping[str, object],
     specification: bytes,
     definitions: Callable[[str], list[dict[str, object]]] = check_categories,
 ) -> Policy:
-    """Read the frozen policy and add the criteria of each check it lists from definitions.
-
-    An older validator supplies one whole-task criterion.
+    """Validate one frozen evaluation policy and expand its listed checks from definitions.
 
     Raises:
-        ReviewError: The policy is invalid, names an unknown or repeated check, or weighs an unknown category.
+        ReviewError: The policy has unknown or invalid fields, an unknown/repeated check, or an unknown category weight.
     """
-    try:
-        policy = read_object(input_dir / "evaluation.json")
-    except FileNotFoundError:
-        requirement = specification.decode().strip()
-        if not requirement:
-            raise ReviewError("No criterion in the legacy specification") from None
-        return Policy("review", (requirement,), MODEL, None, (), (Category(FUNCTIONAL, None, 1, (1,)),))
-    mode, items = policy.get("mode"), policy.get("requirements")
+    extra = sorted(set(policy) - POLICY_KEYS)
+    if extra:
+        raise ReviewError(f"Unknown evaluation policy fields: {', '.join(extra)}"[:256])
+    mode = policy.get("mode")
     if (
         type(policy.get("protocol_version")) is not int
         or policy["protocol_version"] != 1
         or mode not in ("review", "fixture")
     ):
         raise ReviewError("Invalid evaluation policy version or mode")
-    if not isinstance(items, list) or not items:
-        raise ReviewError("No frozen criteria")
-    criteria: list[str] = []
-    for item in cast(list[object], items):
-        if not isinstance(item, str) or not item.strip() or item != item.strip() or item in criteria:
-            raise ReviewError("Invalid or repeated frozen criterion")
-        criteria.append(item)
+    if "requirements" in policy:
+        items = policy["requirements"]
+        if not isinstance(items, list) or not items:
+            raise ReviewError("No frozen criteria")
+        criteria: list[str] = []
+        for item in cast(list[object], items):
+            if not isinstance(item, str) or not item.strip() or item != item.strip() or item in criteria:
+                raise ReviewError("Invalid or repeated frozen criterion")
+            criteria.append(item)
+    else:
+        if "checks" in policy or "weights" in policy:
+            raise ReviewError("Tasks with checks or weights need written requirements")
+        fallback = specification.decode().strip()
+        if not fallback:
+            raise ReviewError("No frozen criteria")
+        criteria = [fallback]
     model = policy.get("model", MODEL)
     if not isinstance(model, str) or MODEL_NAME.fullmatch(model) is None:
         raise ReviewError("Invalid frozen judging model")
@@ -637,21 +646,29 @@ def evaluation_policy(
         or not all(valid_weight(w) for w in cast(list[object], weights))
     ):
         raise ReviewError("Invalid frozen weights")
-    checks = policy.get("checks", [])
-    if not isinstance(checks, list) or not all(isinstance(c, str) for c in cast(list[object], checks)):
+    checks_raw = policy.get("checks", [])
+    if (
+        not isinstance(checks_raw, list)
+        or ("checks" in policy and not checks_raw)
+        or not all(isinstance(c, str) and NAME.fullmatch(c) is not None for c in cast(list[object], checks_raw))
+    ):
         raise ReviewError("Invalid frozen checks")
-    checks = cast(list[str], checks)
+    checks = cast(list[str], checks_raw)
     repeated = sorted({c for c in checks if checks.count(c) > 1})
     if repeated:
         raise ReviewError(f"Repeated check: {', '.join(repeated)}")
-    chosen = policy.get("category_weights", {})
-    if not isinstance(chosen, dict):
+    chosen_raw = policy.get("category_weights", {})
+    if not isinstance(chosen_raw, dict):
         raise ReviewError("Invalid category weights")
-    chosen = cast(dict[str, object], chosen)
-    invalid = [f"{name}={value!r}" for name, value in chosen.items() if not valid_weight(value)]
+    chosen_map = cast(dict[object, object], chosen_raw)
+    invalid = [
+        f"{name}={value!r}"
+        for name, value in chosen_map.items()
+        if not isinstance(name, str) or NAME.fullmatch(name) is None or not valid_weight(value)
+    ]
     if invalid:
         raise ReviewError(f"Invalid category weight: {', '.join(invalid)}"[:256])
-    chosen = cast(dict[str, int], chosen)
+    chosen = cast(dict[str, int], chosen_map)
     categories = [Category(FUNCTIONAL, None, chosen.get(FUNCTIONAL, 1), tuple(range(1, len(criteria) + 1)))]
     for check in checks:
         for item in definitions(check):
@@ -671,6 +688,50 @@ def evaluation_policy(
         tuple(checks),
         tuple(categories),
     )
+
+
+def evaluation_policy(
+    input_dir: Path,
+    specification: bytes,
+    definitions: Callable[[str], list[dict[str, object]]] = check_categories,
+) -> Policy:
+    """Read the frozen policy and add the criteria of each check it lists from definitions.
+
+    An older validator supplies one whole-task criterion.
+
+    Raises:
+        ReviewError: The policy is invalid, names an unknown or repeated check, or weighs an unknown category.
+    """
+    try:
+        policy = read_object(input_dir / "evaluation.json")
+    except FileNotFoundError:
+        requirement = specification.decode().strip()
+        if not requirement:
+            raise ReviewError("No criterion in the legacy specification") from None
+        return Policy("review", (requirement,), MODEL, None, (), (Category(FUNCTIONAL, None, 1, (1,)),))
+    return parse_policy(policy, specification, definitions)
+
+
+def validate_task_file(path: Path, definitions: Callable[[str], list[dict[str, object]]] = check_categories) -> Policy:
+    """Validate an operator task JSON file against the judge's own scoring rules.
+
+    Raises:
+        ReviewError: The file cannot be read or violates the task or scoring schema.
+    """
+    try:
+        raw = read_object(path)
+    except (OSError, ValueError) as error:
+        raise ReviewError(f"Cannot read task file: {error}") from error
+    specification = raw.get("specification")
+    if not isinstance(specification, str) or not specification.strip() or len(specification) > 200_000:
+        raise ReviewError("Task specification must be a non-empty string of at most 200,000 characters")
+    reserved = sorted(set(raw) & {"mode", "model"})
+    if reserved:
+        raise ReviewError(f"Task file must not set validator fields: {', '.join(reserved)}")
+    policy = {key: value for key, value in raw.items() if key != "specification"}
+    policy.setdefault("protocol_version", 1)
+    policy["mode"] = "review"
+    return parse_policy(policy, specification.encode(), definitions)
 
 
 def category_scores(requirements: Sequence[Requirement], policy: Policy) -> list[float]:
@@ -1001,7 +1062,8 @@ def checklist_majority(taken: Sequence[Mapping[str, bool]]) -> dict[str, bool]:
 
 def mobile_overflow(audit: Mapping[str, object]) -> bool:
     """The page is wider than the mobile viewport."""
-    return cast(dict[str, bool], audit["overflow"])["390"]
+    width = str(cast(dict[str, list[int]], check_definition(ROUTINE)["viewports"])["mobile"][0])
+    return cast(dict[str, bool], audit["overflow"])[width]
 
 
 def broken_image(audit: Mapping[str, object]) -> bool:
@@ -1651,9 +1713,31 @@ def evaluate(
         os.close(directory)
 
 
-def main() -> int:
-    """Run the judge-v1 contract with executor-isolated behavioral evidence."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the judge-v1 contract, or validate an operator task file with `--validate-task <path>`."""
+    args = list(sys.argv[1:] if argv is None else argv)
     try:
+        if len(args) == 2 and args[0] == "--validate-task":
+            policy = validate_task_file(Path(args[1]))
+            print(
+                json.dumps(
+                    {
+                        "event": "task_valid",
+                        "path": args[1],
+                        "criteria": len(policy.criteria),
+                        "categories": {category.name: category.weight for category in policy.categories},
+                    }
+                )
+            )
+            return 0
+        if args:
+            print(
+                json.dumps(
+                    {"event": "judge_failed", "reason": "Usage: factory-horde-judge [--validate-task <task.json>]"}
+                ),
+                file=sys.stderr,
+            )
+            return 1
         return evaluate(Path("/input"), Path("/submission"), Path("/report"))
     except (OSError, ValueError) as error:
         print(

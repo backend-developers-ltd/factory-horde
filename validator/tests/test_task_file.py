@@ -10,14 +10,7 @@ import structlog.testing
 from nexus.v1 import Hotkey
 
 from validator.coordinator import RoundCoordinator, Schedule
-from validator.records import (
-    CriterionVerdict,
-    EvaluationPolicy,
-    JobIdentity,
-    ReviewEvidence,
-    RoundPlan,
-    request_for,
-)
+from validator.records import EvaluationPolicy, RoundPlan, request_for
 from validator.result_repository import ResultRepository
 from validator.result_store import FileTaskResultStore
 from validator.round_repository import RoundRepository
@@ -58,12 +51,10 @@ def test_task_file_freezes_before_interrupted_discovery(tmp_path: Path) -> None:
     [
         "{",
         '{"specification":" "}',
-        '{"specification":"ok","requirements":[""]}',
-        '{"specification":"ok","requirements":["a"],"weights":[1,2]}',
-        '{"specification":"ok","weights":[1]}',
-        '{"specification":"ok","requirements":["a"],"weights":[0]}',
-        '{"specification":"ok","requirements":["a"],"weights":[1.5]}',
-        '{"specification":"ok","requirements":["a"],"weights":[1001]}',
+        '{"specification":"ok","mode":"fixture"}',
+        '{"specification":"ok","model":"sonnet"}',
+        '{"specification":"ok","specification":"dup"}',
+        '{"specification":"ok","n":NaN}',
     ],
 )
 def test_invalid_file_blocks_new_admission(tmp_path: Path, content: str) -> None:
@@ -75,13 +66,13 @@ def test_invalid_file_blocks_new_admission(tmp_path: Path, content: str) -> None
     with pytest.raises(ValueError):
         coordinator.tick(START, BEAT)
     assert not fixture.repository.rounds.rounds() and fixture.discoveries == 0
-    source.write_text('{"specification":"repaired","requirements":[]}')
+    source.write_text('{"specification":"repaired"}')
     coordinator.tick(START, BEAT)
     plan = fixture.repository.rounds.rounds()[0].plan
-    assert plan.evaluation is not None and plan.evaluation.requirements == ("repaired",)
+    assert plan.specification_sha256 == fixture.repository.rounds.rounds()[0].plan.tasks[0].specification_sha256
 
 
-def test_weights_are_frozen_only_when_the_task_has_them(tmp_path: Path) -> None:
+def test_scoring_fields_are_frozen_verbatim(tmp_path: Path) -> None:
     tasks = tmp_path / "tasks"
     tasks.mkdir()
     (tmp_path / "data").mkdir()
@@ -93,7 +84,6 @@ def test_weights_are_frozen_only_when_the_task_has_them(tmp_path: Path) -> None:
     coordinator = RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery, task_directory=tasks)
     coordinator.tick(START, BEAT)
     plan = fixture.repository.rounds.rounds()[0].plan
-    assert [task.evaluation.weights for task in plan.tasks] == [None, (3, 1)]
     for member in plan.cohort:
         task = plan.task_for(member)
         assert task is not None
@@ -114,8 +104,8 @@ def test_task_replacement_changes_only_next_round(tmp_path: Path) -> None:
     coordinator.tick(START + TIMING.interval, BEAT)
     second = fixture.repository.rounds.rounds()[-1].plan
     assert second.sequence == 2 and first.specification_sha256 != second.specification_sha256
-    assert first.evaluation is not None and first.evaluation.requirements == ("first",)
-    assert second.evaluation is not None and second.evaluation.requirements == ("second",)
+    assert first.tasks[0].specification == "first"
+    assert second.tasks[0].specification == "second"
 
 
 @pytest.mark.parametrize("failure", [None, "factory", "judge"])
@@ -153,24 +143,6 @@ def test_every_task_runs_for_every_miner_and_scores_are_averaged(tmp_path: Path,
         report = json.loads(report_path.read_text())
         report["score"] = 0.0 if member.task_id == plan.tasks[0].task_id else 1.0
         report_path.write_text(json.dumps(report))
-        task = plan.task_for(member)
-        assert task is not None
-        fixture.repository.files.publish(
-            f"{judge.report_dir}/review.json",
-            ReviewEvidence(
-                **judge.model_dump(include=set(JobIdentity.model_fields)),
-                model="test",
-                score=report["score"],
-                requirements=(
-                    CriterionVerdict(
-                        id=1,
-                        requirement=task.specification,
-                        verdict="met" if report["score"] else "unmet",
-                        reason="observed",
-                    ),
-                ),
-            ),
-        )
     assert not coordinator.tick(plan.deadlines.evaluation_start + timedelta(seconds=5), BEAT).errors
     usable = fixture.repository.latest_usable_round()
     # A factory or judge failure on one task excludes only that miner from the round.
@@ -263,35 +235,15 @@ def test_checks_and_category_weights_are_frozen_as_written(tmp_path: Path) -> No
         "checks": ["visual-v1"],
         "category_weights": {"functional": 4, "imagery": 2},
     }
-    evaluation = _admit(tmp_path, task).tasks[0].evaluation
-    assert evaluation.requirements == ("a", "b")
-    assert evaluation.weights == (3, 2)
-    assert evaluation.checks == ("visual-v1",)
-    assert evaluation.category_weights == {"functional": 4, "imagery": 2}
+    dumped = _admit(tmp_path, task).tasks[0].evaluation.model_dump(mode="json")
+    assert dumped["requirements"] == ["a", "b"]
+    assert dumped["weights"] == [3, 2]
+    assert dumped["checks"] == ["visual-v1"]
+    assert dumped["category_weights"] == {"functional": 4, "imagery": 2}
 
 
 def test_a_task_without_checks_freezes_no_check_fields(tmp_path: Path) -> None:
-    evaluation = _admit(tmp_path, {"specification": "cli", "requirements": ["a"]}).tasks[0].evaluation
-    dumped = evaluation.model_dump(mode="json")
+    dumped = (
+        _admit(tmp_path, {"specification": "cli", "requirements": ["a"]}).tasks[0].evaluation.model_dump(mode="json")
+    )
     assert "checks" not in dumped and "category_weights" not in dumped
-
-
-@pytest.mark.parametrize(
-    "task",
-    [
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1", "visual-v1"]},
-        {"specification": "ok", "requirements": ["a"], "checks": []},
-        {"specification": "ok", "requirements": ["a"], "checks": "visual-v1"},
-        {"specification": "ok", "requirements": ["a"], "checks": ["Visual_v1"]},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"visual-v1": 2}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 0}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 1001}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"Render": 2}},
-        {"specification": "ok", "requirements": ["a"], "category_weights": {"layout": 2}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "weights": [1, 1]},
-        {"specification": "ok", "checks": ["visual-v1"]},
-    ],
-)
-def test_invalid_checks_block_admission(tmp_path: Path, task: dict[str, object]) -> None:
-    with pytest.raises(ValueError):
-        _admit(tmp_path, task)

@@ -12,7 +12,6 @@ from validator.records import (
     JobRequest,
     JobStatus,
     JudgeReport,
-    ReviewEvidence,
     RoundLocation,
     RoundPlan,
     RoundRecord,
@@ -227,15 +226,3 @@ class RoundRepository:
     def _check_job(request: JobRequest, record: JobIdentity) -> None:
         if not request.same_job(record):
             raise RecordFormatError("record attribution does not match the expected job")
-
-    def review(self, request: JobRequest) -> ReviewEvidence:
-        """Read bounded judge evidence and verify the same job attribution as the report.
-
-        Raises:
-            ValueError: A factory request has no review.
-        """
-        if request.report_dir is None:
-            raise ValueError("only judges have a report directory")
-        evidence = decode_record(self.files.read_artifact(f"{request.report_dir}/review.json"), ReviewEvidence)
-        self._check_job(request, evidence)
-        return evidence

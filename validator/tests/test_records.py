@@ -3,12 +3,9 @@
 import json
 import os
 import stat
-from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from math import fsum
 from pathlib import Path
-from typing import Literal
 from uuid import uuid4
 
 import pytest
@@ -17,18 +14,13 @@ from pydantic import ValidationError
 
 from validator.record_files import RecordConflictError, RecordFiles, RecordFormatError, decode_record, encode_record
 from validator.records import (
-    POINTS,
     AcceptedResult,
-    CategoryScore,
-    CriterionVerdict,
     EvaluationPolicy,
     InputManifest,
-    JobIdentity,
     JobRequest,
     JobStatus,
     JudgeReport,
     Record,
-    ReviewEvidence,
     RoundPlan,
     RoundRecord,
     StopRequest,
@@ -339,174 +331,40 @@ def test_strict_version_and_ambiguous_json() -> None:
         decode_record(report, JudgeReport)
 
 
-def test_weighted_policy_and_review_arithmetic(plan: RoundPlan) -> None:
-    policy = EvaluationPolicy(mode="review", requirements=("Add", "Remove"), weights=(3, 1))
-    assert policy.model_dump(mode="json")["weights"] == [3, 1]
-    assert "weights" not in EvaluationPolicy(mode="review", requirements=("Add",)).model_dump(mode="json")
-    for weights in ((1,), (0, 1), (1, 1001)):
-        with pytest.raises(ValidationError):
-            EvaluationPolicy(mode="review", requirements=("Add", "Remove"), weights=weights)
-    verdicts = (
-        CriterionVerdict(id=1, requirement="Add", verdict="met", reason="ok"),
-        CriterionVerdict(id=2, requirement="Remove", verdict="unmet", reason="no"),
-    )
-    identity = request_for(plan, plan.cohort[0], "judge").model_dump(include=set(JobIdentity.model_fields))
-    evidence = ReviewEvidence(**identity, model="claude-test-1", score=0.75, requirements=verdicts)
-    assert evidence.matches(policy, 0.75, None)
-    assert not evidence.matches(EvaluationPolicy(mode="review", requirements=("Add", "Remove")), 0.75, None)
-    staged = EvaluationPolicy(
-        mode="review", requirements=("Add",), checks=("visual-v1",), category_weights={"functional": 2}
-    )
-    assert staged.model_dump(mode="json")["checks"] == ["visual-v1"]
-    for bad in ({"checks": ()}, {"checks": ("a", "a")}, {"category_weights": {"x": 0}}, {"checks": ("A",)}):
-        with pytest.raises(ValidationError):
-            EvaluationPolicy.model_validate({"mode": "review", "requirements": ("Add",), **bad})
-
-
-def _verdict(index: int, requirement: str, verdict: Verdict) -> CriterionVerdict:
-    return CriterionVerdict(id=index, requirement=requirement, verdict=verdict, reason="seen")
-
-
-def test_category_review_arithmetic(plan: RoundPlan) -> None:
-    policy = EvaluationPolicy(
-        mode="review",
-        requirements=("Add", "Remove"),
-        weights=(3, 1),
-        checks=("visual-v1",),
-        category_weights={"functional": 2},
-    )
-    requirements = (_verdict(1, "Add", "met"), _verdict(2, "Remove", "unmet"), _verdict(3, "Renders", "partial"))
-    categories = (
-        CategoryScore(name="functional", check=None, weight=2, requirements=(1, 2), score=0.75),
-        CategoryScore(name="render", check="visual-v1", weight=1, requirements=(3,), score=0.5),
-    )
-    score = (2 * 0.75 + 0.5) / 3
-    identity = request_for(plan, plan.cohort[0], "judge").model_dump(include=set(JobIdentity.model_fields))
-    evidence = ReviewEvidence(
-        **identity, model="claude-test-1", score=score, requirements=requirements, categories=categories
-    )
-    reported = {"functional": 0.75, "render": 0.5}
-    assert evidence.matches(policy, score, reported)
-    assert not evidence.matches(policy, score, {**reported, "render": 1.0})
-    assert not evidence.matches(policy.model_copy(update={"category_weights": None}), score, reported)
-    assert not evidence.matches(policy.model_copy(update={"category_weights": {"imagery": 2}}), score, reported)
-    assert not evidence.matches(policy.model_copy(update={"checks": None}), score, reported)
-    assert not evidence.matches(policy.model_copy(update={"requirements": ("Add", "Delete")}), score, reported)
-    wrong = categories[0].model_copy(update={"score": 1.0})
-    assert not evidence.model_copy(update={"categories": (wrong, categories[1])}).matches(policy, score, reported)
-    # A review without categories is the flat rule of a judge from before categories, for older policies only.
-    flat = ReviewEvidence(**identity, model="claude-test-1", score=0.75, requirements=requirements[:2])
-    legacy = EvaluationPolicy(mode="review", requirements=("Add", "Remove"), weights=(3, 1))
-    assert flat.matches(legacy, 0.75, None)
-    assert not flat.matches(policy, 0.75, None)
-    assert not flat.matches(legacy.model_copy(update={"checks": ("visual-v1",)}), 0.75, None)
-    assert not flat.matches(legacy.model_copy(update={"category_weights": {"functional": 2}}), 0.75, None)
-    assert not flat.matches(legacy, 0.75, {"functional": 0.75})
-
-
-type Verdict = Literal["met", "partial", "unmet"]
-type Group = tuple[str, str | None, tuple[int, ...]]
-type Case = tuple[ReviewEvidence, EvaluationPolicy, float, dict[str, float] | None]
-
-VERDICTS: tuple[Verdict, ...] = ("met", "unmet", "partial", "met")
-GROUPS: tuple[Group, ...] = (
-    ("functional", None, (1, 2)),
-    ("render", "visual-v1", (3,)),
-    ("secure", "security-v1", (4,)),
-)
-TWO_CHECKS = EvaluationPolicy(
-    mode="review",
-    requirements=("Add", "Remove"),
-    weights=(3, 1),
-    checks=("visual-v1", "security-v1"),
-    category_weights={"functional": 2},
-)
-
-
-def _case(
-    identity: dict[str, object],
-    policy: EvaluationPolicy = TWO_CHECKS,
-    groups: Sequence[Group] = GROUPS,
-    verdicts: Sequence[Verdict] = VERDICTS,
-    changed: Mapping[str, Mapping[str, object]] | None = None,
-) -> Case:
-    """A review whose arithmetic holds after `changed`, so each case breaks exactly one rule."""
-    points = [POINTS[verdict] for verdict in verdicts]
-    chosen = policy.category_weights or {}
-    categories: list[CategoryScore] = []
-    for position, (name, check, ids) in enumerate(groups):
-        used = (policy.weights if position == 0 else None) or (1,) * len(ids)
-        value = fsum(w * points[i - 1] for w, i in zip(used, ids, strict=True)) / sum(used)
-        category = CategoryScore(name=name, check=check, weight=chosen.get(name, 1), requirements=ids, score=value)
-        categories.append(category.model_copy(update=(changed or {}).get(name, {})))
-    total = fsum(c.weight * c.score for c in categories) / sum(c.weight for c in categories)
-    texts = (*policy.requirements, *(f"Check {i}" for i in range(len(policy.requirements) + 1, len(verdicts) + 1)))
-    verdict_items = tuple(_verdict(i, text, v) for i, (text, v) in enumerate(zip(texts, verdicts, strict=True), 1))
-    evidence = ReviewEvidence.model_validate(
-        identity
-        | {"model": "claude-test-1", "score": total, "requirements": verdict_items, "categories": tuple(categories)}
-    )
-    return evidence, policy, total, {c.name: c.score for c in categories}
-
-
-def test_category_review_rejects_each_broken_rule(plan: RoundPlan) -> None:
-    identity = request_for(plan, plan.cohort[0], "judge").model_dump(include=set(JobIdentity.model_fields))
-    evidence, policy, score, reported = _case(identity)
-    assert reported is not None and evidence.matches(policy, score, reported)
-    renumbered = (*evidence.requirements[:3], evidence.requirements[3].model_copy(update={"id": 5}))
-    reordered = ("security-v1", "visual-v1")
-    cases: dict[str, Case] = {
-        "verdict ids": (evidence.model_copy(update={"requirements": renumbered}), policy, score, reported),
-        "functional first": _case(
-            identity,
-            policy.model_copy(update={"category_weights": {"core": 2}}),
-            (("core", None, (1, 2)), *GROUPS[1:]),
-        ),
-        "functional has no check": _case(identity, groups=(("functional", "visual-v1", (1, 2)), *GROUPS[1:])),
-        "functional ids": _case(
-            identity,
-            policy.model_copy(update={"weights": None}),
-            (("functional", None, (1,)), ("render", "visual-v1", (2, 3)), GROUPS[2]),
-        ),
-        "written requirements": (
-            evidence,
-            policy.model_copy(update={"requirements": ("Add", "Delete")}),
-            score,
-            reported,
-        ),
-        "check order": (evidence, policy.model_copy(update={"checks": reordered}), score, reported),
-        "check without category": _case(identity, groups=GROUPS[:2], verdicts=VERDICTS[:3]),
-        "later category without check": _case(identity, groups=(*GROUPS[:2], ("secure", None, (4,)))),
-        "unique names": _case(identity, groups=(*GROUPS[:2], ("render", "security-v1", (4,)))),
-        "weighted names exist": (
-            evidence,
-            policy.model_copy(update={"category_weights": {"functional": 2, "imagery": 3}}),
-            score,
-            reported,
-        ),
-        "ids once": _case(identity, groups=(*GROUPS[:2], ("secure", "security-v1", (3,))), verdicts=VERDICTS[:3]),
-        "ids complete": _case(identity, policy.model_copy(update={"checks": ("visual-v1",)}), GROUPS[:2]),
-        "ids in order": _case(
-            identity, groups=(GROUPS[0], ("render", "visual-v1", (4,)), ("secure", "security-v1", (3,)))
-        ),
-        "category weight": _case(identity, changed={"render": {"weight": 2}}),
-        "category score": _case(identity, changed={"functional": {"score": 1.0}}),
-        "overall score": (evidence.model_copy(update={"score": score / 2}), policy, score / 2, reported),
-        "report score": (evidence, policy, score / 2, reported),
-        "review score": (evidence.model_copy(update={"score": score / 2}), policy, score, reported),
-        "reported categories": (evidence, policy, score, {**reported, "secure": 0.5}),
-        "categories reported": (evidence, policy, score, None),
+def test_evaluation_policy_preserves_opaque_judge_fields() -> None:
+    payload = {
+        "protocol_version": 1,
+        "mode": "review",
+        "model": "claude-test-1",
+        "requirements": ["Add", "Remove"],
+        "weights": [3, 1],
+        "checks": ["visual-v1"],
+        "category_weights": {"functional": 2},
+        "custom_rubric": {"nested": [1, 2]},
     }
-    accepted = [name for name, (review, frozen, value, named) in cases.items() if review.matches(frozen, value, named)]
-    assert accepted == []
+    policy = EvaluationPolicy.model_validate(payload)
+    assert policy.mode == "review" and policy.model == "claude-test-1"
+    assert policy.model_dump(mode="json") == payload
+    assert decode_record(encode_record(policy), EvaluationPolicy) == policy
+    plain = EvaluationPolicy(mode="fixture")
+    assert plain.model_dump(mode="json") == {"protocol_version": 1, "mode": "fixture"}
+    with pytest.raises(ValidationError):
+        EvaluationPolicy.model_validate({"mode": "unknown"})
+    with pytest.raises(ValidationError):
+        EvaluationPolicy.model_validate({"mode": "review", "model": "bad model!"})
 
 
 def test_report_categories_fixture_decodes() -> None:
     report = decode_record((FIXTURES / "report-categories.json").read_bytes(), JudgeReport)
     assert report.categories == {"functional": 0.75, "render": 1.0, "layout": 0.5, "finish": 1.0, "imagery": 1.0}
-    failed = report.model_dump(mode="json") | {"score": None, "failure": "Review unavailable: x"}
-    with pytest.raises(ValidationError):
-        JudgeReport.model_validate(failed)
+    bad_updates: tuple[dict[str, object], ...] = (
+        {"score": None, "failure": "Review unavailable: x"},
+        {"categories": {}},
+        {"categories": {"Render": 1.0}},
+    )
+    for bad in bad_updates:
+        with pytest.raises(ValidationError):
+            JudgeReport.model_validate(report.model_dump(mode="json") | bad)
     for name, model in (("report", JudgeReport), ("accepted", AcceptedResult)):
         raw = (FIXTURES / f"{name}.json").read_bytes()
         canonical = json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")) + "\n"

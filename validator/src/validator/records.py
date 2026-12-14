@@ -1,10 +1,8 @@
 """Version-one shared-file records; the host executor consumes their JSON with the stdlib."""
 
 import re
-from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from math import fsum
 from typing import Annotated, Literal, Self
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -45,17 +43,11 @@ type ImageReference = Annotated[
 ]
 type JobKind = Literal["factory", "judge"]
 type JudgeMode = Literal["review", "fixture"]
-type Criterion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 type JudgeModel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$")]
 type Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
-type Weight = Annotated[int, Field(strict=True, ge=1, le=1000)]
-# Check and category names: lowercase words joined by hyphens, such as visual-v1 or functional.
+# Category names reported by a judge: lowercase words joined by hyphens, such as functional or render.
 type Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")]
 type NonnegativeInt = Annotated[int, Field(ge=0)]
-
-
-# Points of each verdict in a review's score.
-POINTS = {"met": 1.0, "partial": 0.5, "unmet": 0.0}
 
 
 class Record(BaseModel):
@@ -111,35 +103,12 @@ class CohortMember(Record):
 
 
 class EvaluationPolicy(Record):
-    """Operator-selected scoring mode and ordered criteria shared by the whole round."""
+    """Frozen evaluation envelope passed to the judge; scoring fields are opaque to the validator."""
 
+    model_config = ConfigDict(extra="allow", frozen=True, strict=True, revalidate_instances="always")
     mode: JudgeMode
-    requirements: Annotated[tuple[Criterion, ...], Field(min_length=1)]
     # Frozen at admission so every evaluation in a round uses the same grader; absent in older rounds.
     model: JudgeModel | None = Field(default=None, exclude_if=lambda v: v is None)
-    # Optional per-requirement weights; absent means equal weighting.
-    weights: tuple[Weight, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
-    # The judge's checks, in order; the judge adds their criteria and categories. Absent in older rounds.
-    checks: Annotated[tuple[Name, ...], Field(min_length=1)] | None = Field(
-        default=None, exclude_if=lambda v: v is None
-    )
-    # Weight of each category in the score; categories it does not name weigh 1. Absent in older rounds.
-    category_weights: dict[Name, Weight] | None = Field(default=None, exclude_if=lambda v: v is None)
-
-    @field_validator("requirements")
-    @classmethod
-    def _unique_requirements(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if len(set(value)) != len(value):
-            raise ValueError("Evaluation requirements must be unique")
-        return value
-
-    @model_validator(mode="after")
-    def _consistent(self) -> Self:
-        if self.weights is not None and len(self.weights) != len(self.requirements):
-            raise ValueError("Evaluation weights must match the requirements")
-        if self.checks is not None and len(set(self.checks)) != len(self.checks):
-            raise ValueError("Evaluation checks must be distinct")
-        return self
 
 
 class FrozenTask(Record):
@@ -403,7 +372,9 @@ class JudgeReport(JobIdentity):
     score: Score | None
     failure: Annotated[str, StringConstraints(min_length=1, max_length=512)] | None
     # Score of each category; absent from judges before categories.
-    categories: dict[Name, Score] | None = Field(default=None, exclude_if=lambda v: v is None)
+    categories: Annotated[dict[Name, Score], Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def _consistent_score(self) -> Self:
@@ -420,97 +391,15 @@ class JudgeReport(JobIdentity):
         return self
 
 
-class CriterionVerdict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    id: Annotated[int, Field(ge=1)]
-    requirement: Criterion
-    verdict: Literal["met", "partial", "unmet"]
-    reason: Criterion
-
-
-class CategoryScore(BaseModel):
-    """One scored category of a review, as the judge computed it."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    name: Name
-    check: Name | None
-    weight: Weight
-    requirements: Annotated[tuple[Annotated[int, Field(ge=1)], ...], Field(min_length=1)]
-    score: Score
-
-
-class ReviewEvidence(JobIdentity):
-    """The judge's linked, ordered explanation of the protocol-v1 score."""
-
-    model: Criterion
-    # Model IDs Claude Code reported using; absent from older judge images.
-    resolved_models: tuple[Criterion, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
-    score: Score
-    requirements: Annotated[tuple[CriterionVerdict, ...], Field(min_length=1)]
-    # The scored categories, `functional` first; absent from judges before categories.
-    categories: Annotated[tuple[CategoryScore, ...], Field(min_length=1)] | None = Field(
-        default=None, exclude_if=lambda v: v is None
-    )
-
-    def matches(self, policy: EvaluationPolicy, score: float, categories: Mapping[str, float] | None) -> bool:
-        """Reproduce the judge's score and reported categories from its verdicts and the frozen policy."""
-        if (policy.model is not None and self.model != policy.model) or any(
-            item.id != index for index, item in enumerate(self.requirements, 1)
-        ):
-            return False
-        if self.categories is None:
-            # A judge from before categories: the flat weighted mean over the frozen requirements.
-            if policy.checks is not None or policy.category_weights is not None or categories is not None:
-                return False
-            if tuple(item.requirement for item in self.requirements) != policy.requirements:
-                return False
-            # Integer weights and half-point verdicts keep both sums exact, so the judge's float is reproduced.
-            weights = policy.weights or (1,) * len(self.requirements)
-            total = sum(w * POINTS[item.verdict] for w, item in zip(weights, self.requirements, strict=True))
-            return self.score == score == total / sum(weights)
-        return self._categories_match(self.categories, policy, score, categories)
-
-    def _categories_match(
-        self,
-        scored: tuple[CategoryScore, ...],
-        policy: EvaluationPolicy,
-        score: float,
-        categories: Mapping[str, float] | None,
-    ) -> bool:
-        written = len(policy.requirements)
-        first, *others = scored
-        chosen = policy.category_weights or {}
-        names = [category.name for category in scored]
-        if (
-            first.name != "functional"
-            or first.check is not None
-            or first.requirements != tuple(range(1, written + 1))
-            or tuple(item.requirement for item in self.requirements[:written]) != policy.requirements
-            or tuple(dict.fromkeys(category.check for category in others)) != (policy.checks or ())
-            or len(set(names)) != len(names)
-            or not set(chosen) <= set(names)
-            or [i for category in scored for i in category.requirements] != list(range(1, len(self.requirements) + 1))
-            or any(category.weight != chosen.get(category.name, 1) for category in scored)
-        ):
-            return False
-        points = [POINTS[item.verdict] for item in self.requirements]
-        for position, category in enumerate(scored):
-            # The task's requirement weights apply to `functional`; check criteria weigh equally.
-            used = (policy.weights if position == 0 else None) or (1,) * len(category.requirements)
-            expected = fsum(w * points[i - 1] for w, i in zip(used, category.requirements, strict=True)) / sum(used)
-            if category.score != expected:
-                return False
-        total = fsum(c.weight * c.score for c in scored) / sum(c.weight for c in scored)
-        return self.score == score == total and categories == {c.name: c.score for c in scored}
-
-
 class AcceptedResult(JobIdentity):
     """Immutable accepted score and projection metadata; no new randomness on replay."""
 
     kind: JobKind = "judge"
     score: Score
     # The judge's score of each category; absent for judges before categories.
-    categories: dict[Name, Score] | None = Field(default=None, exclude_if=lambda v: v is None)
+    categories: Annotated[dict[Name, Score], Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     accepted_at: UtcTime
     report_sha256: Sha256
     result_id: UUID

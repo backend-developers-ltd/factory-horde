@@ -1394,3 +1394,78 @@ def test_tasks_without_checks_run_without_the_routine(directories: Directories) 
     assert [command["argv"] for command, _ in sandbox.requests] == [["python", "-"]]
     assert judge.VISUAL_NOTE not in model.calls[0][0] and not (directories[2] / "visual.json").exists()
     assert load(directories[2] / "step-1.decision.json")["decision"] == decision()["structured_output"]
+
+
+def test_policy_without_requirements_falls_back_to_specification(directories: Directories) -> None:
+    (directories[0] / "evaluation.json").write_text(json.dumps({"protocol_version": 1, "mode": "review"}))
+    parsed = judge.evaluation_policy(directories[0], b"Build a greeting CLI.\n")
+    assert parsed.criteria == ("Build a greeting CLI.",)
+    assert [category.name for category in parsed.categories] == ["functional"]
+
+
+def test_validate_task_cli_accepts_valid_tasks(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plain = tmp_path / "plain.json"
+    plain.write_text(json.dumps({"specification": "Build a greeting CLI."}))
+    assert judge.main(["--validate-task", str(plain)]) == 0
+    assert json.loads(capsys.readouterr().out)["categories"] == {"functional": 1}
+
+    visual = tmp_path / "visual.json"
+    visual.write_text(
+        json.dumps(
+            {
+                "specification": "Build a bakery site.",
+                "requirements": ["Shows hours", "Shows menu"],
+                "weights": [2, 1],
+                "checks": ["visual-v1"],
+                "category_weights": {"functional": 4, "imagery": 2},
+            }
+        )
+    )
+    assert judge.main(["--validate-task", str(visual)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["criteria"] == 6
+    assert out["categories"] == {"functional": 4, "render": 1, "layout": 1, "finish": 1, "imagery": 2}
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        {"specification": " "},
+        {"specification": "ok", "mode": "fixture"},
+        {"specification": "ok", "model": "sonnet"},
+        {"specification": "ok", "requirements": [""]},
+        {"specification": "ok", "requirements": []},
+        {"specification": "ok", "requirements": ["a"], "weights": [1, 2]},
+        {"specification": "ok", "weights": [1]},
+        {"specification": "ok", "requirements": ["a"], "weights": [0]},
+        {"specification": "ok", "requirements": ["a"], "weights": [1001]},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1", "visual-v1"]},
+        {"specification": "ok", "requirements": ["a"], "checks": []},
+        {"specification": "ok", "requirements": ["a"], "checks": "visual-v1"},
+        {"specification": "ok", "requirements": ["a"], "checks": ["Visual_v1"]},
+        {"specification": "ok", "requirements": ["a"], "checks": ["unknown-v1"]},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"visual-v1": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 0}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 1001}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"Render": 2}},
+        {"specification": "ok", "requirements": ["a"], "category_weights": {"layout": 2}},
+        {"specification": "ok", "checks": ["visual-v1"]},
+    ],
+)
+def test_validate_task_cli_rejects_invalid_tasks(tmp_path: Path, task: dict[str, object]) -> None:
+    path = tmp_path / "task.json"
+    path.write_text(json.dumps(task))
+    assert judge.main(["--validate-task", str(path)]) == 1
+
+
+def test_report_exit_code_rejects_invalid_category_names(directories: Directories) -> None:
+    identity, _ = judge.manifest_identity(directories[0])
+    report: dict[str, object] = {
+        **identity,
+        "checked_files": ["index.html"],
+        "score": 1.0,
+        "failure": None,
+        "categories": {"Render": 1.0},
+    }
+    with pytest.raises(ValueError, match="Invalid existing report categories"):
+        judge.report_exit_code(report, identity)
