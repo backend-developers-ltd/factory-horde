@@ -1,15 +1,19 @@
-"""The fixed website audit in a real judge image: identical repeat captures and planted defects."""
+"""The fixed website audit: limits from its definition; in a real judge image, repeat captures and planted defects."""
 
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
+from typing import cast
 
 import pytest
 
+from . import judge, site_audit
+
 IMAGE = os.environ.get("FH_RUNNER_BROWSER_IMAGE", "")
-pytestmark = pytest.mark.skipif(
+browser = pytest.mark.skipif(
     os.environ.get("FH_RUNNER_IMAGE_TEST") != "1" or not IMAGE,
     reason="Set FH_RUNNER_IMAGE_TEST=1 and FH_RUNNER_BROWSER_IMAGE to a judge image with Chromium",
 )
@@ -83,6 +87,7 @@ def site(root: Path, page: str) -> Path:
     return root
 
 
+@browser
 @pytest.mark.parametrize(
     ("page", "defects", "present"),
     [(CLEAN, [], True), (PALE, ["contrast"], True), (BROKEN, ["assets", "overflow", "overlap"], False)],
@@ -104,6 +109,7 @@ def test_audit_repeats_exactly_and_finds_the_planted_defects(
     assert len(json.dumps(first)) <= 16384 and "127.0.0.1" not in json.dumps(first)
 
 
+@browser
 def test_project_without_index_is_no_site(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
@@ -112,6 +118,7 @@ def test_project_without_index_is_no_site(tmp_path: Path) -> None:
     assert summary["site"] is None and summary["rendered"] is False and digests(tmp_path / "out") == {}
 
 
+@browser
 def test_long_failing_paths_keep_the_summary_within_the_capture_bound(tmp_path: Path) -> None:
     images = "".join(f'<img src="/{letter * 3000}.png" alt="">' for letter in "abcdef")
     project = site(tmp_path / "project", CLEAN.replace("</body>", f"{images}</body>"))
@@ -148,9 +155,45 @@ so that its box starts where the term stands.</dd></dl>
 """
 
 
+@browser
 def test_benign_layering_is_not_overlapping_text(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
     (project / "index.html").write_text(BENIGN)
     summary = capture(IMAGE, project, tmp_path / "out")
     assert summary["overlaps"] == {"1280": 0, "390": 0} and summary["defects"] == []
+
+
+def statements(category: dict[str, object], key: str) -> list[dict[str, object]]:
+    """The rules, requirements or caps one category of a check definition lists."""
+    return cast(list[dict[str, object]], category.get(key, []))
+
+
+def test_render_rules_name_exactly_the_audit_findings() -> None:
+    render = next(c for c in judge.check_categories("visual-v1") if c["name"] == "render")
+    rules = cast(list[dict[str, object]], render["rules"])
+    assert {rule["finding"] for rule in rules} == set(site_audit.AUDIT_FINDINGS)
+
+
+def test_audit_thresholds_and_viewports_come_from_the_definition() -> None:
+    assert site_audit.LIMITS == {
+        "R2": {"tolerance_px": 1},
+        "R3": {"min_overlap_share": 0.3, "min_box_px": 2},
+        "R4": {"min_font_px": 12, "max_share": 0.2},
+        "R5": {"min_elements": 3, "min_share": 0.05},
+        "P1": {"min_side_px": 100, "min_area_px": 22500},
+    }
+    assert "const LIMITS = " in site_audit.measure_script()
+    assert (site_audit.DESKTOP, site_audit.TABLET, site_audit.MOBILE) == ((1280, 800), (768, 1024), (390, 844))
+
+
+def test_statements_name_only_the_definition_viewports() -> None:
+    definition = judge.check_definition("visual-v1")
+    widths = {str(size[0]) for size in cast(dict[str, list[int]], definition["viewports"]).values()}
+    named = 0
+    for category in judge.check_categories("visual-v1"):
+        for item in (item for key in ("rules", "requires", "caps") for item in statements(category, key)):
+            for phrase in re.findall(r"[Aa]t ([0-9, andor]+) pixels wide", cast(str, item["statement"])):
+                named += 1
+                assert set(re.findall(r"[0-9]+", phrase)) <= widths, item["id"]
+    assert named == 6

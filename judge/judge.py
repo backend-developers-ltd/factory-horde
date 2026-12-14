@@ -34,6 +34,8 @@ PROJECT_FILES = 4096
 SKILLS = Path(__file__).with_name("skills")
 VISUAL = Path(__file__).with_name("visual")
 ROUTINE = "visual-v1"
+# The judge's checks and their packaged definitions; the validator only passes their names on.
+CHECK_FILES = {ROUTINE: VISUAL / f"{ROUTINE}.json"}
 VISUAL_TAG = re.compile(r"\[(visual-v[0-9]+):([a-z]+)\] ")
 # Criteria the checklist decides; render is decided by the audit alone.
 CHECKLISTS = ("layout", "finish", "imagery")
@@ -836,15 +838,35 @@ def visual_criteria(criteria: Sequence[str]) -> dict[int, str]:
     return tagged
 
 
+def check_definition(name: str) -> dict[str, object]:
+    """The packaged definition of one check.
+
+    Raises:
+        ReviewError: The check is unknown.
+    """
+    path = CHECK_FILES.get(name)
+    if path is None:
+        raise ReviewError(f"Unknown check: {name}")
+    return cast(dict[str, object], json.loads(path.read_text()))
+
+
+def check_categories(name: str) -> list[dict[str, object]]:
+    """The categories of one check in their scoring order."""
+    return cast(list[dict[str, object]], check_definition(name)["categories"])
+
+
 def rubric() -> dict[str, list[dict[str, str]]]:
-    """The packaged checklist questions by criterion."""
-    packaged = cast(dict[str, dict[str, list[dict[str, str]]]], json.loads((VISUAL / f"{ROUTINE}.json").read_text()))
-    return packaged["criteria"]
+    """The packaged checklist questions by category."""
+    return {
+        cast(str, category["name"]): cast(list[dict[str, str]], category["questions"])
+        for category in check_categories(ROUTINE)
+        if category["decided_by"] == "checklist"
+    }
 
 
 def samples() -> int:
     """How many independent checklist samples decide each question."""
-    return cast(dict[str, int], json.loads((VISUAL / f"{ROUTINE}.json").read_text()))["samples"]
+    return cast(int, check_definition(ROUTINE)["samples"])
 
 
 def checklist_schema(ids: Sequence[str]) -> dict[str, object]:

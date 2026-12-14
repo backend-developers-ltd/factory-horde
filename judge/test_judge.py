@@ -877,6 +877,12 @@ def answers(*no: str, ids: Sequence[str] = QUESTIONS) -> dict[str, object]:
     }
 
 
+def test_packaged_definition_keeps_the_rubric_interface() -> None:
+    assert judge.samples() == 5
+    assert list(judge.rubric()) == ["layout", "finish", "imagery"]
+    assert [q["id"] for q in judge.rubric()["layout"]] == ["L1", "L2", "L3", "L4"]
+
+
 def test_visual_tags_select_packaged_criteria() -> None:
     criteria = ["Shows hours", "[visual-v1:render] Renders cleanly", "[visual-v1:layout] Orderly"]
     assert judge.visual_criteria(criteria) == {2: "render", 3: "layout"}

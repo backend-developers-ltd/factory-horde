@@ -21,14 +21,16 @@ ROUTINE = "visual-v1"
 SUBMISSION = Path("/submission")
 OUTPUT = Path("/tmp/visual")
 AXE = Path("/usr/local/share/factory-horde/axe.min.js")
-DESKTOP, MOBILE, TABLET = (1280, 800), (390, 844), (768, 1024)
+DEFINITION = json.loads((Path(__file__).with_name("visual") / f"{ROUTINE}.json").read_text())
+# The defect names this audit reports; render's rules in the definition name exactly these.
+AUDIT_FINDINGS = ("assets", "overflow", "overlap", "small_text", "contrast")
+DESKTOP, TABLET, MOBILE = (
+    cast(tuple[int, int], tuple(DEFINITION["viewports"][name])) for name in ("desktop", "tablet", "mobile")
+)
+# Summary keys of each view, its width as text.
+WIDE, MID, NARROW = (str(size[0]) for size in (DESKTOP, TABLET, MOBILE))
 PNG_LIMIT = 2 * 1024 * 1024
 SKIPPED = {"node_modules"}
-# Thresholds of this routine version. Low contrast is a defect from CONTRAST_NODES elements that are also at
-# least CONTRAST_SHARE of the page's text elements, so a long page is not failed by a few of them.
-SMALL_TEXT_SHARE = 0.2
-CONTRAST_NODES = 3
-CONTRAST_SHARE = 0.05
 LISTED = 10
 ARGS = ["--font-render-hinting=none", "--disable-lcd-text", "--hide-scrollbars"]
 
@@ -76,7 +78,7 @@ MEASURE = """(() => {
     const count = nodes.reduce((sum, n) => sum + n.textContent.trim().length, 0);
     chars += count;
     texts++;
-    if (parseFloat(getComputedStyle(el).fontSize) < 12) small += count;
+    if (parseFloat(getComputedStyle(el).fontSize) < LIMITS.R4.min_font_px) small += count;
     const clip = lines.length < 1000 ? painted(el) : null;
     if (!clip) continue;
     for (const node of nodes) {
@@ -84,7 +86,9 @@ MEASURE = """(() => {
       for (const r of range.getClientRects()) {
         const box = {el, left: Math.max(r.left, clip.left), top: Math.max(r.top, clip.top),
           right: Math.min(r.right, clip.right), bottom: Math.min(r.bottom, clip.bottom)};
-        if (box.right - box.left > 2 && box.bottom - box.top > 2) lines.push(box);
+        if (box.right - box.left > LIMITS.R3.min_box_px && box.bottom - box.top > LIMITS.R3.min_box_px) {
+          lines.push(box);
+        }
       }
     }
   }
@@ -105,7 +109,7 @@ MEASURE = """(() => {
     if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue;
     const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
     const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-    if (w <= 0 || h <= 0 || w * h < 0.3 * Math.min(area(a), area(b))) continue;
+    if (w <= 0 || h <= 0 || w * h < LIMITS.R3.min_overlap_share * Math.min(area(a), area(b))) continue;
     for (const el of [a.el, b.el]) if (!index.has(el)) index.set(el, index.size);
     const key = index.get(a.el) + ':' + index.get(b.el);
     if (pairs.has(key)) continue;
@@ -124,7 +128,8 @@ MEASURE = """(() => {
   const overlaps = pairs.size;
   const large = el => {
     const r = el.getBoundingClientRect();
-    return r.width >= 100 && r.height >= 100 && r.width * r.height >= 22500;
+    return r.width >= LIMITS.P1.min_side_px && r.height >= LIMITS.P1.min_side_px
+      && r.width * r.height >= LIMITS.P1.min_area_px;
   };
   const vector = i => /\\.svg([?#]|$)|^data:image\\/svg/i.test(i.currentSrc || i.src);
   const images = [...document.images].filter(i => i.getAttribute('src') || i.getAttribute('srcset'));
@@ -139,7 +144,7 @@ MEASURE = """(() => {
     return getComputedStyle(el).backgroundImage !== 'none';
   }).length;
   return {
-    overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+    overflow: document.documentElement.scrollWidth > window.innerWidth + LIMITS.R2.tolerance_px,
     scroll_height: document.documentElement.scrollHeight,
     text_chars: chars,
     small_text_share: chars ? Math.round(1000 * small / chars) / 1000 : 0,
@@ -158,6 +163,24 @@ CONTRAST = """axe.run(document, {runOnly: ['color-contrast'], resultTypes: ['vio
 }))"""
 
 type Run = Callable[[str], object]
+
+
+def load_limits() -> dict[str, dict[str, float]]:
+    """The limits of render's rules and imagery's requirements from the packaged definition, by their id."""
+    return {
+        item["id"]: item["limits"]
+        for category in DEFINITION["categories"]
+        for item in [*category.get("rules", []), *category.get("requires", [])]
+        if item.get("limits")
+    }
+
+
+LIMITS = load_limits()
+
+
+def measure_script() -> str:
+    """The measuring script with the definition's limits bound as a constant."""
+    return MEASURE.replace("(() => {", "(() => {\n  const LIMITS = " + json.dumps(LIMITS, sort_keys=True) + ";", 1)
 
 
 def site_root(root: Path) -> Path | None:
@@ -284,19 +307,19 @@ def audit() -> dict[str, object]:
     shots: dict[str, object] = {}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=ARGS)
-        for label, size in (("1280", DESKTOP), ("390", MOBILE), ("768", TABLET)):
+        for label, size in ((WIDE, DESKTOP), (NARROW, MOBILE), (MID, TABLET)):
             page, run, status = open_view(browser, url, size, events)
             if status != 200:
                 summary["status"] = status
                 browser.close()
                 return summary
-            view = cast(dict[str, object], run(MEASURE))
-            if label != "768":
+            view = cast(dict[str, object], run(measure_script()))
+            if label != MID:
                 run(axe)
                 view["contrast"] = run(CONTRAST)
-                top = "desktop-top" if label == "1280" else "mobile-top"
+                top = "desktop-top" if label == WIDE else "mobile-top"
                 shots[top] = shoot(browser, page, run, url, size, top, 0)
-            if label == "1280":
+            if label == WIDE:
                 y = min(size[1], max(0, cast(int, view["scroll_height"]) - size[1]))
                 shots["desktop-second"] = shoot(browser, page, run, url, size, "desktop-second", y)
             measured[label] = view
@@ -304,20 +327,25 @@ def audit() -> dict[str, object]:
         browser.close()
     server.shutdown()
     failed = sorted({relative(u, origin) for u in events["failed"]} - {"/favicon.ico"})
-    primary = [measured["1280"], measured["390"]]
+    primary = [measured[WIDE], measured[NARROW]]
     contrast: list[dict[str, float]] = []
     for view in primary:
         found = cast(dict[str, int], view["contrast"])
         share = round(found["violations"] / max(cast(int, view["text_elements"]), 1), 3)
         contrast.append({**found, "share": share})
     blank = all(view["text_chars"] == 0 and view["candidates"] == 0 for view in primary)
-    defects = {
+    small_text, low_contrast = LIMITS["R4"], LIMITS["R5"]
+    observed = {
         "assets": bool(failed),
         "overflow": any(view["overflow"] for view in measured.values()),
         "overlap": any(cast(int, view["overlaps"]) > 0 for view in primary),
-        "small_text": any(cast(float, view["small_text_share"]) > SMALL_TEXT_SHARE for view in primary),
-        "contrast": any(item["violations"] >= CONTRAST_NODES and item["share"] >= CONTRAST_SHARE for item in contrast),
+        "small_text": any(cast(float, view["small_text_share"]) > small_text["max_share"] for view in primary),
+        "contrast": any(
+            item["violations"] >= low_contrast["min_elements"] and item["share"] >= low_contrast["min_share"]
+            for item in contrast
+        ),
     }
+    defects = {name: observed[name] for name in AUDIT_FINDINGS}
     summary.update(
         status=200,
         rendered=not blank,
@@ -326,11 +354,9 @@ def audit() -> dict[str, object]:
         failed_requests=failed[:LISTED],
         failed_request_count=len(failed),
         overflow={label: view["overflow"] for label, view in sorted(measured.items())},
-        overlaps={label: view["overlaps"] for label, view in sorted(measured.items()) if label != "768"},
-        small_text_share={
-            label: view["small_text_share"] for label, view in sorted(measured.items()) if label != "768"
-        },
-        contrast={"1280": contrast[0], "390": contrast[1]},
+        overlaps={label: view["overlaps"] for label, view in sorted(measured.items()) if label != MID},
+        small_text_share={label: view["small_text_share"] for label, view in sorted(measured.items()) if label != MID},
+        contrast={WIDE: contrast[0], NARROW: contrast[1]},
         imagery={
             "present": any(cast(int, view["candidates"]) > 0 for view in primary),
             "candidates": max(cast(int, view["candidates"]) for view in primary),
