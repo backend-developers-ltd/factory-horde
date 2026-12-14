@@ -27,7 +27,7 @@ import pytest
 from .. import files
 from ..app import Runner
 from ..builds import Builds
-from ..sandbox import PROXY_READY
+from ..sandbox import PROXY_READY, STOCK_VARIABLE
 from ..settings import Settings
 
 IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
@@ -39,7 +39,8 @@ QUESTION = {
     "suggestions": ["Hours"],
 }
 
-# Records each call, and touches key-variable-seen when its environment holds OPENROUTER_API_KEY. A call is slow
+# Records each call, and touches key-variable-seen when its environment holds OPENROUTER_API_KEY or a variable named
+# like a stock key (STOCK_..._API_KEY). A call is slow
 # while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its first two arguments joined by "-"
 # (like hold-network-create); it leaves held-<command> to show that it waits.
 # Images follow FAKE_IMAGES, which maps an image reference to {"id", "absent", "interviews"}; an image it does not
@@ -52,8 +53,9 @@ QUESTION = {
 # removes it.
 # A proxy follows the FAKE_PROXY plan. `docker create --interactive` takes `create_seconds`, then makes the
 # container: the file container-<name>, which `docker rm` deletes and `container inspect` looks for. `docker start`
-# fails without that container; otherwise it keeps its pid in pid-<name>, reads its secret from stdin and keeps
-# only its SHA-256 and whether the secret was also in its arguments or environment, in proxy-<name>.json. Then it
+# fails without that container; otherwise it keeps its pid in pid-<name>, reads its secrets from stdin, one per line,
+# and keeps only the first one's SHA-256, those of the others in `more` when there are any, and whether a secret was
+# also in its arguments or environment, in proxy-<name>.json. Then it
 # waits for the file `ready_hold` if the plan names one, says it is ready unless the plan stalls it, and runs until
 # the container is removed. Removing a proxy takes `rm_seconds` and fails the plan's `rm_failures` first times.
 FAKE_DOCKER = f"""#!{sys.executable}
@@ -64,7 +66,7 @@ args = sys.argv[1:]
 home = Path(os.environ["FAKE_DOCKER_DIR"])
 with (home / "calls.jsonl").open("a") as out:
     out.write(json.dumps(args) + "\\n")
-if "OPENROUTER_API_KEY" in os.environ:
+if any(name == "OPENROUTER_API_KEY" or name.startswith("STOCK_") and name.endswith("_API_KEY") for name in os.environ):
     (home / "key-variable-seen").touch()
 proxy_plan = json.loads(os.environ.get("FAKE_PROXY", "{{}}"))
 images = json.loads(os.environ.get("FAKE_IMAGES", "{{}}"))
@@ -120,9 +122,11 @@ elif args[0] == "start":
     if not container.exists():
         sys.exit("Error response from daemon: No such container: " + name)
     (home / ("pid-" + name)).write_text(str(os.getpid()))
-    secret = sys.stdin.readline().removesuffix("\\n")
-    exposed = secret != "" and any(secret in text for text in [*args, *os.environ.values()])
-    record = {{"sha256": hashlib.sha256(secret.encode()).hexdigest(), "exposed": exposed}}
+    secrets = sys.stdin.read().splitlines() or [""]
+    texts = [*args, *os.environ.values()]
+    exposed = any(secret != "" and any(secret in text for text in texts) for secret in secrets)
+    hashes = [hashlib.sha256(secret.encode()).hexdigest() for secret in secrets]
+    record = {{"sha256": hashes[0], "exposed": exposed}} | ({{"more": hashes[1:]}} if hashes[1:] else {{}})
     (home / ("proxy-" + name + ".json")).write_text(json.dumps(record))
     while "ready_hold" in proxy_plan and not (home / proxy_plan["ready_hold"]).exists():
         time.sleep(0.005)
@@ -296,6 +300,9 @@ class RunnerCase(unittest.TestCase):
         self.environment.setenv("FAKE_DOCKER_DIR", str(self.fake))
         # Never the operator's real key, even in a fake.
         self.environment.setenv("OPENROUTER_API_KEY", "runner-key")
+        # No stock unless a test sets its key.
+        for name in [name for name in os.environ if STOCK_VARIABLE.fullmatch(name)]:
+            self.environment.delenv(name)
         self.environment.setenv("FAKE_TURN", json.dumps({"files": {"/output/reply.json": QUESTION}}))
         self.environment.setenv("FAKE_BUILD", json.dumps({"files": {"/output/index.html": "<h1>Bakery</h1>"}}))
         self.log = self.enterContext(redirect_stdout(LogCapture()))
@@ -351,8 +358,8 @@ class RunnerCase(unittest.TestCase):
         return self.log.named(event).count({"event": event, **fields})
 
     def proxy_record(self, name: str) -> dict[str, object]:
-        """What the fake proxy `name` kept of the secret it read from stdin: its SHA-256 and whether it was
-        exposed."""
+        """What the fake proxy `name` kept of the secrets it read from stdin: the first one's SHA-256, the others' in
+        `more` when there are any, and whether one was exposed."""
         return json.loads((self.fake / f"proxy-{name}.json").read_text())
 
     def workload_runs(self, entrypoint: str) -> list[list[str]]:

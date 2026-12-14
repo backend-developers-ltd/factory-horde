@@ -528,6 +528,7 @@ class Builds:
                     ends - time.monotonic(),
                     build.stop,
                     build.api_key,
+                    stocks=True,
                 )
             finally:
                 follower.finish()

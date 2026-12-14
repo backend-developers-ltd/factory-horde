@@ -3,18 +3,21 @@
 import hashlib
 import json
 import os
+import shutil
 import threading
 import time
 import uuid
 
+from .. import sandbox as sandbox_module
 from ..app import Runner, RunnerBusy
-from ..sandbox import API_KEY_PROXY, ISOLATED_GATEWAY, NO_ICC, OPENROUTER_PROXY, RUNNER_PROXY
+from ..sandbox import API_KEY_PROXY, ISOLATED_GATEWAY, NO_ICC, OPENROUTER_PROXY, RUNNER_PROXY, STOCK_FOLDER, STOCKS
 from ..settings import Settings
 from .harness import IMAGE, QUESTION, RunnerCase, wait_for
 
 FACTORY = "/usr/local/bin/factory-horde-factory"
 KEY = "sk-ant-api03-dummy-customer-key"
 OPENROUTER_KEY = "sk-or-v1-dummy-openrouter-key"
+STOCK_KEY = "dummy-pixabay-key"
 
 
 def sha256(text: str) -> str:
@@ -83,6 +86,7 @@ class SandboxTests(RunnerCase):
         self.assertLess(calls.index(create), calls.index(["start", "--attach", "--interactive", sandbox.proxy]))
         self.assertEqual(create[create.index("--network") + 1], sandbox.egress)
         self.assertIn(f"{RUNNER_PROXY.caddyfile}:/etc/caddy/Caddyfile:ro", create)
+        self.assertFalse(any(STOCK_FOLDER in argument for argument in create))
         # Exactly one secret, the runner's key.
         self.assertTrue(create[-1].startswith(f"read -r {RUNNER_PROXY.variable} && export {RUNNER_PROXY.variable} &&"))
         self.assertIn(f"{{env.{RUNNER_PROXY.variable}}}", RUNNER_PROXY.caddyfile.read_text())
@@ -108,6 +112,7 @@ class SandboxTests(RunnerCase):
                 [run] = [call for call in self.workload_runs(FACTORY) if container in call]
                 self.assertEqual(create[create.index("--network") + 1], sandbox.egress)
                 self.assertIn(f"{kind.caddyfile}:/etc/caddy/Caddyfile:ro", create)
+                self.assertFalse(any(STOCK_FOLDER in argument for argument in create))
                 self.assertTrue(create[-1].startswith(f"read -r {kind.variable} && export {kind.variable} "))
                 self.assertIn(f"{{env.{kind.variable}}}", kind.caddyfile.read_text())
                 self.assertLess(calls.index(create), calls.index(start))
@@ -142,6 +147,87 @@ class SandboxTests(RunnerCase):
         for kind in (RUNNER_PROXY, API_KEY_PROXY):
             with self.subTest(kind.caddyfile.name):
                 self.assertNotIn("/v1/images", kind.caddyfile.read_text())
+
+    def test_with_a_stock_key_every_build_gets_a_proxy_of_its_own_with_the_stock_routes(self):
+        self.environment.setenv("STOCK_PIXABAY_API_KEY", f" {STOCK_KEY}\n")
+        self.start()
+        sandbox = self.runner.sandbox
+        self.assertEqual(self.log.named("runner_started")[-1]["stocks"], ["pixabay"])
+        # Without a key of the customer's, the proxy is of the shared one's kind, with the runner's key.
+        for key, kind, secret in [
+            (None, RUNNER_PROXY, "runner-key"),
+            (OPENROUTER_KEY, OPENROUTER_PROXY, OPENROUTER_KEY),
+        ]:
+            with self.subTest(kind.caddyfile.name):
+                build_id = self.build(api_key=key)
+                self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
+                container = sandbox.name("build", build_id)
+                proxy, network = f"{container}-proxy", f"{container}-net"
+                calls = self.calls()
+                [create] = [call for call in calls if call[0] == "create" and proxy in call]
+                self.assertIn(f"{kind.caddyfile}:/etc/caddy/Caddyfile:ro", create)
+                self.assertIn(f"{STOCKS / 'pixabay.Caddyfile'}:{STOCK_FOLDER}/pixabay.Caddyfile:ro", create)
+                reads = f"read -r {kind.variable} && read -r STOCK_PIXABAY_API_KEY && export {kind.variable} "
+                self.assertTrue(create[-1].startswith(reads))
+                record = {"sha256": sha256(secret), "exposed": False, "more": [sha256(STOCK_KEY)]}
+                self.assertEqual(self.proxy_record(proxy), record)
+                self.assertIn(["network", "connect", "--alias", "inference-proxy", network, proxy], calls)
+                self.assertTrue((self.fake / f"removed-{proxy}").exists())
+        # A turn stays behind the shared proxy, which has no stock.
+        self.take_turn(self.turn_path(), self.conversation())
+        turn_network = sandbox.name("turn", self.conversation_id, "net")
+        calls = self.calls()
+        self.assertIn(["network", "connect", "--alias", "inference-proxy", turn_network, sandbox.proxy], calls)
+        [shared] = [call for call in calls if call[0] == "create" and sandbox.proxy in call]
+        self.assertFalse(any(STOCK_FOLDER in argument for argument in shared))
+        self.assertEqual(self.proxy_record(sandbox.proxy), {"sha256": sha256("runner-key"), "exposed": False})
+        self.assertFalse(any(STOCK_KEY in argument for call in calls for argument in call))
+        self.assertFalse((self.fake / "key-variable-seen").exists())
+        self.assertNotIn(STOCK_KEY, self.log.getvalue())
+
+    def test_without_a_stock_key_a_build_has_no_stock_and_no_proxy_of_its_own(self):
+        self.environment.setenv("STOCK_PIXABAY_API_KEY", " ")
+        self.start()
+        self.assertEqual(self.log.named("runner_started")[-1]["stocks"], [])
+        build_id = self.build()
+        self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
+        calls = self.calls()
+        self.assertFalse(any(STOCK_FOLDER in argument for call in calls for argument in call))
+        self.assertEqual([call for call in calls if call[0] == "start" and self.runner.sandbox.proxy not in call], [])
+
+    def test_a_build_gets_every_stock_the_runner_has(self):
+        stocks = self.root / "stocks"
+        stocks.mkdir()
+        shutil.copy(STOCKS / "pixabay.Caddyfile", stocks)
+        (stocks / "other-stock.Caddyfile").write_text("")
+        self.environment.setattr(sandbox_module, "STOCKS", stocks)
+        self.environment.setenv("STOCK_PIXABAY_API_KEY", STOCK_KEY)
+        self.environment.setenv("STOCK_OTHER_STOCK_API_KEY", "dummy-other-key")
+        self.start()
+        self.assertEqual(self.log.named("runner_started")[-1]["stocks"], ["other-stock", "pixabay"])
+        build_id = self.build()
+        self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
+        proxy = self.runner.sandbox.name("build", build_id, "proxy")
+        [create] = [call for call in self.calls() if call[0] == "create" and proxy in call]
+        for provider in ("other-stock", "pixabay"):
+            self.assertIn(f"{stocks / provider}.Caddyfile:{STOCK_FOLDER}/{provider}.Caddyfile:ro", create)
+        reads = "read -r OPENROUTER_API_KEY && read -r STOCK_OTHER_STOCK_API_KEY && read -r STOCK_PIXABAY_API_KEY && "
+        self.assertTrue(create[-1].startswith(reads))
+        record = {
+            "sha256": sha256("runner-key"),
+            "exposed": False,
+            "more": [sha256("dummy-other-key"), sha256(STOCK_KEY)],
+        }
+        self.assertEqual(self.proxy_record(proxy), record)
+        self.assertFalse((self.fake / "key-variable-seen").exists())
+
+    def test_every_proxy_imports_the_stock_files_mounted_into_it(self):
+        line = f"\timport {STOCK_FOLDER}/*.Caddyfile\n"
+        for kind in (RUNNER_PROXY, API_KEY_PROXY, OPENROUTER_PROXY):
+            with self.subTest(kind.caddyfile.name):
+                text = kind.caddyfile.read_text()
+                self.assertLess(text.index(line), text.index("\thandle {\n\t\trespond 404"))
+        self.assertIn("{env.STOCK_PIXABAY_API_KEY}", (STOCKS / "pixabay.Caddyfile").read_text())
 
     def test_build_without_a_key_uses_the_shared_proxy(self):
         self.start()

@@ -95,6 +95,34 @@ class BuildTests(RunnerCase):
         answer = self.call("GET", f"/builds/{build_id}")
         self.assertEqual(answer, (200, {"status": "completed", "factory": {}, "progress": []}))
 
+    def test_nothing_about_stocks_is_in_the_api(self):
+        old = str(uuid.uuid4())
+        folder = self.root / "data" / "builds" / old
+        folder.mkdir(parents=True)
+        # Saved by a runner whose builds had a stock field.
+        record: dict[str, object] = {
+            "id": old,
+            "specification_sha256": "0",
+            "status": "completed",
+            "factory": {},
+            "stock": "pixabay",
+        }
+        (folder / "status.json").write_text(json.dumps(record))
+        self.environment.setenv("STOCK_PIXABAY_API_KEY", "dummy-pixabay-key")
+        self.start()
+        self.assertEqual(self.call("GET", f"/builds/{old}")[1], {"status": "completed", "factory": {}, "progress": []})
+        build_id = str(uuid.uuid4())
+        body = {"specification": "# Bakery\n", "stock": {"provider": "pixabay", "api_key": "dummy-customer-stock-key"}}
+        status, view = self.call("PUT", f"/builds/{build_id}", body)
+        self.assertEqual(status, 202)
+        self.assertNotIn("stock", self.wait_until_finished(build_id))
+        self.assertNotIn("stock", view)
+        self.assertNotIn("stock", json.loads((self.root / "data" / "builds" / build_id / "status.json").read_text()))
+        self.assertNotIn("dummy-customer-stock-key", json.dumps(self.calls()))
+        [started] = self.log.named("build_started")
+        self.assertEqual(started, {"event": "build_started", "build": build_id, "paid_by": "runner"})
+        self.assertEqual(self.call("GET", "/stocks")[0], 404)
+
     def test_build_whose_worker_cannot_start_fails_and_drops_its_key(self):
         refused: list[Build] = []
 
