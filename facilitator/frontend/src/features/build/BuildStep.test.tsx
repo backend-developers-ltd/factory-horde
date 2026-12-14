@@ -104,6 +104,26 @@ describe("step 6: build and download", () => {
     expect(heading.closest("[aria-live]")).toHaveAttribute("aria-live", "polite");
   });
 
+  test.for<[string, () => Build, string | null]>([
+    ["running", () => buildFixture({ status: "running" }), "production-line production-line--working"],
+    ["waiting", () => buildFixture({ status: "waiting" }), "production-line"],
+    ["completed", () => completedBuildFixture(), null],
+    ["failed", () => buildFixture({ status: "failed", error: "Out of credit." }), null],
+  ])("shows the production line of a %s build as it is", async ([, build, scene], { api }) => {
+    api.serveWizard(catalogFixture(), buildProject(build()));
+
+    renderApp();
+
+    const heading = await screen.findByRole("heading", { level: 1 });
+    const line = document.querySelector(".production-line");
+    expect(line?.className ?? null).toBe(scene);
+    if (line) {
+      expect(line).toHaveAttribute("aria-hidden", "true");
+      expect(line.closest("[aria-live]")).toBeNull();
+      expect(heading.closest("[aria-live]")?.nextElementSibling).toBe(line);
+    }
+  });
+
   test.for<[string, Partial<Build>, ReturnType<typeof runningBuildSummary>]>([
     [
       "without progress or a time limit",

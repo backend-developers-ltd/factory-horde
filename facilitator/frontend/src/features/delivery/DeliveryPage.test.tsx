@@ -26,6 +26,15 @@ describe("delivery page", () => {
     expect(screen.queryByText(/Step \d of 6/)).not.toBeInTheDocument();
   });
 
+  test("shows the working production line of a running build", async ({ api }) => {
+    api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(buildFixture({ status: "running" })));
+
+    renderApp(PATH);
+
+    await screen.findByRole("heading", { level: 1, name: "Your app is being built" });
+    expect(document.querySelector(".production-line")).toHaveClass("production-line--working");
+  });
+
   test("lets anyone with the link download the app and read how to run it", async ({ api }) => {
     api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(completedBuildFixture()));
 
