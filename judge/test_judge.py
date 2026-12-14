@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import shutil
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -142,8 +142,15 @@ def budget(directories: Directories, remaining: timedelta) -> None:
     (channel / "budget.json").write_text(json.dumps({"protocol_version": 1, "sandbox_deadline": deadline}))
 
 
-def policy(inputs: Path, criteria: list[str], mode: str = "review", weights: object = None) -> None:
-    frozen: dict[str, object] = {"protocol_version": 1, "mode": mode, "requirements": criteria}
+def policy(
+    inputs: Path,
+    criteria: list[str],
+    mode: str = "review",
+    weights: object = None,
+    extra: Mapping[str, object] | None = None,
+) -> None:
+    """Freeze an evaluation policy; extra fields such as checks and category_weights are written as given."""
+    frozen: dict[str, object] = {"protocol_version": 1, "mode": mode, "requirements": criteria, **(extra or {})}
     if weights is not None:
         frozen["weights"] = weights
     (inputs / "evaluation.json").write_text(json.dumps(frozen))
@@ -645,6 +652,65 @@ def test_weights_change_the_score(directories: Directories) -> None:
     assert load(directories[2] / "report.json")["score"] == load(directories[2] / "review.json")["score"] == 0.75
 
 
+def test_task_without_checks_scores_one_functional_category(directories: Directories) -> None:
+    policy(directories[0], ["Add", "Remove"], weights=[3, 1])
+    assert run_judge(directories, FakeModel(decision(), reply("met", "unmet"))) == 0
+    report = load(directories[2] / "report.json")
+    assert report["score"] == 0.75 and report["categories"] == {"functional": 0.75}
+    assert load(directories[2] / "review.json")["categories"] == [
+        {"name": "functional", "check": None, "weight": 1, "requirements": [1, 2], "score": 0.75}
+    ]
+
+
+def test_fixture_and_failed_reports_have_no_categories(directories: Directories) -> None:
+    policy(directories[0], ["Print greeting"], "fixture", extra={"checks": ["visual-v1"]})
+    assert run_judge(directories, FakeModel()) == 0
+    assert "categories" not in load(directories[2] / "report.json")
+    for path in directories[2].iterdir():
+        path.unlink()
+    policy(directories[0], ["Add"])
+    assert run_judge(directories, FakeModel(*[ReviewError("overloaded")] * judge.MODEL_ATTEMPTS)) == 75
+    assert "categories" not in load(directories[2] / "report.json")
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ({"checks": ["visual-v2"]}, "Unknown check: visual-v2"),
+        ({"checks": ["visual-v1", "visual-v1"]}, "Repeated check: visual-v1"),
+        ({"checks": "visual-v1"}, "Invalid frozen checks"),
+        ({"checks": ["visual-v1"], "category_weights": {"imagry": 2}}, "Unknown category in category_weights: imagry"),
+        ({"category_weights": {"layout": 2}}, "Unknown category in category_weights: layout"),
+        ({"checks": ["visual-v1"], "category_weights": {"render": 0}}, "Invalid category weight: render"),
+        ({"category_weights": {"functional": 1001}}, "Invalid category weight: functional"),
+        ({"category_weights": {"functional": True}}, "Invalid category weight: functional"),
+        ({"category_weights": [1]}, "Invalid category weights"),
+    ],
+)
+def test_invalid_checks_or_category_weights_make_the_review_unavailable(
+    directories: Directories, extra: dict[str, object], message: str
+) -> None:
+    policy(directories[0], ["Add"], extra=extra)
+    model = FakeModel()
+    assert run_judge(directories, model) == 75 and model.calls == []
+    assert message in cast(str, load(directories[2] / "report.json")["failure"])
+
+
+def test_checks_sharing_a_category_name_are_refused(directories: Directories) -> None:
+    policy(directories[0], ["Add"], extra={"checks": ["visual-v1", "visual-v2"]})
+    with pytest.raises(ReviewError, match="Category render of visual-v2 is already scored"):
+        judge.evaluation_policy(directories[0], b"", lambda _: judge.check_categories("visual-v1"))
+
+
+@pytest.mark.parametrize("categories", [{}, {"functional": 1.5}, {"functional": "1"}, [0.5]])
+def test_existing_report_with_invalid_categories_is_refused(directories: Directories, categories: object) -> None:
+    assert run_judge(directories, FakeModel(decision(), reply("met"))) == 0
+    report = load(directories[2] / "report.json")
+    (directories[2] / "report.json").write_text(json.dumps({**report, "categories": categories}))
+    with pytest.raises(ValueError, match="categories"):
+        run_judge(directories, FakeModel())
+
+
 @pytest.mark.parametrize("weights", [[1], [1, 0], [1, 1.5], [1, 1001], [1, True], "x"])
 def test_invalid_weights_make_the_review_unavailable(directories: Directories, weights: object) -> None:
     policy(directories[0], ["Add", "Remove"], weights=weights)
@@ -865,9 +931,10 @@ RENDERED: dict[str, object] = {
 # Question ids come from the packaged rubric, so the tests survive the selection of Task 4.
 LAYOUT, FINISH, IMAGERY = ([item["id"] for item in judge.rubric()[name]] for name in ("layout", "finish", "imagery"))
 QUESTIONS = LAYOUT + FINISH
+EVERY_QUESTION = QUESTIONS + IMAGERY
 
 
-def answers(*no: str, ids: Sequence[str] = QUESTIONS) -> dict[str, object]:
+def answers(*no: str, ids: Sequence[str] = EVERY_QUESTION) -> dict[str, object]:
     """A checklist reply answering yes to every given question except the named ones."""
     return {
         "structured_output": {
@@ -883,18 +950,24 @@ def test_packaged_definition_keeps_the_rubric_interface() -> None:
     assert [q["id"] for q in judge.rubric()["layout"]] == ["L1", "L2", "L3", "L4"]
 
 
-def test_visual_tags_select_packaged_criteria() -> None:
-    criteria = ["Shows hours", "[visual-v1:render] Renders cleanly", "[visual-v1:layout] Orderly"]
-    assert judge.visual_criteria(criteria) == {2: "render", 3: "layout"}
-    for bad in ("[visual-v2:render] x", "[visual-v1:sparkle] x"):
-        with pytest.raises(ReviewError, match="Unsupported visual criterion"):
-            judge.visual_criteria([bad])
-    with pytest.raises(ReviewError, match="Unsupported visual criterion"):
-        judge.visual_criteria(["[visual-v1:layout] a", "[visual-v1:layout] b"])
+def test_checked_policy_numbers_check_criteria_after_the_written_ones(directories: Directories) -> None:
+    policy(
+        directories[0], ["Shows hours"], weights=[2], extra={"checks": ["visual-v1"], "category_weights": {"layout": 3}}
+    )
+    frozen = judge.evaluation_policy(directories[0], b"")
+    texts = [cast(str, c["criterion"]) for c in judge.check_categories("visual-v1")]
+    assert frozen.criteria == ("Shows hours", *texts) and frozen.written == (1,) and frozen.checks == ("visual-v1",)
+    assert [(c.name, c.check, c.weight, c.ids) for c in frozen.categories] == [
+        ("functional", None, 1, (1,)),
+        ("render", "visual-v1", 1, (2,)),
+        ("layout", "visual-v1", 3, (3,)),
+        ("finish", "visual-v1", 1, (4,)),
+        ("imagery", "visual-v1", 1, (5,)),
+    ]
 
 
 def test_checklist_is_asked_with_its_own_schema_and_fixed_screenshots() -> None:
-    model = FakeModel(answers(LAYOUT[1]))
+    model = FakeModel(answers(LAYOUT[1], ids=QUESTIONS))
     shots = [Screenshot("step-2", b"A"), Screenshot("step-3", b"B"), Screenshot("step-4", b"C")]
     got, models = judge.ask_checklist(model, "sonnet", b"A bakery site", shots, ["layout", "finish"])
     assert got == {q: q != LAYOUT[1] for q in QUESTIONS} and models == ["claude-test-1"]
@@ -931,7 +1004,10 @@ def test_verdict_rules_combine_script_findings_and_majorities() -> None:
     assert IMAGERY[-1] in clean["imagery"][1]
     flawed = {**RENDERED, "defects": ["overflow"], "overflow": {"1280": False, "390": True, "768": True}}
     capped = judge.visual_verdicts(names, flawed, majority)
-    assert capped["render"][0] == "partial" and capped["layout"][0] == "partial" and "overflow" in capped["layout"][1]
+    assert capped["render"][0] == "partial" and capped["layout"] == (
+        "partial",
+        "visual-v1 checklist: 4 of 4 hold; capped by C1",
+    )
     # Overlapping text is visible in the screenshots, so it lowers render only; tablet overflow does not cap either.
     overlapping = {**RENDERED, "defects": ["overlap"], "overlaps": {"1280": 0, "390": 2}}
     assert judge.visual_verdicts(names, overlapping, majority)["layout"][0] == "met"
@@ -952,7 +1028,7 @@ def test_verdict_rules_combine_script_findings_and_majorities() -> None:
         "imagery": {"present": False, "candidates": 0, "broken": 1, "distorted": 0},
     }
     worse = judge.visual_verdicts(names, two, majority)
-    assert worse["render"][0] == "unmet" and worse["imagery"][0] == "unmet"
+    assert worse["render"][0] == "unmet" and worse["imagery"] == ("unmet", "visual-v1 audit: P1 not met")
     weak = judge.visual_verdicts(["finish"], RENDERED, majority | {q: False for q in FINISH[1:]})
     assert weak["finish"][0] == "unmet"
     half = judge.visual_verdicts(["finish"], RENDERED, majority | {q: False for q in FINISH[len(FINISH) // 2 :]})
@@ -964,17 +1040,38 @@ def test_verdict_rules_combine_script_findings_and_majorities() -> None:
 
 
 def test_visual_reasons_name_questions_and_findings_only() -> None:
-    model = FakeModel(*[answers(FINISH[0]) for _ in range(3)])
+    model = FakeModel(*[answers(FINISH[0], ids=QUESTIONS) for _ in range(3)])
     taken = [judge.ask_checklist(model, "sonnet", b"brief", [], ["layout", "finish"])[0] for _ in range(3)]
     majority = judge.checklist_majority(taken)
     flawed = {**RENDERED, "defects": ["contrast"], "overflow": {"1280": False, "390": True, "768": False}}
     reasons = [reason for _, reason in judge.visual_verdicts(["render", "layout", "finish"], flawed, majority).values()]
     assert reasons == [
-        "visual-v1 audit: defects contrast",
-        f"visual-v1 checklist: {len(LAYOUT)} of {len(LAYOUT)} hold; capped by mobile overflow",
+        "visual-v1 audit: R5 fail (contrast)",
+        f"visual-v1 checklist: {len(LAYOUT)} of {len(LAYOUT)} hold; capped by C1",
         f"visual-v1 checklist: {len(FINISH) - 1} of {len(FINISH)} hold; not {FINISH[0]}",
     ]
     assert not any("seen" in reason for reason in reasons)
+    assert judge.visual_verdicts(["render"], RENDERED, majority)["render"] == (
+        "met",
+        "visual-v1 audit: every rule holds",
+    )
+
+
+def test_rule_outcomes_and_reasons_name_the_definition_ids() -> None:
+    audit = {**RENDERED, "defects": ["overflow", "small_text"], "overflow": {"1280": False, "390": True, "768": False}}
+    majority = dict.fromkeys(EVERY_QUESTION, True)
+    verdicts = judge.visual_verdicts(["render", "layout", "finish", "imagery"], audit, majority)
+    assert verdicts["render"] == ("unmet", "visual-v1 audit: R2, R4 fail (overflow, small_text)")
+    assert verdicts["layout"] == ("partial", "visual-v1 checklist: 4 of 4 hold; capped by C1")
+    assert judge.visual_outcomes(audit) == {
+        "R1": True, "R2": False, "R3": True, "R4": False, "R5": True, "C1": False, "P1": True, "C2": True,
+    }  # fmt: skip
+    assert judge.visual_outcomes(ABSENT) == {}
+
+
+def test_an_audit_finding_without_a_rule_makes_the_review_unavailable() -> None:
+    with pytest.raises(ReviewError, match="unknown finding: flicker"):
+        judge.visual_outcomes({**RENDERED, "defects": ["flicker"]})
 
 
 def test_call_model_passes_the_given_schema(claude: FakeClaude) -> None:
@@ -991,14 +1088,20 @@ def test_call_model_defaults_to_the_step_schema(claude: FakeClaude) -> None:
     assert command[command.index("--json-schema") + 1] == json.dumps(judge.STEP_SCHEMA)
 
 
-VISUAL_TASK = [
-    "Shows hours",
-    "[visual-v1:render] Renders cleanly",
-    "[visual-v1:layout] Orderly",
-    "[visual-v1:finish] Finished",
-]
+VISUAL_TASK = ["Shows hours"]
+CRITERIA = [cast(str, category["criterion"]) for category in judge.check_categories("visual-v1")]
 ABSENT: dict[str, object] = {"routine": "visual-v1", "site": None, "rendered": False, "defects": []}
 HOURS: dict[str, object] = {"id": 1, "verdict": "met", "reason": "why", "evidence": "observed", "check_ids": ["step-5"]}
+
+
+def checked_policy(directories: Directories, criteria: list[str] = VISUAL_TASK, **extra: object) -> None:
+    """Freeze a task that lists the visual-v1 check."""
+    policy(directories[0], criteria, extra={"checks": ["visual-v1"], **extra})
+
+
+def assessed(index: int, verdict: str, step: str = "step-5") -> dict[str, object]:
+    """The agent's verdict on one written requirement, citing the given observed step."""
+    return {**HOURS, "id": index, "verdict": verdict, "check_ids": [step]}
 
 
 def audit_runner(
@@ -1026,8 +1129,8 @@ def verdicts(directories: Directories) -> list[str]:
     return [item["verdict"] for item in review]
 
 
-def test_tagged_criteria_are_graded_by_the_fixed_routine(directories: Directories) -> None:
-    policy(directories[0], VISUAL_TASK)
+def test_check_criteria_are_graded_by_the_fixed_routine(directories: Directories) -> None:
+    checked_policy(directories)
     model = FakeModel(
         answers(),
         answers(),
@@ -1041,14 +1144,18 @@ def test_tagged_criteria_are_graded_by_the_fixed_routine(directories: Directorie
     assert run_judge(directories, model, sandbox) == 0
     report = directories[2]
     review = load(report / "review.json")
-    assert verdicts(directories) == ["met", "met", "met", "met"]
-    assert [item["requirement"] for item in cast(list[dict[str, str]], review["requirements"])] == VISUAL_TASK
+    assert verdicts(directories) == ["met"] * 5
+    assert [
+        item["requirement"] for item in cast(list[dict[str, str]], review["requirements"])
+    ] == VISUAL_TASK + CRITERIA
     assert [load(report / f"step-{n}.decision.json")["resolved_models"] for n in range(1, 5)] == [[], [], [], []]
     assert sandbox.requests[0][0]["argv"] == judge.AUDIT_ARGV
     views = [cast(dict[str, dict[str, str]], request)["view"]["path"] for request, _ in sandbox.requests[1:4]]
     assert views == ["/tmp/visual/desktop-top.png", "/tmp/visual/mobile-top.png", "/tmp/visual/desktop-second.png"]
     assert len(list(report.glob("visual-sample-*.json"))) == 5
-    assert load(report / "visual.json")["routine"] == "visual-v1"
+    graded = load(report / "visual.json")
+    assert graded["routine"] == "visual-v1"
+    assert graded["outcomes"] == {key: True for key in ("R1", "R2", "R3", "R4", "R5", "C1", "P1", "C2")}
     assert [[shot.step for shot in shown] for shown in model.screenshots[:5]] == [["step-2", "step-3", "step-4"]] * 5
     instructions, agent_data = model.calls[5]
     shown_criteria = json.loads(agent_data.split("BEGIN criteria.json\n")[1].split("\n")[0])
@@ -1058,44 +1165,72 @@ def test_tagged_criteria_are_graded_by_the_fixed_routine(directories: Directorie
     assert review["resolved_models"] == load(report / "execution.json")["resolved_models"] == ["claude-test-1"]
 
 
-def test_majority_of_samples_decides_a_question(directories: Directories) -> None:
-    policy(directories[0], VISUAL_TASK[1:])
-    model = FakeModel(answers(LAYOUT[1]), answers(LAYOUT[1]), answers(LAYOUT[1]), answers(), answers())
+def test_categories_score_the_weighted_mean(directories: Directories, capsys: pytest.CaptureFixture[str]) -> None:
+    checked_policy(directories, ["Shows hours", "Shows address"], category_weights={"functional": 3})
+    model = FakeModel(
+        answers(LAYOUT[1]),
+        answers(LAYOUT[1]),
+        answers(LAYOUT[1]),
+        answers(),
+        answers(),
+        decision(),
+        decision("finish", requirements=[assessed(1, "met"), assessed(2, "unmet")]),
+    )
     assert run_judge(directories, model, audit_runner(directories, RENDERED)) == 0
-    review = cast(list[dict[str, str]], load(directories[2] / "review.json")["requirements"])
-    assert verdicts(directories) == ["met", "partial", "met"] and LAYOUT[1] in review[1]["reason"]
-    # A task with only tagged criteria ends with the controller's own finish and no agent decision.
-    assert model.replies == [] and len(model.calls) == 5
-    finish = load(directories[2] / "step-5.decision.json")
-    assert judge.as_object(finish["decision"])["kind"] == "finish" and finish["resolved_models"] == []
-    assert not (directories[2] / "step-6.decision.json").exists()
+    review = load(directories[2] / "review.json")
+    categories = cast(list[dict[str, object]], review["categories"])
+    assert [(c["name"], c["check"], c["weight"], c["requirements"], c["score"]) for c in categories] == [
+        ("functional", None, 3, [1, 2], 0.5),
+        ("render", "visual-v1", 1, [3], 1.0),
+        ("layout", "visual-v1", 1, [4], 0.5),
+        ("finish", "visual-v1", 1, [5], 1.0),
+        ("imagery", "visual-v1", 1, [6], 1.0),
+    ]
+    assert review["score"] == (3 * 0.5 + 1 + 0.5 + 1 + 1) / 7
+    report = load(directories[2] / "report.json")
+    scores = {"functional": 0.5, "render": 1.0, "layout": 0.5, "finish": 1.0, "imagery": 1.0}
+    assert report["categories"] == scores and report["score"] == review["score"]
+    logged = [json.loads(line) for line in capsys.readouterr().out.splitlines() if "judge_reviewed" in line]
+    assert [event["categories"] for event in logged] == [scores]
+
+
+def test_written_weights_apply_within_the_functional_category(directories: Directories) -> None:
+    checked_policy(directories, ["Shows hours", "Shows address"], weights=[3, 1])
+    model = FakeModel(
+        answers(LAYOUT[1]),
+        answers(LAYOUT[1]),
+        answers(LAYOUT[1]),
+        answers(),
+        answers(),
+        decision(),
+        decision("finish", requirements=[assessed(1, "met"), assessed(2, "unmet")]),
+    )
+    assert run_judge(directories, model, audit_runner(directories, RENDERED)) == 0
+    assert verdicts(directories) == ["met", "unmet", "met", "partial", "met", "met"]
+    assert load(directories[2] / "report.json")["score"] == (0.75 + 1 + 0.5 + 1 + 1) / 5
 
 
 def test_site_that_does_not_render_is_unmet_without_checklist(directories: Directories) -> None:
-    policy(directories[0], VISUAL_TASK[1:])
-    model = FakeModel()
+    checked_policy(directories)
+    model = FakeModel(decision(), decision("finish", requirements=[assessed(1, "unmet", "step-2")]))
     sandbox = audit_runner(directories, ABSENT)
     assert run_judge(directories, model, sandbox) == 0
-    assert load(directories[2] / "report.json")["score"] == 0.0 and model.calls == []
-    assert len(sandbox.requests) == 1 and not list(directories[2].glob("visual-sample-*.json"))
-
-
-def test_agent_continues_after_a_site_that_does_not_render(directories: Directories) -> None:
-    policy(directories[0], VISUAL_TASK)
-    hours = {**HOURS, "verdict": "unmet", "check_ids": ["step-2"]}
-    model = FakeModel(decision(), decision("finish", requirements=[hours]))
-    assert run_judge(directories, model, audit_runner(directories, ABSENT)) == 0
-    assert verdicts(directories) == ["unmet"] * 4 and model.screenshots == [[], []]
+    assert verdicts(directories) == ["unmet"] * 5 and model.screenshots == [[], []]
+    assert load(directories[2] / "report.json")["score"] == 0.0
+    assert len(sandbox.requests) == 2 and not list(directories[2].glob("visual-sample-*.json"))
+    assert load(directories[2] / "visual.json")["outcomes"] == {}
 
 
 @pytest.mark.parametrize("exit_code", [124, 137])
 def test_audit_time_bound_is_a_site_defect(directories: Directories, exit_code: int) -> None:
-    policy(directories[0], VISUAL_TASK[1:])
-    model = FakeModel()
+    checked_policy(directories)
+    model = FakeModel(decision(), decision("finish", requirements=[assessed(1, "met", "step-2")]))
     assert run_judge(directories, model, audit_runner(directories, {}, exit_code=exit_code)) == 0
-    assert load(directories[2] / "report.json")["score"] == 0.0 and model.calls == []
+    assert load(directories[2] / "report.json")["categories"] == {
+        "functional": 1.0, "render": 0.0, "layout": 0.0, "finish": 0.0, "imagery": 0.0,
+    }  # fmt: skip
     review = cast(list[dict[str, str]], load(directories[2] / "review.json")["requirements"])
-    assert all("time bound" in item["reason"] for item in review)
+    assert all("time bound" in item["reason"] for item in review[1:])
 
 
 @pytest.mark.parametrize(
@@ -1104,16 +1239,22 @@ def test_audit_time_bound_is_a_site_defect(directories: Directories, exit_code: 
     ids=["empty", "failed", "other-routine", "malformed"],
 )
 def test_failed_audit_makes_the_review_unavailable(directories: Directories, audit: dict[str, object]) -> None:
-    policy(directories[0], VISUAL_TASK)
+    checked_policy(directories)
     sandbox = audit_runner(directories, audit, exit_code=1 if audit is RENDERED else 0)
     assert run_judge(directories, FakeModel(), sandbox) == 75
     assert "Review unavailable: Visual audit" in str(load(directories[2] / "report.json")["failure"])
     assert len(sandbox.requests) == 1
 
 
-@pytest.mark.parametrize("task", [VISUAL_TASK, VISUAL_TASK[:2]], ids=["checklist", "render-only"])
-def test_missing_screenshot_makes_the_review_unavailable(directories: Directories, task: list[str]) -> None:
-    policy(directories[0], task)
+def test_unknown_audit_finding_makes_the_review_unavailable(directories: Directories) -> None:
+    checked_policy(directories)
+    model = FakeModel(*[answers()] * 5)
+    assert run_judge(directories, model, audit_runner(directories, {**RENDERED, "defects": ["flicker"]})) == 75
+    assert "unknown finding: flicker" in str(load(directories[2] / "report.json")["failure"])
+
+
+def test_missing_screenshot_makes_the_review_unavailable(directories: Directories) -> None:
+    checked_policy(directories)
     model = FakeModel()
     sandbox = audit_runner(directories, RENDERED, fail=lambda step: step == "step-3")
     assert run_judge(directories, model, sandbox) == 75
@@ -1122,20 +1263,22 @@ def test_missing_screenshot_makes_the_review_unavailable(directories: Directorie
 
 
 def test_interrupted_grading_keeps_its_samples(directories: Directories) -> None:
-    policy(directories[0], VISUAL_TASK[1:])
+    checked_policy(directories)
     sandbox = audit_runner(directories, RENDERED)
     with pytest.raises(OSError, match="interrupted"):
         run_judge(directories, FakeModel(answers(), answers(), OSError("interrupted")), sandbox)
     assert len(list(directories[2].glob("visual-sample-*.json"))) == 2
     assert not (directories[2] / "visual.json").exists()
-    model = FakeModel(answers(), answers(LAYOUT[0]), answers(LAYOUT[0]))
+    model = FakeModel(
+        answers(), answers(LAYOUT[0]), answers(LAYOUT[0]), decision(), decision("finish", requirements=[HOURS])
+    )
     assert run_judge(directories, model, sandbox) == 0
-    assert len(model.calls) == 3 and len(sandbox.requests) == 4
-    assert verdicts(directories) == ["met", "met", "met"]
+    assert len(model.calls) == 5 and len(sandbox.requests) == 5
+    assert verdicts(directories) == ["met"] * 5
 
 
 def test_interrupted_agent_decision_does_not_repeat_the_routine(directories: Directories) -> None:
-    policy(directories[0], VISUAL_TASK)
+    checked_policy(directories)
     sandbox = audit_runner(directories, RENDERED)
     with pytest.raises(OSError, match="interrupted"):
         run_judge(directories, FakeModel(*[answers()] * 5, decision(), OSError("interrupted")), sandbox)
@@ -1148,7 +1291,7 @@ def test_interrupted_agent_decision_does_not_repeat_the_routine(directories: Dir
 
 
 def test_interrupted_fixed_step_is_resumed_without_asking_the_model(directories: Directories) -> None:
-    policy(directories[0], VISUAL_TASK[1:])
+    checked_policy(directories)
 
     def lost_view(command: dict[str, object]) -> dict[str, object]:
         if command["id"] == "step-3":
@@ -1161,27 +1304,64 @@ def test_interrupted_fixed_step_is_resumed_without_asking_the_model(directories:
     assert (directories[2] / "step-3.decision.json").exists()
     assert not (directories[2] / "step-3.observation.json").exists()
     sandbox = audit_runner(directories, RENDERED)
-    model = FakeModel(*[answers()] * 5)
+    model = FakeModel(*[answers()] * 5, decision(), decision("finish", requirements=[HOURS]))
     assert run_judge(directories, model, sandbox) == 0
-    # The audit and the first view keep their captures; only the unanswered view and the last one are sent.
-    assert [(command["id"], index) for command, index in sandbox.requests] == [("step-3", 3), ("step-4", 4)]
-    assert len(model.calls) == 5
+    # The audit and the first view keep their captures; only the unanswered view, the last one and the agent's run.
+    assert [(command["id"], index) for command, index in sandbox.requests] == [
+        ("step-3", 3),
+        ("step-4", 4),
+        ("step-5", 5),
+    ]
+    assert len(model.calls) == 7
 
 
-@pytest.mark.parametrize("damage", ["decision", "sample", "graded"])
+def test_review_resumed_from_its_record_keeps_the_categories(directories: Directories) -> None:
+    checked_policy(directories)
+    sandbox = audit_runner(directories, RENDERED)
+    model = FakeModel(*[answers()] * 5, decision(), decision("finish", requirements=[HOURS]))
+    assert run_judge(directories, model, sandbox) == 0
+    first = load(directories[2] / "report.json")
+    # The state an interruption leaves between the durable review and the report.
+    (directories[2] / "report.json").unlink()
+    again = FakeModel()
+    assert run_judge(directories, again, sandbox) == 0 and again.calls == []
+    assert load(directories[2] / "report.json") == first
+
+
+@pytest.mark.parametrize("damage", ["changed", "missing"])
+def test_review_record_with_other_categories_is_unavailable(directories: Directories, damage: str) -> None:
+    checked_policy(directories)
+    sandbox = audit_runner(directories, RENDERED)
+    model = FakeModel(*[answers()] * 5, decision(), decision("finish", requirements=[HOURS]))
+    assert run_judge(directories, model, sandbox) == 0
+    (directories[2] / "report.json").unlink()
+    path = directories[2] / "review.json"
+    record = load(path)
+    if damage == "changed":
+        cast(list[dict[str, object]], record["categories"])[1]["weight"] = 2
+    else:
+        record.pop("categories")
+    path.write_text(json.dumps(record))
+    assert run_judge(directories, FakeModel(), sandbox) == 75
+    assert "Persisted review differs" in str(load(directories[2] / "report.json")["failure"])
+
+
+@pytest.mark.parametrize("damage", ["decision", "sample", "graded", "outcomes"])
 def test_altered_routine_records_are_unavailable(directories: Directories, damage: str) -> None:
-    policy(directories[0], VISUAL_TASK)
+    checked_policy(directories)
     sandbox = audit_runner(directories, RENDERED)
     with pytest.raises(OSError, match="interrupted"):
         run_judge(directories, FakeModel(*[answers()] * 5, OSError("interrupted")), sandbox)
-    name = {"decision": "step-2.decision.json", "sample": "visual-sample-3.json", "graded": "visual.json"}[damage]
+    name = {"decision": "step-2.decision.json", "sample": "visual-sample-3.json"}.get(damage, "visual.json")
     record = load(directories[2] / name)
     if damage == "decision":
         judge.as_object(record["decision"])["argv"] = ["/tmp/other.png"]
     elif damage == "sample":
         judge.as_object(record["answers"]).pop(LAYOUT[0])
-    else:
+    elif damage == "graded":
         record["majority"] = {}
+    else:
+        record["outcomes"] = {}
     (directories[2] / name).write_text(json.dumps(record))
     model = FakeModel()
     assert run_judge(directories, model, sandbox) == 75
@@ -1189,7 +1369,7 @@ def test_altered_routine_records_are_unavailable(directories: Directories, damag
 
 
 def test_spent_budget_before_the_audit_is_unavailable(directories: Directories) -> None:
-    policy(directories[0], VISUAL_TASK)
+    checked_policy(directories)
     budget(directories, timedelta(seconds=-1))
     sandbox = audit_runner(directories, RENDERED)
     assert run_judge(directories, FakeModel(), sandbox) == 75
@@ -1198,15 +1378,15 @@ def test_spent_budget_before_the_audit_is_unavailable(directories: Directories) 
 
 
 @pytest.mark.parametrize("ids", [(1, 2), (2,)], ids=["extra", "instead"])
-def test_agent_cannot_grade_a_tagged_criterion(directories: Directories, ids: tuple[int, ...]) -> None:
-    policy(directories[0], VISUAL_TASK)
+def test_agent_cannot_grade_a_check_criterion(directories: Directories, ids: tuple[int, ...]) -> None:
+    checked_policy(directories)
     items = [{**HOURS, "id": i} for i in ids]
     model = FakeModel(*[answers()] * 5, decision(), decision("finish", requirements=items))
     assert run_judge(directories, model, audit_runner(directories, RENDERED)) == 75
     assert "criterion" in str(load(directories[2] / "report.json")["failure"])
 
 
-def test_untagged_tasks_run_without_the_routine(directories: Directories) -> None:
+def test_tasks_without_checks_run_without_the_routine(directories: Directories) -> None:
     policy(directories[0], ["Add", "List"])
     sandbox = audit_runner(directories, RENDERED)
     model = FakeModel(decision(), reply("met", "met"))
@@ -1214,21 +1394,3 @@ def test_untagged_tasks_run_without_the_routine(directories: Directories) -> Non
     assert [command["argv"] for command, _ in sandbox.requests] == [["python", "-"]]
     assert judge.VISUAL_NOTE not in model.calls[0][0] and not (directories[2] / "visual.json").exists()
     assert load(directories[2] / "step-1.decision.json")["decision"] == decision()["structured_output"]
-
-
-def test_weights_follow_the_frozen_order_of_merged_verdicts(directories: Directories) -> None:
-    policy(directories[0], VISUAL_TASK, weights=[4, 1, 2, 1])
-    unmet = {**HOURS, "verdict": "unmet"}
-    model = FakeModel(
-        answers(LAYOUT[1]),
-        answers(LAYOUT[1]),
-        answers(LAYOUT[1]),
-        answers(),
-        answers(),
-        decision(),
-        decision("finish", requirements=[unmet]),
-    )
-    assert run_judge(directories, model, audit_runner(directories, RENDERED)) == 0
-    assert verdicts(directories) == ["unmet", "met", "partial", "met"]
-    # (4 * 0 + 1 * 1 + 2 * 0.5 + 1 * 1) / 8; the visual verdicts first would give 0.875.
-    assert load(directories[2] / "report.json")["score"] == 0.375

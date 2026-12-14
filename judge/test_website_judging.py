@@ -120,11 +120,8 @@ VISUAL_TASK = {
     "requirements": [
         "The home page names the bakery.",
         "The home page lists the opening hours.",
-        "[visual-v1:render] The site renders cleanly at desktop and mobile widths.",
-        "[visual-v1:layout] The page has a clear visual hierarchy and an orderly layout.",
-        "[visual-v1:finish] Colour, typography and component styling look finished.",
-        "[visual-v1:imagery] The page shows imagery of the bakery's products.",
     ],
+    "checks": ["visual-v1"],
 }
 
 
@@ -150,6 +147,8 @@ def open_session(
     (inputs / "task.json").write_text(json.dumps(manifest))
     (inputs / "specification.md").write_bytes(specification)
     evaluation = {"protocol_version": 1, "mode": "review", "requirements": task["requirements"]}
+    if "checks" in task:
+        evaluation["checks"] = task["checks"]
     (inputs / "evaluation.json").write_text(json.dumps(evaluation))
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://inference-proxy.invalid:8080")
     stop, failures = threading.Event(), list[BaseException]()
@@ -259,9 +258,11 @@ def test_fixed_routine_audits_and_views_in_the_real_sandbox(visual_session: Sess
     assert visual_session.evaluate(scripted) == 0
     review = json.loads((visual_session.report / "review.json").read_text())
     assert [item["verdict"] for item in review["requirements"]] == ["met"] * 6
-    assert review["requirements"][2]["reason"] == "visual-v1 audit: no defects"
+    assert review["requirements"][2]["reason"] == "visual-v1 audit: every rule holds"
+    assert [category["score"] for category in review["categories"]] == [1.0] * 5
     visual = json.loads((visual_session.report / "visual.json").read_text())
     assert visual["audit"]["defects"] == [] and visual["audit"]["imagery"]["present"] is True
+    assert set(visual["outcomes"].values()) == {True}
     images = [(visual_session.report / f"step-{number}.image.png").read_bytes() for number in (2, 3, 4)]
     assert all(image.startswith(PNG_SIGNATURE) for image in images)
     shown = [Screenshot(f"step-{number}", image) for number, image in zip((2, 3, 4), images, strict=True)]
