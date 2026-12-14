@@ -318,14 +318,14 @@ A task is judged only through what the judge can run in its networkless applicat
 }
 ```
 
-The task's score is the weighted mean of categories. `functional` is the written requirements: its score is `sum(weight × points) / sum(weights)` over them, with `weights` (one positive integer of at most 1000 per requirement, in the order of `requirements`; without it every requirement counts equally) and the verdict points met 1, partial 0.5, unmet 0. Each criterion of a listed check is a category of its own, scored by its verdict points. `category_weights` maps category names to a positive integer weight of at most 1000; categories it does not name weigh 1. The task's score is then `sum(category weight × category score) / sum(category weights)`. Without `checks`, only `functional` can be weighted. With `checks`, a name that is not a category of the task's checks is not caught at admission: it makes every evaluation of the round unavailable. A weights list of another length, a non-integer, zero, a value over 1000, a category name that is not lowercase words joined by hyphens, or weights without requirements make the task invalid. With equal category weights and `visual-v1`, one unmet requirement out of nine scores `(8/9 + 4) / 5 ≈ 0.978` and one failed `layout` question `(1 + 1 + 0.5 + 1 + 1) / 5 = 0.9`. This task counts its functional requirements as much as all four visual categories together:
+The task's score is the weighted mean of categories. `functional` is the written requirements: its score is `sum(weight × points) / sum(weights)` over them, with `weights` (one positive integer of at most 1000 per requirement, in the order of `requirements`; without it every requirement counts equally) and the verdict points met 1, partial 0.5, unmet 0. Each criterion of a listed check is a category of its own, scored by its verdict points. `category_weights` maps category names to a positive integer weight of at most 1000; categories it does not name weigh 1. The task's score is then `sum(category weight × category score) / sum(category weights)`. Without `checks`, only `functional` can be weighted. With `checks`, a name that is not a category of the task's checks is not caught at admission: it makes every evaluation of the round unavailable. A weights list of another length, a non-integer, zero, a value over 1000, a category name that is not lowercase words joined by hyphens, or weights without requirements make the task invalid. With equal category weights and `visual-v1`, one unmet requirement out of nine scores `(8/9 + 4) / 5 ≈ 0.978` and one failed `layout` question `(1 + 1 + 0.5 + 1 + 1) / 5 = 0.9`. Name every category in `category_weights`, also those that weigh 1, so that the file shows where each weight is set. This task counts its functional requirements as much as all four visual categories together:
 
 ```json
 {
   "specification": "Build a static website for a bakery ...",
   "requirements": ["Shows the opening hours", "Shows the address"],
   "checks": ["visual-v1"],
-  "category_weights": {"functional": 4}
+  "category_weights": {"functional": 4, "render": 1, "layout": 1, "finish": 1, "imagery": 1}
 }
 ```
 
