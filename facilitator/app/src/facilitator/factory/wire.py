@@ -94,6 +94,10 @@ def encode_build_request(specification: str, api_key: str, factory: Factory | No
     return _with_factory({"specification": specification, "api_key": api_key}, factory)
 
 
+def encode_change_request(request: str, base_id: str, api_key: str, factory: Factory | None) -> dict[str, Any]:
+    return _with_factory({"change": request, "base": base_id, "api_key": api_key}, factory)
+
+
 def encode_factory_request(image: str) -> dict[str, Any]:
     return {"image": image}
 
@@ -163,10 +167,15 @@ def decode_factory_readiness(document: object) -> FactoryReadiness:
         case FactoryReadinessStatus.PREPARING:
             return FactoryReadiness(status=FactoryReadinessStatus.PREPARING, interviews=None, error=None)
         case FactoryReadinessStatus.READY:
-            interviews = fields.get("interviews")
+            interviews, changes = fields.get("interviews"), fields.get("changes")
             if not isinstance(interviews, bool):
                 raise FactoryReplyError("factory readiness field 'interviews' must be true or false")
-            return FactoryReadiness(status=FactoryReadinessStatus.READY, interviews=interviews, error=None)
+            # a runner that does not say whether the image changes projects leaves it unknown
+            if changes is not None and not isinstance(changes, bool):
+                raise FactoryReplyError("factory readiness field 'changes' must be true or false")
+            return FactoryReadiness(
+                status=FactoryReadinessStatus.READY, interviews=interviews, error=None, changes=changes
+            )
         case FactoryReadinessStatus.FAILED:
             return FactoryReadiness(
                 status=FactoryReadinessStatus.FAILED,

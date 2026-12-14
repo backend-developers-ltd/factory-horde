@@ -10,11 +10,13 @@ import type {
   PaymentMethod,
   Plan,
   Project,
+  ProjectVersion,
   Scores,
 } from "../api/types";
 
 export const PROJECT_ID = "5b0c7a52-3f1e-4c55-9d3a-2a1f6f0e8c11";
 export const SHARE_TOKEN = "q3J8mXo2LrT5vYbN1sKdWfGh0aZcEuPi4lRjVnMwBxs";
+export const PRIVATE_TOKEN = "Zt7pQe2yWm9cK4rHs1bLvXa6uNdGj3oFi8kRgYw0TqE";
 
 /** The factory that runs the session's interview and builds: a made-up miner with a made-up image. */
 export const PIPELINE_FACTORY: BuildFactory = {
@@ -197,7 +199,11 @@ export function buildFixture(overrides: Partial<Build> = {}): Build {
     deadline: null,
     archive: null,
     run_instructions: null,
+    site_url: null,
     factory: PIPELINE_FACTORY,
+    version: null,
+    base_version: null,
+    change_request: null,
     ...overrides,
   };
 }
@@ -223,6 +229,24 @@ export function completedBuildFixture(overrides: Partial<Build> = {}): Build {
   });
 }
 
+/** A finished version of the bakery website, with its files and its site; the first one unless it names a change. */
+export function versionFixture(number: number, overrides: Partial<ProjectVersion> = {}): ProjectVersion {
+  return {
+    number,
+    share_token: `version-${String(number)}-share-token`,
+    change_request: null,
+    finished_at: "2026-12-03T10:52:00Z",
+    archive: {
+      filename: "maple-street-bakery.zip",
+      size_bytes: 2_400_000,
+      download_url: `/api/v0/builds/version-${String(number)}-share-token/archive/`,
+    },
+    site_url: `/api/v0/project/builds/version-${String(number)}/site/`,
+    current: false,
+    ...overrides,
+  };
+}
+
 /** A project with nothing chosen yet. */
 export function projectFixture(overrides: Partial<Project> = {}): Project {
   return {
@@ -237,6 +261,10 @@ export function projectFixture(overrides: Partial<Project> = {}): Project {
     plan: null,
     can_review: false,
     build: null,
+    versions: [],
+    can_change: false,
+    change_blocker: null,
+    private_token: null,
     ...overrides,
   };
 }

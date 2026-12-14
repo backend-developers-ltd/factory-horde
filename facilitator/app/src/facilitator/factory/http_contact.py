@@ -17,6 +17,7 @@ from .errors import (
     FactoryBuildNotFoundError,
     FactoryConversationBusyError,
     FactoryError,
+    FactoryNoChangesError,
     FactoryNoInterviewError,
     FactoryOutcomeUnknownError,
     FactoryRejectedError,
@@ -41,6 +42,7 @@ from .wire import (
     decode_build_status,
     decode_factory_readiness,
     encode_build_request,
+    encode_change_request,
     encode_factory_request,
     encode_turn,
 )
@@ -52,6 +54,7 @@ class Operation(StrEnum):
     INTERVIEW_TURN = "interview_turn"
     FORGET_CONVERSATION = "forget_conversation"
     START_BUILD = "start_build"
+    START_CHANGE = "start_change"
     BUILD_STATUS = "build_status"
     BUILD_ARCHIVE = "build_archive"
     PREPARE_FACTORY = "prepare_factory"
@@ -60,6 +63,7 @@ class Operation(StrEnum):
 _OUTCOMES: dict[type[FactoryError], str] = {
     FactoryRejectedError: "rejected",
     FactoryNoInterviewError: "no_interview",
+    FactoryNoChangesError: "no_changes",
     FactoryConversationBusyError: "conversation_busy",
     FactoryUnreachableError: "unreachable",
     FactoryOutcomeUnknownError: "outcome_unknown",
@@ -88,7 +92,8 @@ class RunnerTimeouts:
 class HttpFactoryContact(FactoryContact):
     """Maps the runner's answers to `FactoryError` subclasses by what they say about the runner's state.
 
-    Besides the transport failures of `RunnerTransport`: HTTP 404 for a build → `FactoryBuildNotFoundError`;
+    Besides the transport failures of `RunnerTransport`: HTTP 404 for a build → `FactoryBuildNotFoundError`, or
+    `FactoryNoChangesError` when it answers a change;
     HTTP 409 for a conversation being deleted → `FactoryConversationBusyError`; other HTTP 4xx →
     `FactoryRejectedError` with the runner's explanation; a reply outside the protocol → `FactoryReplyError`.
     `InterviewTurnRun` describes the outcomes of an interview turn.
@@ -134,6 +139,25 @@ class HttpFactoryContact(FactoryContact):
                 self._timeouts.start_build,
                 json=encode_build_request(specification, credentials.api_key.secret, factory),
             )
+            require_success(response)
+
+    def start_change(
+        self,
+        build_id: BuildId,
+        base_id: BuildId,
+        request: str,
+        credentials: BuildCredentials,
+        factory: Factory | None,
+    ) -> None:
+        with _observe(Operation.START_CHANGE):
+            response = self._transport.send(
+                "PUT",
+                f"/builds/{build_id}",
+                self._timeouts.start_build,
+                json=encode_change_request(request, str(base_id), credentials.api_key.secret, factory),
+            )
+            if response.status_code == requests.codes.not_found:
+                require_success(response, FactoryNoChangesError)
             require_success(response)
 
     def prepare_factory(self, image: str) -> FactoryReadiness:

@@ -19,8 +19,14 @@ class Command(BaseCommand):
         reply_seconds: float,
         build_seconds: float,
         no_interview: bool,
+        no_change: bool,
         **options: object,
     ) -> None:
         fake_runner.serve(
-            host, port, reply_seconds=reply_seconds, build_seconds=build_seconds, no_interview=no_interview
+            host,
+            port,
+            reply_seconds=reply_seconds,
+            build_seconds=build_seconds,
+            no_interview=no_interview,
+            no_change=no_change,
         )

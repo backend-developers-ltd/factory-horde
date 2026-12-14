@@ -14,7 +14,7 @@ import facilitator.urls  # noqa: F401
 from facilitator.chain import providers as chain_providers
 from facilitator.chain.testing.mock_contact import MockChainContact
 from facilitator.core import identifiers
-from facilitator.core.identifiers import ShareToken
+from facilitator.core.identifiers import PrivateToken, ShareToken
 from facilitator.core.testing import SessionApiClient
 from facilitator.factory import providers
 from facilitator.factory.testing.mock_contact import MockFactoryContact
@@ -28,8 +28,12 @@ class Identifiers:
     second_project: UUID
     build: UUID
     second_build: UUID
+    third_build: UUID
     share_token: ShareToken
     second_share_token: ShareToken
+    third_share_token: ShareToken
+    private_token: PrivateToken
+    second_private_token: PrivateToken
 
 
 IDS = Identifiers(
@@ -37,8 +41,12 @@ IDS = Identifiers(
     second_project=UUID("00000000-0000-4000-8000-00000000000b"),
     build=UUID("00000000-0000-4000-8000-0000000000b1"),
     second_build=UUID("00000000-0000-4000-8000-0000000000b2"),
+    third_build=UUID("00000000-0000-4000-8000-0000000000b3"),
     share_token=ShareToken("share-token-1"),
     second_share_token=ShareToken("share-token-2"),
+    third_share_token=ShareToken("share-token-3"),
+    private_token=PrivateToken("private-token-1"),
+    second_private_token=PrivateToken("private-token-2"),
 )
 
 
@@ -50,11 +58,13 @@ def ids() -> Identifiers:
 @pytest.fixture(autouse=True)
 def predictable_identifiers(monkeypatch: pytest.MonkeyPatch) -> None:
     project_ids = iter([IDS.project, IDS.second_project])
-    build_ids = iter([IDS.build, IDS.second_build])
-    share_tokens = iter([IDS.share_token, IDS.second_share_token])
+    build_ids = iter([IDS.build, IDS.second_build, IDS.third_build])
+    share_tokens = iter([IDS.share_token, IDS.second_share_token, IDS.third_share_token])
+    private_tokens = iter([IDS.private_token, IDS.second_private_token])
     monkeypatch.setattr(identifiers, "new_project_id", lambda: next(project_ids))
     monkeypatch.setattr(identifiers, "new_build_id", lambda: next(build_ids))
     monkeypatch.setattr(identifiers, "new_share_token", lambda: next(share_tokens))
+    monkeypatch.setattr(identifiers, "new_private_token", lambda: next(private_tokens))
 
 
 @pytest.fixture

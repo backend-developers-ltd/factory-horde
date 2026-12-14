@@ -20,7 +20,7 @@ def mark_active(project_id: UUID) -> None:
 def delete_abandoned_drafts() -> list[UUID]:
     """Delete unpaid projects untouched for longer than a session lives; returns the IDs of deleted interviews.
 
-    Projects with builds stay, because their share links keep working.
+    Projects with builds stay, because their private links and share links keep working.
     """
     cutoff = timezone.now() - timedelta(seconds=settings.SESSION_COOKIE_AGE)
     drafts = Project.objects.filter(builds__isnull=True, updated_at__lt=cutoff)

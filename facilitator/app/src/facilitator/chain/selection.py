@@ -29,6 +29,17 @@ def factory_to_use() -> Factory | None:
     return factory
 
 
+def factory_in_use_changes() -> bool | None:
+    """Whether the factory in use can change an existing project: None while unknown, which it always is when the
+    facilitator follows no chain."""
+    if not settings.CHAIN:
+        return None
+    state = ChainState.objects.filter(pk=STATE_ID).first()
+    if state is None or state.factory_in_use is None:
+        return None
+    return state.factory_changes
+
+
 @dataclass(frozen=True)
 class ListedFactory:
     miner_hotkey: str

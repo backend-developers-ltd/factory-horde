@@ -20,6 +20,7 @@ from facilitator.factory.errors import (
     FactoryArchiveTooLargeError,
     FactoryBuildNotFoundError,
     FactoryConversationBusyError,
+    FactoryNoChangesError,
     FactoryNoInterviewError,
     FactoryOutcomeUnknownError,
     FactoryRejectedError,
@@ -67,6 +68,8 @@ from facilitator.factory.values import (
 TOKEN = "runner-test-token"
 CONVERSATION = ConversationId(UUID("00000000-0000-4000-8000-0000000000c1"))
 BUILD = BuildId(UUID("00000000-0000-4000-8000-0000000000b1"))
+CHANGE = BuildId(UUID("00000000-0000-4000-8000-0000000000b2"))
+REQUEST = "Make the header navy and add an FAQ section"
 BRIEF = "Application name: Maple Street Bakery\n\nA website for my bakery."
 SPECIFICATION = "# Maple Street Bakery\n\nOpening hours and today's offer."
 API_KEY = "sk-ant-api03-runner-test-key"
@@ -205,6 +208,12 @@ def undated_lagging_slow_environment(clock: ManualClock) -> Iterator[RunnerEnvir
 def silent_environment(clock: ManualClock) -> Iterator[RunnerEnvironment]:
     """A runner whose factory image has no interview command."""
     yield from serve(FakeRunner(clock=clock.now, interviews=False), clock)
+
+
+@pytest.fixture
+def unchanging_environment(clock: ManualClock) -> Iterator[RunnerEnvironment]:
+    """A runner whose factory image has no change command and whose builds finish at once."""
+    yield from serve(FakeRunner(clock=clock.now, build_duration=timedelta(0), changes=False), clock)
 
 
 @pytest.fixture
@@ -588,7 +597,7 @@ def test_preparing_a_factory_answers_where_its_image_stands(contact, runner):
     assert answers == [
         FactoryReadiness(FactoryReadinessStatus.PREPARING, interviews=None, error=None),
         FactoryReadiness(FactoryReadinessStatus.FAILED, interviews=None, error="manifest unknown"),
-        FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None),
+        FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None, changes=True),
     ]
     assert runner.requests == [RecordedRequest("POST", "/factories", f"Bearer {TOKEN}", {"image": IMAGE})] * 3
 
@@ -597,7 +606,7 @@ def test_a_factory_that_cannot_interview_is_ready_without_interviews(silent_envi
     contact = contact_for(silent_environment)
 
     assert contact.prepare_factory(IMAGE) == FactoryReadiness(
-        FactoryReadinessStatus.READY, interviews=False, error=None
+        FactoryReadinessStatus.READY, interviews=False, error=None, changes=True
     )
 
 
@@ -656,6 +665,69 @@ def test_another_specification_under_a_started_build_is_refused(contact):
         contact.start_build(BUILD, "# Another plan\n", BuildCredentials(ApiKey(API_KEY)), None)
 
     assert str(rejected.value) == "another specification was already built under this id"
+
+
+def test_a_change_on_a_completed_build_runs_to_completion_on_the_factory_it_names(contact, runner):
+    started_before = requests_total("start_change", "ok")
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
+
+    contact.start_change(CHANGE, BUILD, REQUEST, BuildCredentials(ApiKey(API_KEY)), MINER)
+    contact.start_change(CHANGE, BUILD, REQUEST, BuildCredentials(ApiKey(API_KEY)), None)
+    status = contact.get_build_status(CHANGE)
+
+    assert runner.requests[1] == RecordedRequest(
+        "PUT",
+        f"/builds/{CHANGE}",
+        f"Bearer {TOKEN}",
+        {"change": REQUEST, "base": str(BUILD), "api_key": API_KEY, "factory": MINER_VIEW},
+    )
+    assert (status.status, status.paid_with) == (RunnerBuildStatus.COMPLETED, PaidWith.API_KEY)
+    assert {key: runner.build_status(str(CHANGE))[1][key] for key in ("base", "factory")} == {
+        "base": str(BUILD),
+        "factory": MINER_VIEW,
+    }
+    assert requests_total("start_change", "ok") == started_before + 2
+
+
+def test_a_change_on_a_build_that_is_not_completed_is_refused(slow_environment):
+    contact = contact_for(slow_environment)
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
+    unknown_base = BuildId(UUID("00000000-0000-4000-8000-0000000000b9"))
+
+    refusals = []
+    for base in (BUILD, unknown_base):
+        with pytest.raises(FactoryRejectedError) as rejected:
+            contact.start_change(CHANGE, base, REQUEST, BuildCredentials(ApiKey(API_KEY)), None)
+        refusals.append((type(rejected.value), str(rejected.value)))
+
+    assert refusals == [(FactoryRejectedError, "the base build is not available")] * 2
+    assert list(slow_environment.runner.builds) == [str(BUILD)]
+
+
+def test_another_change_under_a_started_change_is_refused(contact):
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
+    contact.start_change(CHANGE, BUILD, REQUEST, BuildCredentials(ApiKey(API_KEY)), None)
+
+    with pytest.raises(FactoryRejectedError) as rejected:
+        contact.start_change(CHANGE, BUILD, "Something else", BuildCredentials(ApiKey(API_KEY)), None)
+
+    assert str(rejected.value) == "another change was already built under this id"
+
+
+def test_a_factory_that_cannot_change_projects_refuses_changes(unchanging_environment):
+    contact = contact_for(unchanging_environment)
+    refused_before = requests_total("start_change", "no_changes")
+    contact.start_build(BUILD, SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None)
+    readiness = contact.prepare_factory(IMAGE)
+
+    with pytest.raises(FactoryNoChangesError) as refused:
+        contact.start_change(CHANGE, BUILD, REQUEST, BuildCredentials(ApiKey(API_KEY)), None)
+
+    assert readiness == FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None, changes=False)
+    assert (str(refused.value), requests_total("start_change", "no_changes")) == (
+        "this factory does not change projects",
+        refused_before + 1,
+    )
 
 
 def test_a_failed_build_reports_the_runners_error(contact, runner):

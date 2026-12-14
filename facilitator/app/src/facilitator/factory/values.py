@@ -87,11 +87,16 @@ class FactoryReadinessStatus(StrEnum):
 
 @dataclass(frozen=True)
 class FactoryReadiness:
-    """Whether the runner has a factory's image ready; `interviews` is set once it is ready, `error` when it failed."""
+    """Whether the runner has a factory's image ready; `interviews` is set once it is ready, `error` when it failed.
+
+    `changes`, whether the image can change an existing project, is None while it is not ready and also when the
+    runner did not say.
+    """
 
     status: FactoryReadinessStatus
     interviews: bool | None
     error: str | None
+    changes: bool | None = None
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,13 @@ from dataclasses import dataclass, field
 from typing import IO
 
 from ..contact import FactoryContact
-from ..errors import FactoryArchiveTooLargeError, FactoryBuildNotFoundError, FactoryError
+from ..errors import (
+    FactoryArchiveTooLargeError,
+    FactoryBuildNotFoundError,
+    FactoryError,
+    FactoryNoChangesError,
+    FactoryRejectedError,
+)
 from ..values import (
     BuildCredentials,
     BuildId,
@@ -39,6 +45,15 @@ class StartBuildCall:
 
 
 @dataclass(frozen=True)
+class StartChangeCall:
+    build_id: BuildId
+    base_id: BuildId
+    request: str
+    credentials: BuildCredentials
+    factory: Factory | None
+
+
+@dataclass(frozen=True)
 class PrepareFactoryCall:
     image: str
 
@@ -58,6 +73,7 @@ type ContactCall = (
     InterviewTurnCall
     | ForgetConversationCall
     | StartBuildCall
+    | StartChangeCall
     | PrepareFactoryCall
     | BuildStatusCall
     | ArchiveDownloadCall
@@ -66,7 +82,10 @@ type ContactCall = (
 WAITING = BuildStatusReport(
     status=RunnerBuildStatus.WAITING, progress=(), error=None, run_instructions=None, deadline=None
 )
-READY = FactoryReadiness(status=FactoryReadinessStatus.READY, interviews=True, error=None)
+READY = FactoryReadiness(status=FactoryReadinessStatus.READY, interviews=True, error=None, changes=True)
+# the real runner's answers that refuse a change
+NO_CHANGES = "this factory does not change projects"
+BASE_UNAVAILABLE = "the base build is not available"
 
 
 @dataclass
@@ -76,6 +95,10 @@ class MockFactoryContact(FactoryContact):
     - `interview_replies`: outcomes of the next interview turns, consumed in order.
     - `forget_conversation_errors`: raised by the next calls of `forget_conversation`, consumed in order.
     - `start_build_error`: raised by `start_build`; when unset, the build becomes known and waiting.
+    - `start_change_error`: raised by `start_change`; when unset, the change is refused as the runner refuses it
+      (`FactoryNoChangesError` when the factory it names is ready without the change command, or names none while
+      `default_factory_changes` is false; `FactoryRejectedError` when its base is not a completed build), and
+      otherwise becomes known and waiting.
     - `build_states`: what the runner reports for each build; builds it does not know raise
       `FactoryBuildNotFoundError`.
     - `archives`: archive contents (or errors) per build.
@@ -86,6 +109,8 @@ class MockFactoryContact(FactoryContact):
     interview_replies: list[FactoryReply | FactoryError] = field(default_factory=list)
     forget_conversation_errors: list[FactoryError] = field(default_factory=list)
     start_build_error: FactoryError | None = None
+    start_change_error: FactoryError | None = None
+    default_factory_changes: bool = True
     build_states: dict[BuildId, BuildStatusReport | FactoryError] = field(default_factory=dict)
     archives: dict[BuildId, bytes | FactoryError] = field(default_factory=dict)
     factory_readiness: dict[str, FactoryReadiness | FactoryError] = field(default_factory=dict)
@@ -124,6 +149,30 @@ class MockFactoryContact(FactoryContact):
         if self.start_build_error is not None:
             raise self.start_build_error
         self.build_states.setdefault(build_id, WAITING)
+
+    def start_change(
+        self,
+        build_id: BuildId,
+        base_id: BuildId,
+        request: str,
+        credentials: BuildCredentials,
+        factory: Factory | None,
+    ) -> None:
+        self.calls.append(StartChangeCall(build_id, base_id, request, credentials, factory))
+        if self.start_change_error is not None:
+            raise self.start_change_error
+        if not self._changes(factory):
+            raise FactoryNoChangesError(NO_CHANGES)
+        base = self.build_states.get(base_id)
+        if not isinstance(base, BuildStatusReport) or base.status != RunnerBuildStatus.COMPLETED:
+            raise FactoryRejectedError(BASE_UNAVAILABLE)
+        self.build_states.setdefault(build_id, WAITING)
+
+    def _changes(self, factory: Factory | None) -> bool:
+        if factory is None:
+            return self.default_factory_changes
+        readiness = self.factory_readiness.get(factory.image, READY)
+        return not isinstance(readiness, FactoryReadiness) or readiness.changes is not False
 
     def prepare_factory(self, image: str) -> FactoryReadiness:
         self.calls.append(PrepareFactoryCall(image))

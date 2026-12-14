@@ -346,6 +346,10 @@ BUILD_ARCHIVE_ROOT = Path(root(env.str("BUILD_ARCHIVE_ROOT", default="build-arch
 BUILD_ARCHIVE_ACCEL_REDIRECT_PREFIX = env.str("BUILD_ARCHIVE_ACCEL_REDIRECT_PREFIX", default="")
 BUILD_SYNC_INTERVAL = timedelta(seconds=env.int("BUILD_SYNC_INTERVAL", default=10))
 BUILD_STATUS_STALE_AFTER = timedelta(seconds=env.int("BUILD_STATUS_STALE_AFTER", default=60))
+# how long an address of a build's site, handed to its owner, keeps working
+SITE_ADDRESS_MAX_AGE = timedelta(seconds=env.int("SITE_ADDRESS_MAX_AGE", default=3600))
+# largest file of a build's site that is served, uncompressed
+SITE_FILE_MAX_BYTES = env.int("SITE_FILE_MAX_BYTES", default=50_000_000)
 
 # Security
 # redirect HTTP to HTTPS

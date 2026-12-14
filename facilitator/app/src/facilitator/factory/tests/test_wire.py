@@ -313,6 +313,14 @@ def test_a_factory_is_prepared_by_its_image():
             FactoryReadiness(FactoryReadinessStatus.READY, interviews=False, error=None),
         ),
         (
+            {"image": IMAGE, "status": "ready", "interviews": True, "changes": True},
+            FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None, changes=True),
+        ),
+        (
+            {"image": IMAGE, "status": "ready", "interviews": True, "changes": False},
+            FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None, changes=False),
+        ),
+        (
             {"image": IMAGE, "status": "failed", "error": "manifest\x00 unknown"},
             FactoryReadiness(FactoryReadinessStatus.FAILED, interviews=None, error="manifest\ufffd unknown"),
         ),
@@ -325,7 +333,16 @@ def test_a_factory_is_prepared_by_its_image():
             FactoryReadiness(FactoryReadinessStatus.FAILED, interviews=None, error=None),
         ),
     ],
-    ids=["preparing", "ready", "ready-without-interview", "failed", "long-error", "failed-without-error"],
+    ids=[
+        "preparing",
+        "ready-without-saying-whether-it-changes",
+        "ready-without-interview",
+        "ready-and-changes",
+        "ready-without-changes",
+        "failed",
+        "long-error",
+        "failed-without-error",
+    ],
 )
 def test_a_factory_readiness_is_decoded(document, readiness):
     assert decode_factory_readiness(document) == readiness
@@ -338,6 +355,10 @@ def test_a_factory_readiness_is_decoded(document, readiness):
         ({"status": "pulling"}, "factory readiness has unknown status 'pulling'"),
         ({"status": "ready"}, "factory readiness field 'interviews' must be true or false"),
         ({"status": "ready", "interviews": 1}, "factory readiness field 'interviews' must be true or false"),
+        (
+            {"status": "ready", "interviews": True, "changes": "yes"},
+            "factory readiness field 'changes' must be true or false",
+        ),
         ({"status": "failed", "error": 3}, "factory readiness field 'error' is not a string"),
     ],
 )

@@ -8,6 +8,11 @@ export interface BuildOrder {
   apiKey: ApiKey | null;
 }
 
+export interface ChangeOrder extends BuildOrder {
+  /** What the owner asks the factory to change in the current version. */
+  text: string;
+}
+
 /** Typed calls of the facilitator API; the project is the one that belongs to the browser session. */
 export const facilitatorApi = {
   getCatalog: () => requestJson<Catalog>("GET", "catalog/"),
@@ -33,6 +38,14 @@ export const facilitatorApi = {
   startBuild: (order: BuildOrder) => {
     const body = { payment_method: order.paymentMethod, api_key: order.apiKey?.reveal() };
     const response = requestJson<Project>("POST", "project/build/", body);
+    order.apiKey?.discard();
+    return response;
+  },
+
+  /** Asks the factory to change the current version, which makes the next one. */
+  requestChange: (order: ChangeOrder) => {
+    const body = { text: order.text, payment_method: order.paymentMethod, api_key: order.apiKey?.reveal() };
+    const response = requestJson<Project>("POST", "project/changes/", body);
     order.apiKey?.discard();
     return response;
   },

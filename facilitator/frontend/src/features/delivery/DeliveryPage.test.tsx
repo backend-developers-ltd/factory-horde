@@ -49,6 +49,35 @@ describe("delivery page", () => {
     expect(screen.getByText("Static website")).toBeInTheDocument();
   });
 
+  test("keeps the single link to this page, never a private link", async ({ api }) => {
+    api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(completedBuildFixture()));
+
+    renderApp(PATH);
+
+    const card = await screen.findByRole("region", { name: "Save it now" });
+    expect(
+      within(card).getByText(
+        "There are no accounts yet. Download the file and keep the link to this page. It is the only way back to your app.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(card).getAllByRole("textbox").map((field) => (field as HTMLInputElement).value)).toEqual([
+      `${window.location.origin}${PATH}`,
+    ]);
+    expect(within(card).getAllByRole("button", { name: "Copy link" })).toHaveLength(1);
+    expect(within(card).queryByRole("group")).not.toBeInTheDocument();
+    expect(within(card).queryByText(/Private link/)).not.toBeInTheDocument();
+  });
+
+  test("offers the file but never the website itself", async ({ api }) => {
+    api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(completedBuildFixture()));
+
+    renderApp(PATH);
+
+    expect(await screen.findByRole("region", { name: "Your app" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Open your website/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Your website" })).not.toBeInTheDocument();
+  });
+
   test("names the factory that built the app", async ({ api }) => {
     api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(completedBuildFixture()));
 
@@ -79,6 +108,26 @@ describe("delivery page", () => {
 
     const dialog = screen.getByRole("dialog", { name: "Maple Street Bakery" });
     expect(within(dialog).getByRole("heading", { name: "Maple Street Bakery" })).toHaveFocus();
+  });
+
+  test("shows a version made by a change as any build, without versions or a way to change it", async ({ api }) => {
+    // The shared payload of any version has no version, change or site, so the page reads as it always has.
+    api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(completedBuildFixture()));
+
+    renderApp(PATH);
+
+    await screen.findByRole("heading", { level: 1, name: "Your app is ready" });
+    expect(screen.getByRole("heading", { level: 1 }).nextElementSibling).toHaveTextContent(
+      "Maple Street Bakery · static website · built in 37 minutes",
+    );
+    expect(screen.queryByRole("region", { name: "Change something" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Versions" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "What should change?" })).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "What was built" }))
+        .getAllByRole("term")
+        .map((term) => term.textContent),
+    ).toEqual(["Project", "App type", "Plan", "Built by"]);
   });
 
   test("never asks for the session's project or its conversation", async ({ api }) => {

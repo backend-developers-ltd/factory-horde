@@ -14,7 +14,7 @@ logger = structlog.get_logger(__name__)
 def discard_project(project_id: UUID) -> None:
     """Delete an unpaid project and let the factory forget its conversation.
 
-    A project with builds is kept, because its builds stay reachable through their share links.
+    A project with builds is kept, because its private link and its builds' share links keep working.
     """
     with transaction.atomic():
         project = Project.objects.select_for_update().filter(pk=project_id).first()

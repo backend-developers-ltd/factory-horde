@@ -5,7 +5,7 @@ from uuid import UUID
 
 from csp.constants import NONE
 from csp.decorators import csp
-from django.http import FileResponse, HttpResponseBase, JsonResponse
+from django.http import FileResponse, HttpResponseBase, HttpResponseRedirect, JsonResponse
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
@@ -16,14 +16,12 @@ from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 
-from facilitator.builds import starting
+from facilitator.builds import sites, starting
 from facilitator.builds.downloads import archive_response
 from facilitator.builds.models import Build
 from facilitator.chain.selection import chain_overview
 from facilitator.core.identifiers import ShareToken
-from facilitator.projects import conversation, editing, interview, lifecycle
-from facilitator.projects.models import Project
-from facilitator.projects.state import ProjectState
+from facilitator.projects import conversation, editing, interview, lifecycle, private_links
 from facilitator.scores import reports
 from facilitator.scores.dashboard import latest_scores
 from facilitator.scores.reports import ReportingValidator
@@ -35,6 +33,7 @@ from .serializers import (
     BuildSerializer,
     CatalogSerializer,
     ChainSerializer,
+    ChangeRequestSerializer,
     MessageInputSerializer,
     ProjectEditSerializer,
     ProjectSerializer,
@@ -49,6 +48,7 @@ UNKNOWN_SHARE_LINK = "No build has this link."
 NO_CHAIN = "This facilitator follows no chain."
 OTHER_VALIDATOR = "This token belongs to another validator."
 NO_SUCH_PICTURE = "Your conversation has no such picture."
+NO_SUCH_SITE = "Your project has no such site."
 # An option's picture is untrusted bytes from a miner's image: it may be shown only as the picture it claims to be.
 # Its policy lets it load nothing and run nothing even when opened on its own, and it never changes, so the
 # visitor's browser may keep it.
@@ -68,8 +68,8 @@ class PublicView(APIView):
 
 
 def project_response(request: Request, project_id: UUID, status_code: int = status.HTTP_200_OK) -> Response:
-    state = ProjectState.of(Project.objects.get(pk=project_id))
-    return Response(ProjectSerializer(state, context={"request": request}).data, status=status_code)
+    state = private_links.owner_state(project_id)
+    return Response(ProjectSerializer(state, context={"request": request, "state": state}).data, status=status_code)
 
 
 @method_decorator(ensure_csrf_cookie, name="get")
@@ -199,6 +199,35 @@ class ProjectBuildView(PublicView):
             staff=request.user.is_staff,
         )
         return project_response(request, project_id, status.HTTP_201_CREATED)
+
+
+class ProjectChangesView(PublicView):
+    """The owner asks the factory to change the project's current version, which makes a new version."""
+
+    throttle_classes = [BuildStartThrottle]
+
+    def post(self, request: Request, version: str) -> Response:
+        project_id = require_session_project_id(request)
+        serializer = ChangeRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        starting.start_change(
+            project_id,
+            serializer.validated_data["text"],
+            serializer.validated_data["payment_method"],
+            serializer.api_key_value(),
+            staff=request.user.is_staff,
+        )
+        return project_response(request, project_id, status.HTTP_201_CREATED)
+
+
+class ProjectBuildSiteView(PublicView):
+    """Sends the owner of a build with a site to a new temporary address of it."""
+
+    def get(self, request: Request, version: str, build_id: UUID) -> HttpResponseBase:
+        address = sites.owner_site_address(require_session_project_id(request), build_id)
+        if address is None:
+            raise NotFound(NO_SUCH_SITE)
+        return HttpResponseRedirect(address)
 
 
 def shared_build(share_token: ShareToken) -> Build:

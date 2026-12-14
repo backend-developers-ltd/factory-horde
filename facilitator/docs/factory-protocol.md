@@ -1,8 +1,8 @@
 # Factory runner protocol
 
 The facilitator reaches the winning factory through the FactoryHorde *runner*: an HTTP service that runs the
-factory image's interview command once per interview turn and its build command once per build. Two documents
-define the protocol:
+factory image's interview command once per interview turn, its build command once per build and its change command
+once per change. Two documents define the protocol:
 
 - the runner's API: [`runner/README.md`][runner] in this repository;
 - the factory's side: [The interview contract][interview-contract] in
@@ -34,7 +34,7 @@ The facilitator side lives in `app/src/facilitator/factory/`:
   it runs.
 - The conversation ID is the project's ID and the build ID is the facilitator's build ID, both canonical UUIDs.
 - Each request waits up to `FACTORY_REQUEST_TIMEOUT` (default 30 s) to connect and for each read of the answer;
-  starting a build waits `FACTORY_START_TIMEOUT` (default 10 s) instead. A whole interview turn is bounded as
+  starting a build or a change waits `FACTORY_START_TIMEOUT` (default 10 s) instead. A whole interview turn is bounded as
   [Waiting for the reply](#waiting-for-the-reply) describes, and a whole archive download by
   `FACTORY_ARCHIVE_TIMEOUT` (default 900 s).
 - Redirects are not followed, so a request, and the user's API key with it, never reaches another address; a 3xx
@@ -56,6 +56,7 @@ read, the times are used as the runner sent them. `runner_clock_offset` in `tran
 | `forget_conversation` | `DELETE /conversations/{project id}` |
 | `prepare_factory` | `POST /factories` with `{"image"}` |
 | `start_build` | `PUT /builds/{build id}` with `{"specification", "api_key", "factory"}` |
+| `start_change` | `PUT /builds/{build id}` with `{"change", "base", "api_key", "factory"}` |
 | `get_build_status` | `GET /builds/{build id}` |
 | `download_build_archive` | `GET /builds/{build id}/artifact` |
 
@@ -81,19 +82,20 @@ default`); both are `FactoryRejectedError`.
 ## Preparing a factory
 
 `prepare_factory(image)` sends `POST /factories` with `{"image": "ghcr.io/…@sha256:…"}`, which asks the runner to
-get the image ready (pull it, then look for its interview command) before customers reach it, and returns a
+get the image ready (pull it, then look for its interview and change commands) before customers reach it, and returns a
 `FactoryReadiness` saying where that stands:
 
 | Runner answer | `FactoryReadiness` |
 |---|---|
 | 202 `{"image": "…", "status": "preparing"}` | `PREPARING`; the runner is still getting it ready |
-| 200 `{"image": "…", "status": "ready", "interviews": true}` (or `false`) | `READY`, with `interviews` |
+| 200 `{"image": "…", "status": "ready", "interviews": true, "changes": true}` (each `true` or `false`) | `READY`, with `interviews` and `changes`; `changes` is `None` (unknown) when the answer leaves it out |
 | 200 `{"image": "…", "status": "failed", "error": "…"}` | `FAILED`, with the runner's `error` cut to 2_000 characters, or none when it gave none; the runner starts a new attempt, which the next call reports |
 
 - The same call again only answers; the runner runs one attempt per image at a time and keeps what is ready in
   memory until it stops.
-- `interviews` must be `true` or `false`, and any other `status` is a reply outside the protocol
-  (`FactoryReplyError`). The `image` the runner echoes is not checked.
+- `interviews` must be `true` or `false`, `changes` `true`, `false` or missing (`null` counts as missing), and any
+  other `status` is a reply outside the protocol (`FactoryReplyError`). The `image` the runner echoes is not
+  checked.
 - 400 `image must be a ghcr.io reference pinned by sha256 digest` is `FactoryRejectedError`; the request waits up
   to `FACTORY_REQUEST_TIMEOUT`, and the other failures are those of [Errors](#errors).
 
@@ -108,6 +110,13 @@ With `CHAIN` set, the chain sync (`app/src/facilitator/chain/sync.py`, every `CH
   [404](#factories-that-do-not-interview-404) describes
 - `FAILED` is logged at info with the runner's error; the next sync asks again, which starts a new attempt
 - any `FactoryError` is logged as a warning and counted as `runner_failed`; the choice is stored anyway
+- it keeps whether the factory in use changes projects (`ChainState.factory_changes`, shown read-only in the admin):
+  - a `READY` answer sets it to the answer's `changes`, which is unknown when the runner did not say
+  - any other answer, or no answer, keeps what is known about the same factory, and leaves a newly chosen one
+    unknown
+  - `chain.selection.factory_in_use_changes()` answers `False` only when the factory in use is known to lack the
+    change command; then no change starts (see [Starting a change](#starting-a-change)). Without `CHAIN` it is
+    always unknown
 
 Without candidates the factory in use stays as it is, also when the chain lists it no more.
 
@@ -120,8 +129,9 @@ valid envelope, the sync logs a warning and chooses as without the override.
 
 - An interview turn names the factory in use at the moment its Celery task sends it, so a retry after a change goes
   to the new factory with an empty `/state`; the conversation is sent whole, so it goes on.
-- A build names the factory in use when the user pays, stores it and keeps it: `start_build` and the build's API
-  answer carry the stored one.
+- A build, and a change, names the factory in use when the user pays, stores it and keeps it: `start_build`,
+  `start_change` and the build's API answer carry the stored one. A change may run on another factory than the
+  version it changes.
 - Before any factory was chosen, requests that would ask the factory for a reply and build starts are refused with
   503 "No factory is available right now. Try again later.", and a queued turn fails with that message.
 
@@ -347,6 +357,37 @@ The facilitator relies on a 4xx answer meaning that nothing was started, since t
 runner's message, the key the request carried and anything else that looks like a key are replaced by
 `[redacted]`.
 
+### Starting a change
+
+```json
+{"change": "Make the header navy and add an FAQ section", "base": "<build id>", "api_key": "sk-…"}
+```
+
+A change is a build of the same project, on the project's current version: `base` is that version's build ID, and
+`change` the customer's request as they typed it, without surrounding whitespace (at most 4_000 characters, no null
+characters). It [names its factory](#naming-the-factory) like a build, and `api_key` is the same as for a build;
+everything after the start (status, progress, archive) is that of a build. The runner copies the base's project and
+specification into the change's input and adds the requests of earlier changes itself.
+
+- The facilitator records the change as a `starting` build before it asks, exactly as for a build: the answer
+  settles it the same way, and an unknown outcome is left to the build sync.
+- It asks only while the factory in use is not known to lack the change command (see [The factory in
+  use](#the-factory-in-use)).
+
+| Runner answer | Facilitator reading | What the user sees |
+|---|---|---|
+| 202 or 200 | The change is accepted | The change, `waiting` until the next status sync |
+| 404 `this factory does not change projects` | `FactoryNoChangesError`: nothing was started; the record is removed | "The factory in use right now can't change an existing project, so nothing was started. Check back later." |
+| Another 4xx, such as 409 `the base build is not available` (the base's files are gone from the runner) | `FactoryRejectedError`: nothing was started; the record is removed | "We couldn't start the change: \<message\>. Nothing was started, so you can try again." |
+| No connection | `FactoryUnreachableError`: as for a build | "We couldn't start the change: the factory could not be reached. Nothing was started, so you can try again." |
+| 503 or another 5xx, a timeout, a broken connection | `FactoryOutcomeUnknownError`: as for a build | The change stays `starting` until the status sync learns the runner's state |
+
+When the runner learns only while getting the image ready that it has no change command, the change fails with
+`this factory does not change projects` as its error, and the previous version stays current.
+
+The runner also answers 404 to a path it does not know, so a `FACTORY_RUNNER_URL` with a wrong path reads as a
+factory that cannot change projects too.
+
 ### Build status
 
 The build sync, a task on the `celery` queue that runs every `BUILD_SYNC_INTERVAL` seconds, asks
@@ -370,7 +411,7 @@ The build sync, a task on the `celery` queue that runs every `BUILD_SYNC_INTERVA
   facilitator only knows what it sent. A missing or unknown value counts as none and keeps the one last reported.
   The facilitator returns it as the build's `paid_with` in its API, or `null` until the runner reports it. The build
   page shows it to everyone who can open the build, and a `free` build as free of charge whatever the runner reports.
-- `factory` (the miner's hotkey and image) and any other field are ignored.
+- `factory` (the miner's hotkey and image), a change's `base` and any other field are ignored.
 
 Before storing them, the facilitator replaces anything that looks like an API key in `error` and in progress texts
 with `[redacted]`.
@@ -399,16 +440,17 @@ factory's `/output`, into `BUILD_ARCHIVE_ROOT`. Before the build is completed, t
 
 Every failure tells the facilitator what it may assume about the runner's state. The
 `facilitator_factory_requests_total` metric counts requests by `outcome`: `ok`, `unreachable`, `rejected`,
-`no_interview`, `conversation_busy`, `not_found`, `turn_failed`, `outcome_unknown`, `invalid_reply` or
-`archive_too_large`.
+`no_interview`, `no_changes`, `conversation_busy`, `not_found`, `turn_failed`, `outcome_unknown`, `invalid_reply`
+or `archive_too_large`.
 
 | Runner behaviour | Facilitator reading (`facilitator.factory.errors`) |
 |---|---|
 | No connection could be established | `FactoryUnreachableError`: the request never arrived |
 | HTTP 4xx with `{"error": "<message>"}` | `FactoryRejectedError`: the request took no effect; the message may be shown to users after redaction |
 | HTTP 404 to a turn's POST | `FactoryNoInterviewError`: the runner's image cannot interview, or `FACTORY_RUNNER_URL` has a wrong path |
+| HTTP 404 to a change's PUT | `FactoryNoChangesError`: the factory cannot change projects, or `FACTORY_RUNNER_URL` has a wrong path |
 | HTTP 409 to `DELETE /conversations/{id}` | `FactoryConversationBusyError`: a turn of the conversation still runs |
-| HTTP 404 on `/builds/{id}` or its artifact | `FactoryBuildNotFoundError`: the runner does not know the build |
+| HTTP 404 on `GET /builds/{id}` or its artifact | `FactoryBuildNotFoundError`: the runner does not know the build |
 | A turn that ended `failed` | `FactoryTurnFailedError`: the runner's `error`; the runner keeps the conversation's state as it was before the turn, so the turn can be sent again |
 | A timeout after sending (also an archive download longer than `FACTORY_ARCHIVE_TIMEOUT`, or a turn without an outcome when its wait ends), HTTP 5xx or a broken connection | `FactoryOutcomeUnknownError`: the request may or may not have taken effect |
 | A redirect (HTTP 3xx), or a reply outside the protocol or its limits | `FactoryReplyError`; an archive over `FACTORY_ARCHIVE_MAX_BYTES` is `FactoryArchiveTooLargeError` |
@@ -485,7 +527,9 @@ contact tests need neither Docker nor an inference key:
   `finish`. Its second question, how the application should look, also carries three options, each with a
   1280 × 800 PNG of a page in its colours, and the suggestion `Show me others`.
 - Builds run from the start, with a deadline, and complete after `--build-seconds`; the archive holds `README.md`
-  and `index.html`, and the artifact is answered with 409 until then. Over the build, the scripted factory prints
+  and `index.html`, and the artifact is answered with 409 until then. A change runs the same way and delivers the
+  same archive; its request is checked as the runner checks it, with the same 400 answers, 409 when its base is not a
+  completed build of the fake and 404 under `--no-change`, and its status shows its `base`. Over the build, the scripted factory prints
   five progress lines, from `Writing the specification` at the start to `Finishing the project` near the end,
   which the build status reports with the runner's limits; `progress` is `[]` before the first.
 - Every answer carries a `Date` header with the fake's own time, like the runner's.
@@ -499,13 +543,13 @@ contact tests need neither Docker nor an inference key:
   part of its conversation; whichever factory is named, the scripted factory answers. A build's status reports the
   factory the build named, or the fake's default, `fake-factory:dev` without a miner's hotkey. `POST /factories`
   answers 400 to a malformed image like the runner, and `ready` at once for any other, with `interviews: true`, or
-  `false` under `--no-interview`. It never stores or uses the key and never produces the extensions; tests cover
+  `false` under `--no-interview`, and `changes: true`, or `false` under `--no-change`. It never stores or uses the key and never produces the extensions; tests cover
   those in `factory/tests/test_wire.py`
   and through `MockFactoryContact`.
 
 Options: `--host` (default `127.0.0.1`), `--port` (8700), `--reply-seconds` (how long a turn takes, 2),
-`--build-seconds` (30) and `--no-interview`, which answers every turn with 404 like a runner whose image does not
-interview, whichever factory it names.
+`--build-seconds` (30), `--no-interview`, which answers every turn with 404 like a runner whose image does not
+interview, whichever factory it names, and `--no-change`, which answers every change with 404 likewise.
 
 The development Compose file runs it as the `factory-runner` service on port 8700; without Docker, run
 `uv run manage.py run_fake_factory_runner --port 8700`. `factory/tests/test_http_contact.py` starts its own
