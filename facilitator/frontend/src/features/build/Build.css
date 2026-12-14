@@ -1,3 +1,131 @@
+/* The production line of an active build: one art pixel is --art-pixel CSS pixels, so the pixel art stays crisp. */
+
+.production-line {
+  --art-pixel: 7px;
+  position: relative;
+  height: calc(20 * var(--art-pixel));
+}
+
+.production-line__factory {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  display: block;
+  width: calc(14 * var(--art-pixel));
+  height: calc(14 * var(--art-pixel));
+}
+
+/* The belt runs from the factory's right wall to the column's edge; its crates sit on its 1-pixel line. */
+.production-line__belt {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: calc(14 * var(--art-pixel));
+  height: calc(3 * var(--art-pixel));
+  border-bottom: var(--art-pixel) solid var(--color-line-strong);
+}
+
+/* One crate per 22-pixel tile; shifting the tiles by one tile width moves every crate at the same speed. */
+.production-line--working .production-line__belt {
+  background-image: linear-gradient(
+    to right,
+    var(--color-accent) calc(2 * var(--art-pixel)),
+    transparent calc(2 * var(--art-pixel))
+  );
+  background-repeat: repeat-x;
+  background-size: calc(22 * var(--art-pixel)) calc(2 * var(--art-pixel));
+  animation: production-line-crates 3s steps(22) infinite;
+}
+
+/* The puffs start half inside the chimney, which hides their lower row. */
+.production-line__smoke {
+  position: absolute;
+  top: calc(5 * var(--art-pixel));
+  left: calc(12 * var(--art-pixel));
+  display: none;
+  width: calc(2 * var(--art-pixel));
+  height: calc(2 * var(--art-pixel));
+  background: var(--color-line-strong);
+  opacity: 0;
+}
+
+.production-line--working .production-line__smoke {
+  display: block;
+  animation: production-line-smoke 2.4s infinite;
+}
+
+.production-line--working .production-line__smoke:nth-child(2) {
+  animation-delay: 0.8s;
+}
+
+.production-line--working .production-line__smoke:nth-child(3) {
+  animation-delay: 1.6s;
+}
+
+@keyframes production-line-crates {
+  from {
+    background-position-x: 0;
+  }
+
+  to {
+    background-position-x: calc(22 * var(--art-pixel));
+  }
+}
+
+/* Six whole-pixel frames: each frame holds until the next keyframe. */
+@keyframes production-line-smoke {
+  0% {
+    transform: translate(0, 0);
+    opacity: 0.9;
+    animation-timing-function: steps(1, end);
+  }
+
+  16.667% {
+    transform: translate(0, calc(-1 * var(--art-pixel)));
+    opacity: 0.75;
+    animation-timing-function: steps(1, end);
+  }
+
+  33.333% {
+    transform: translate(calc(-1 * var(--art-pixel)), calc(-2 * var(--art-pixel)));
+    opacity: 0.6;
+    animation-timing-function: steps(1, end);
+  }
+
+  50% {
+    transform: translate(calc(-1 * var(--art-pixel)), calc(-3 * var(--art-pixel)));
+    opacity: 0.45;
+    animation-timing-function: steps(1, end);
+  }
+
+  66.667% {
+    transform: translate(calc(-2 * var(--art-pixel)), calc(-4 * var(--art-pixel)));
+    opacity: 0.3;
+    animation-timing-function: steps(1, end);
+  }
+
+  83.333% {
+    transform: translate(calc(-2 * var(--art-pixel)), calc(-5 * var(--art-pixel)));
+    opacity: 0.15;
+    animation-timing-function: steps(1, end);
+  }
+
+  100% {
+    transform: translate(calc(-2 * var(--art-pixel)), calc(-6 * var(--art-pixel)));
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .production-line--working .production-line__belt {
+    animation: none;
+  }
+
+  .production-line--working .production-line__smoke {
+    display: none;
+  }
+}
+
 /* The downloadable file */
 
 .archive-card {
@@ -247,6 +375,10 @@
 }
 
 @media (max-width: 767px) {
+  .production-line {
+    --art-pixel: 5px;
+  }
+
   .archive-card {
     flex-wrap: wrap;
     padding: 20px;

@@ -1,12 +1,13 @@
 import { useId, type ReactNode } from "react";
 import type { AppType, Build } from "../../api/types";
-import { buildPhase, buildStopped } from "../../domain/build";
+import { buildPhase, buildStopped, isBuildActive } from "../../domain/build";
 import { labelFor } from "../../domain/catalog";
 import { Columns } from "../../ui/Columns";
 import { ArchiveCard } from "./ArchiveCard";
 import { BuildFacts } from "./BuildFacts";
 import { BuildHeadline } from "./BuildHeadline";
 import { BuildTimeline } from "./BuildTimeline";
+import { ProductionLine } from "./ProductionLine";
 import { RunInstructions } from "./RunInstructions";
 import { ShareLinkCard } from "./ShareLinkCard";
 import "./Build.css";
@@ -38,6 +39,7 @@ export function BuildView({ build, appTypes, lead, recovery, conversation }: Bui
     >
       {lead}
       <BuildHeadline build={build} phase={phase} appTypeLabel={appTypeLabel} />
+      {isBuildActive(build) && <ProductionLine working={phase === "running" || phase === "finishing"} />}
       {buildStopped(build) ? (
         <BuildProblem build={build}>{recovery}</BuildProblem>
       ) : (
