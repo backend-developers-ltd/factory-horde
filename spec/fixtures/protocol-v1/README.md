@@ -10,6 +10,7 @@ placeholders, not published baseline images or registry evidence.
 judge score is zero, demonstrating that zero differs from a failed evaluation.
 The accepted report hash uses canonical compact JSON, not this fixture's pretty
 formatting. `specification.md` is the exact UTF-8 input hashed by the round plan.
+`report-categories.json` is a successful review report with its per-category scores.
 
 `invalid-request-*.json` each violates the named schema requirement.
 `mismatched-report.json` is structurally valid but belongs to a different round;

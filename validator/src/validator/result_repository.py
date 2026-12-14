@@ -149,7 +149,7 @@ class ResultRepository:
         try:
             report = self.rounds.report(request)
             if report.score is not None and policy is not None and policy.mode == "review":
-                if not self.rounds.review(request).matches(policy, report.score):
+                if not self.rounds.review(request).matches(policy, report.score, report.categories):
                     raise ResultRejected("Review differs from the frozen criteria or report score")
         except (FileNotFoundError, RecordFormatError, ValidationError, json.JSONDecodeError) as error:
             raise ResultRejected(f"Judge report rejected: {type(error).__name__}") from error
@@ -162,6 +162,7 @@ class ResultRepository:
             kind="judge",
             factory_job_id=request.factory_job_id,
             score=report.score,
+            categories=report.categories,
             accepted_at=datetime.now(UTC),
             report_sha256=sha256(encode_record(report)).hexdigest(),
             result_id=request.projection_id,
