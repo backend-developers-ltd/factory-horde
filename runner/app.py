@@ -66,8 +66,14 @@ class Runner:
         if prepared is None:
             log("runner_started", image=None, stocks=stocks)
         else:
-            image, image_id, interviews = self.settings.image, prepared.image_id, prepared.interviews
-            log("runner_started", image=image, image_id=image_id, interviews=interviews, stocks=stocks)
+            log(
+                "runner_started",
+                image=self.settings.image,
+                image_id=prepared.image_id,
+                interviews=prepared.interviews,
+                changes=prepared.changes,
+                stocks=stocks,
+            )
 
     def stop(self) -> None:
         """Stop the turns and builds, remove this runner's containers and free the data folder. A step that

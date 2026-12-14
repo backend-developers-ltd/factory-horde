@@ -1,7 +1,9 @@
-"""Builds: one run of the build command each, a few at once, with their status kept on disk."""
+"""Builds: one run of the build command each, or of the change command for a change on an earlier build, a few at
+once, with their status kept on disk."""
 
 import hashlib
 import json
+import shutil
 import stat
 import threading
 import time
@@ -13,7 +15,8 @@ from typing import BinaryIO, cast
 from . import files
 from .factories import NO_DEFAULT_ERROR, BadFactory, Factories, Factory, NotPrepared, named_factory
 from .log import log
-from .sandbox import FACTORY, SUBSCRIPTION_TOKEN_PREFIX, Sandbox, key_kind
+from .sandbox import CHANGE, FACTORY, SUBSCRIPTION_TOKEN_PREFIX, Sandbox, key_kind
+from .server import canonical_id
 from .settings import Settings
 
 # task.json is part of the build contract. The runner fills in placeholders: a customer build belongs
@@ -33,6 +36,14 @@ BUILD_NOT_STARTED = "the runner could not start the build"
 SUBSCRIPTION_TOKEN_REFUSED = (
     "a Claude subscription token cannot pay for a build: send an OpenRouter or Claude Console API key"
 )
+SPECIFICATION_ERROR = "expected an object with a non-empty specification"
+BOTH_ERROR = "send either a specification or a change with its base, not both"
+CHANGE_ERROR = "change must be a non-empty string"
+BASE_ERROR = "base must be the id of a build, a canonical UUID"
+BASE_UNAVAILABLE = "the base build is not available"
+NO_CHANGE = "this factory does not change projects"
+# change.json is part of the change contract.
+CHANGE_VERSION = 1
 
 
 class ProjectRejected(Exception):
@@ -41,6 +52,43 @@ class ProjectRejected(Exception):
 
 class BuildUnreadable(Exception):
     """A build's folder exists, but its status cannot be read."""
+
+
+class BaseUnavailable(Exception):
+    """A change's base is not a completed build of this runner whose files are still there."""
+
+
+@dataclass(frozen=True)
+class Request:
+    """What a PUT asks to build: a specification, or a change on the build base. Two requests are the same build
+    when their identity is."""
+
+    specification: str | None = None
+    change: str | None = None
+    base: str | None = None
+
+    @property
+    def identity(self) -> tuple[str | None, str | None]:
+        """The base and the SHA-256 of the specification or the change, as a build keeps them."""
+        text = self.change if self.change is not None else self.specification
+        return self.base, hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def build_request(fields: dict[str, object]) -> Request | str:
+    """The request a PUT body makes, or the error that refuses it."""
+    if "change" not in fields and "base" not in fields:
+        specification = fields.get("specification")
+        if not isinstance(specification, str) or not specification.strip():
+            return SPECIFICATION_ERROR
+        return Request(specification=specification)
+    if "specification" in fields:
+        return BOTH_ERROR
+    change, base = fields.get("change"), fields.get("base")
+    if not isinstance(change, str) or not change.strip():
+        return CHANGE_ERROR
+    if not isinstance(base, str) or not canonical_id(base):
+        return BASE_ERROR
+    return Request(change=change, base=base)
 
 
 def utc_text(moment: datetime) -> str:
@@ -99,10 +147,13 @@ def deliver(output: Path, artifact: Path) -> None:
 
 @dataclass
 class Build:
-    """One build. Its folder holds input/, output/, factory.log, status.json and, once done, artifact.zip."""
+    """One build. Its folder holds input/, output/, factory.log, status.json and, once done, artifact.zip.
+
+    A change is a build with a base: the build whose project it changes."""
 
     id: str
     folder: Path
+    # Of the specification the project was first built from; a change carries its base's.
     specification_sha256: str
     # The factory the build was started with, as its status shows it.
     factory: dict[str, object]
@@ -113,6 +164,9 @@ class Build:
     progress: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     # paid_with_for() the build's key, fixed when it is created; None for a saved record without it: the view omits it.
     paid_with: str | None = None
+    # A change's base build and the SHA-256 of its request; None for an ordinary build.
+    base: str | None = None
+    change_sha256: str | None = None
     # The customer's OpenRouter or Claude Console API key, kept only in memory until the run ends; None: the runner's
     # own key pays.
     api_key: str | None = field(default=None, repr=False)
@@ -122,6 +176,8 @@ class Build:
     def view(self) -> dict[str, object]:
         """What GET /builds/{id} answers. Call with the lock held."""
         result: dict[str, object] = {"status": self.status, "factory": self.factory}
+        if self.base is not None:
+            result["base"] = self.base
         if self.paid_with is not None:
             result["paid_with"] = self.paid_with
         if self.deadline is not None:
@@ -134,6 +190,8 @@ class Build:
     def save(self) -> None:
         """Keep the status on disk, so a restarted runner still knows how each build ended."""
         record = {"id": self.id, "specification_sha256": self.specification_sha256, **self.view()}
+        if self.change_sha256 is not None:
+            record["change_sha256"] = self.change_sha256
         partial = self.folder / ".status.json.partial"
         partial.write_text(json.dumps(record), encoding="utf-8")
         partial.replace(self.folder / "status.json")
@@ -184,7 +242,16 @@ class Build:
             error=record.get("error"),
             progress=record.get("progress", []),
             paid_with=record.get("paid_with"),
+            base=record.get("base"),
+            change_sha256=record.get("change_sha256"),
         )
+
+    @property
+    def identity(self) -> tuple[str | None, str | None]:
+        """What Request.identity of the request that started this build is."""
+        if self.base is None:
+            return None, self.specification_sha256
+        return self.base, self.change_sha256
 
 
 class ProgressFollower:
@@ -345,13 +412,14 @@ class Builds:
                         log("build_not_saved", build=build.id, error=str(error))
 
     def put(self, build_id: str, body: object) -> tuple[int, dict[str, object]]:
-        """PUT /builds/{id}. An optional api_key, the customer's OpenRouter or Claude Console API key, pays for a new
-        build, and an optional factory names what it runs; a repeated request's key and factory are ignored. A Claude
-        subscription token is refused."""
+        """PUT /builds/{id}: a build of a specification, or a change on the completed build base. An optional api_key,
+        the customer's OpenRouter or Claude Console API key, pays for a new build, and an optional factory names what
+        it runs; a repeated request's key and factory are ignored. A Claude subscription token is refused."""
         fields = cast(dict[str, object], body) if isinstance(body, dict) else {}
-        specification, key = fields.get("specification"), fields.get("api_key")
-        if not isinstance(specification, str) or not specification.strip():
-            return 400, {"error": "expected an object with a non-empty specification"}
+        request = build_request(fields)
+        if isinstance(request, str):
+            return 400, {"error": request}
+        key = fields.get("api_key")
         if key is not None and not isinstance(key, str):
             return 400, {"error": "api_key must be a string"}
         try:
@@ -361,15 +429,15 @@ class Builds:
         api_key = (key or "").strip() or None
         if api_key is not None and api_key.startswith(SUBSCRIPTION_TOKEN_PREFIX):
             return 400, {"error": SUBSCRIPTION_TOKEN_REFUSED}
-        digest = hashlib.sha256(specification.encode("utf-8")).hexdigest()
         with self._guard:
             try:
                 build = self._find(build_id)
             except BuildUnreadable:
                 return 409, {"error": "a build with this id exists, but its status cannot be read"}
             if build is not None:
-                if build.specification_sha256 != digest:
-                    return 409, {"error": "another specification was already built under this id"}
+                if build.identity != request.identity:
+                    kind = "specification" if request.base is None else "change"
+                    return 409, {"error": f"another {kind} was already built under this id"}
                 with build.lock:
                     return 200, build.view()
             factory = self.factories.resolve(named)
@@ -377,7 +445,17 @@ class Builds:
                 return 400, {"error": NO_DEFAULT_ERROR}
             if self._stopping:
                 return 503, {"error": "the runner is stopping"}
-            build = self._create(build_id, specification, digest, factory, paid_with_for(api_key))
+            if request.base is not None:
+                prepared = self.factories.ready(factory.image)
+                if prepared is not None and not prepared.changes:
+                    return 404, {"error": NO_CHANGE}
+            try:
+                build = self._create(build_id, request, factory, paid_with_for(api_key))
+            except BaseUnavailable:
+                return 409, {"error": BASE_UNAVAILABLE}
+            except OSError as error:
+                log("build_not_created", build=build_id, error=str(error))
+                return 500, {"error": BUILD_NOT_STARTED}
             build.api_key = api_key
             self._builds[build_id] = build
         try:
@@ -387,7 +465,11 @@ class Builds:
             log("build_not_started", build=build_id, error=str(error))
             build.finish("failed", BUILD_NOT_STARTED)
             return 500, {"error": BUILD_NOT_STARTED}
-        log("build_started", build=build_id, paid_by="runner" if api_key is None else "customer")
+        paid_by = "runner" if api_key is None else "customer"
+        if request.base is None:
+            log("build_started", build=build_id, paid_by=paid_by)
+        else:
+            log("build_started", build=build_id, paid_by=paid_by, base=request.base)
         with build.lock:
             return 202, build.view()
 
@@ -466,32 +548,86 @@ class Builds:
                 log("build_not_saved", build=build.id, error=str(error))
         return build
 
-    def _create(self, build_id: str, specification: str, digest: str, factory: Factory, paid_with: str) -> Build:
-        """Write the build's input the way the validator does, and its first status. Call with _guard held
-        and only for an ID with no folder: an existing build's files are never replaced."""
+    def _create(self, build_id: str, request: Request, factory: Factory, paid_with: str) -> Build:
+        """Write the build's input the way the validator does, and its first status. A change's input also holds its
+        base's project, the specification the base carries and change.json. Call with _guard held and only for an ID
+        with no folder: an existing build's files are never replaced. A folder left half written is removed.
+
+        Raises:
+            BaseUnavailable: The change's base is not a completed build whose files are still there.
+            OSError: The build's folder could not be written.
+        """
+        specification, earlier = (request.specification or "", []) if request.base is None else self._base(request.base)
+        digest = hashlib.sha256(specification.encode("utf-8")).hexdigest()
         folder = self.folder / build_id
         folder.mkdir(parents=True)
-        for name in ("input", "output"):
-            (folder / name).mkdir()
-        (folder / "input" / "specification.md").write_text(specification, encoding="utf-8")
-        task = {
-            "protocol_version": 1,
-            "round_id": ROUND_ID,
-            "factory_job_id": build_id,
-            "judge_job_id": JUDGE_JOB_ID,
-            "miner_hotkey": factory.miner_hotkey or PLACEHOLDER_HOTKEY,
-            "specification_sha256": digest,
-        }
-        (folder / "input" / "task.json").write_text(json.dumps(task), encoding="utf-8")
-        build = Build(
-            id=build_id, folder=folder, specification_sha256=digest, factory=factory.view(), paid_with=paid_with
-        )
-        build.save()
+        try:
+            for name in ("input", "output"):
+                (folder / name).mkdir()
+            given = folder / "input"
+            given.joinpath("specification.md").write_text(specification, encoding="utf-8")
+            task = {
+                "protocol_version": 1,
+                "round_id": ROUND_ID,
+                "factory_job_id": build_id,
+                "judge_job_id": JUDGE_JOB_ID,
+                "miner_hotkey": factory.miner_hotkey or PLACEHOLDER_HOTKEY,
+                "specification_sha256": digest,
+            }
+            given.joinpath("task.json").write_text(json.dumps(task), encoding="utf-8")
+            change_sha256 = None
+            if request.base is not None:
+                shutil.copytree(self.folder / request.base / "output", given / "project", symlinks=True)
+                change = {"version": CHANGE_VERSION, "request": request.change, "earlier_requests": earlier}
+                given.joinpath("change.json").write_text(json.dumps(change), encoding="utf-8")
+                change_sha256 = request.identity[1]
+            build = Build(
+                id=build_id,
+                folder=folder,
+                specification_sha256=digest,
+                factory=factory.view(),
+                paid_with=paid_with,
+                base=request.base,
+                change_sha256=change_sha256,
+            )
+            build.save()
+        except BaseException:
+            files.remove(folder)
+            raise
         return build
 
+    def _base(self, base_id: str) -> tuple[str, list[str]]:
+        """A change's base: the specification it carries and the requests that changed it so far, oldest first, its
+        own last when it is a change. Call with _guard held.
+
+        Raises:
+            BaseUnavailable: The base is not a completed build of this runner whose files are still there.
+        """
+        try:
+            base = self._find(base_id)
+        except BuildUnreadable:
+            raise BaseUnavailable from None
+        if base is None:
+            raise BaseUnavailable
+        with base.lock:
+            if base.status != "completed":
+                raise BaseUnavailable
+        given = base.folder / "input"
+        try:
+            if not (base.folder / "output").is_dir():
+                raise BaseUnavailable
+            specification = given.joinpath("specification.md").read_text(encoding="utf-8")
+            if base.base is None:
+                return specification, []
+            change = json.loads(given.joinpath("change.json").read_text(encoding="utf-8"))
+            return specification, [*change["earlier_requests"], change["request"]]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise BaseUnavailable from error
+
     def _run(self, build: Build, image: str) -> None:
-        """Wait for a slot, get the factory's image ready, run the build command, then zip /output for the
-        customer, dropping the build's key once it is over. The time limit counts from the slot."""
+        """Wait for a slot, get the factory's image ready, run the build command, or the change command for a
+        change, then zip /output for the customer, dropping the build's key once it is over. The time limit counts
+        from the slot."""
         while not self._slots.acquire(timeout=1):
             if build.stop.is_set():
                 build.api_key = None
@@ -513,6 +649,9 @@ class Builds:
             if prepared is None:
                 build.finish("failed", self._timed_out())
                 return
+            if build.base is not None and not prepared.changes:
+                build.finish("failed", NO_CHANGE)
+                return
             mounts = {"/input": build.folder / "input", "/output": build.folder / "output"}
             log_path = build.folder / "factory.log"
             container = self.sandbox.name("build", build.id)
@@ -522,7 +661,7 @@ class Builds:
                 code, timed_out = self.sandbox.run(
                     container,
                     prepared.image_id,
-                    FACTORY,
+                    FACTORY if build.base is None else CHANGE,
                     mounts,
                     log_path,
                     ends - time.monotonic(),

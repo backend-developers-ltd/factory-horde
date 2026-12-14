@@ -50,7 +50,7 @@ class FactoryTests(RunnerCase):
                 hold.wait()
                 self.assertEqual(self.factory(image), (202, {"image": image, "status": "preparing"}))
                 hold.release()
-                ready = {"image": image, "status": "ready", "interviews": interviews}
+                ready = {"image": image, "status": "ready", "interviews": interviews, "changes": True}
                 self.assertEqual(self.settled(image), ready)
                 self.assertEqual(self.factory(image), (200, ready))
                 self.assertEqual(self.pulls()[-1], ["pull", "--platform", "linux/amd64", image])
@@ -95,7 +95,7 @@ class FactoryTests(RunnerCase):
             },
         )
         (self.fake / "pull-fails").unlink()
-        self.assertEqual(self.settled(), {"image": OTHER, "status": "ready", "interviews": True})
+        self.assertEqual(self.settled(), {"image": OTHER, "status": "ready", "interviews": True, "changes": True})
         self.assertEqual(len(self.pulls()), 2)
 
     def test_stop_does_not_wait_for_a_pull(self):

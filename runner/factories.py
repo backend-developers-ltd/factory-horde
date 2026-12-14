@@ -135,7 +135,8 @@ class Factories:
                 # Answered as it failed; the next POST answers the new attempt.
                 self._begin(image)
                 return 200, {"image": image, "status": "failed", "error": attempt.error}
-        return 200, {"image": image, "status": "ready", "interviews": attempt.prepared.interviews}
+        prepared = attempt.prepared
+        return 200, {"image": image, "status": "ready", "interviews": prepared.interviews, "changes": prepared.changes}
 
     def resolve(self, named: Factory | None) -> Factory | None:
         """The factory a call runs: the one it names, else the default, else None."""
@@ -185,8 +186,13 @@ class Factories:
             attempt.error = str(error)
             log("factory_not_prepared", image=image, error=attempt.error)
         else:
+            prepared = attempt.prepared
             log(
-                "factory_ready", image=image, image_id=attempt.prepared.image_id, interviews=attempt.prepared.interviews
+                "factory_ready",
+                image=image,
+                image_id=prepared.image_id,
+                interviews=prepared.interviews,
+                changes=prepared.changes,
             )
         finally:
             attempt.done.set()
