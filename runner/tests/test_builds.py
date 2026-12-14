@@ -9,20 +9,11 @@ from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
 
-from ..builds import (
-    STOCK_KEY_MISSING,
-    STOCK_NOT_AN_OBJECT,
-    STOCK_UNKNOWN,
-    SUBSCRIPTION_TOKEN_REFUSED,
-    Build,
-    Builds,
-)
+from ..builds import SUBSCRIPTION_TOKEN_REFUSED, Build, Builds
 from ..factories import Factories
 from ..sandbox import Sandbox
 from ..settings import Settings
 from .harness import IMAGE, RunnerCase, wait_for
-
-STOCK_KEY = "dummy-pixabay-key"
 
 
 class BuildTests(RunnerCase):
@@ -94,49 +85,6 @@ class BuildTests(RunnerCase):
         self.assertEqual(self.call("GET", f"/builds/{build_id}")[0], 404)
         self.assertEqual(self.workload_runs("/usr/local/bin/factory-horde-factory"), [])
 
-    def test_malformed_stock_is_refused(self):
-        cases: dict[str, tuple[object, str]] = {
-            "not an object": ("pixabay", STOCK_NOT_AN_OBJECT),
-            "unknown provider": ({"provider": "nostock", "api_key": STOCK_KEY}, STOCK_UNKNOWN),
-            "provider not a string": ({"provider": 7, "api_key": STOCK_KEY}, STOCK_UNKNOWN),
-            "no key": ({"provider": "pixabay"}, STOCK_KEY_MISSING),
-            "blank key": ({"provider": "pixabay", "api_key": " \n"}, STOCK_KEY_MISSING),
-            "key not a string": ({"provider": "pixabay", "api_key": 7}, STOCK_KEY_MISSING),
-        }
-        self.start()
-        for name, (stock, error) in cases.items():
-            with self.subTest(name):
-                build_id = str(uuid.uuid4())
-                answer = self.call("PUT", f"/builds/{build_id}", {"specification": "# Bakery\n", "stock": stock})
-                self.assertEqual(answer, (400, {"error": error}))
-                self.assertEqual(self.call("GET", f"/builds/{build_id}")[0], 404)
-
-    def test_status_names_the_stock_and_its_key_stays_in_memory(self):
-        self.start()
-        without = str(uuid.uuid4())
-        status, view = self.call("PUT", f"/builds/{without}", {"specification": "# Bakery\n", "stock": None})
-        self.assertEqual((status, view["stock"]), (202, None))
-        build_id = str(uuid.uuid4())
-        body = {"specification": "# Bakery\n", "stock": {"provider": "pixabay", "api_key": STOCK_KEY}}
-        status, view = self.call("PUT", f"/builds/{build_id}", body)
-        self.assertEqual((status, view["stock"]), (202, "pixabay"))
-        self.assertEqual(self.wait_until_finished(build_id)["stock"], "pixabay")
-        # A repeated request's stock is ignored.
-        status, view = self.call("PUT", f"/builds/{build_id}", {"specification": "# Bakery\n", "stock": None})
-        self.assertEqual((status, view["stock"]), (200, "pixabay"))
-        self.assertEqual(self.log_count("build_started", build=build_id, paid_by="runner", stock="pixabay"), 1)
-        self.assertNotIn(STOCK_KEY, self.log.getvalue())
-        folder = self.root / "data" / "builds" / build_id
-        self.assertFalse(any(STOCK_KEY.encode() in path.read_bytes() for path in folder.rglob("*") if path.is_file()))
-        self.runner.stop()
-        self.start()
-        self.assertEqual(self.call("GET", f"/builds/{build_id}")[1]["stock"], "pixabay")
-        self.assertIsNone(self.call("GET", f"/builds/{without}")[1]["stock"])
-
-    def test_stocks_lists_the_runners_stock_files(self):
-        self.start()
-        self.assertEqual(self.call("GET", "/stocks"), (200, {"stocks": [{"provider": "pixabay", "label": "Pixabay"}]}))
-
     def test_build_saved_without_what_pays_for_it_is_shown_without_it(self):
         build_id = str(uuid.uuid4())
         folder = self.root / "data" / "builds" / build_id
@@ -145,7 +93,35 @@ class BuildTests(RunnerCase):
         (folder / "status.json").write_text(json.dumps(record))
         self.start()
         answer = self.call("GET", f"/builds/{build_id}")
-        self.assertEqual(answer, (200, {"status": "completed", "factory": {}, "stock": None, "progress": []}))
+        self.assertEqual(answer, (200, {"status": "completed", "factory": {}, "progress": []}))
+
+    def test_nothing_about_stocks_is_in_the_api(self):
+        old = str(uuid.uuid4())
+        folder = self.root / "data" / "builds" / old
+        folder.mkdir(parents=True)
+        # Saved by a runner whose builds had a stock field.
+        record: dict[str, object] = {
+            "id": old,
+            "specification_sha256": "0",
+            "status": "completed",
+            "factory": {},
+            "stock": "pixabay",
+        }
+        (folder / "status.json").write_text(json.dumps(record))
+        self.environment.setenv("STOCK_PIXABAY_API_KEY", "dummy-pixabay-key")
+        self.start()
+        self.assertEqual(self.call("GET", f"/builds/{old}")[1], {"status": "completed", "factory": {}, "progress": []})
+        build_id = str(uuid.uuid4())
+        body = {"specification": "# Bakery\n", "stock": {"provider": "pixabay", "api_key": "dummy-customer-stock-key"}}
+        status, view = self.call("PUT", f"/builds/{build_id}", body)
+        self.assertEqual(status, 202)
+        self.assertNotIn("stock", self.wait_until_finished(build_id))
+        self.assertNotIn("stock", view)
+        self.assertNotIn("stock", json.loads((self.root / "data" / "builds" / build_id / "status.json").read_text()))
+        self.assertNotIn("dummy-customer-stock-key", json.dumps(self.calls()))
+        [started] = self.log.named("build_started")
+        self.assertEqual(started, {"event": "build_started", "build": build_id, "paid_by": "runner"})
+        self.assertEqual(self.call("GET", "/stocks")[0], 404)
 
     def test_build_whose_worker_cannot_start_fails_and_drops_its_key(self):
         refused: list[Build] = []

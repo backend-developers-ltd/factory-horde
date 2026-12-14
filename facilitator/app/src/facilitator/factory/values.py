@@ -144,28 +144,10 @@ class ApiKey:
 
 
 @dataclass(frozen=True)
-class OfferedStock:
-    """A stock the runner can route a build to: `provider` names it in requests, `label` is shown to users."""
-
-    provider: str
-    label: str
-
-
-@dataclass(frozen=True)
-class StockCredentials:
-    """The user's key to a stock of the runner, for one build."""
-
-    provider: str
-    api_key: ApiKey
-
-
-@dataclass(frozen=True)
 class BuildCredentials:
-    """What pays for a build: the key the factory spends on LLM inference; `stock` is the user's key to a stock,
-    when they brought one."""
+    """What pays for a build: the key the factory spends on LLM inference."""
 
     api_key: ApiKey
-    stock: StockCredentials | None = None
 
 
 class RunnerBuildStatus(StrEnum):

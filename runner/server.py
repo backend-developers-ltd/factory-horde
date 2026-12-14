@@ -1,5 +1,4 @@
-"""The HTTP API: each route hands a request to the factories, the conversations or the builds, or lists the
-stocks."""
+"""The HTTP API: each route hands a request to the factories, the conversations or the builds."""
 
 import json
 import re
@@ -10,7 +9,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from .log import log
-from .sandbox import stocks
 
 if TYPE_CHECKING:
     from .builds import Builds
@@ -30,16 +28,10 @@ class Route(NamedTuple):
     takes_body: bool
 
 
-def list_stocks() -> Answer:
-    """GET /stocks: the stocks a build can bring a key for, one per file in runner/stocks/."""
-    return 200, {"stocks": [{"provider": provider, "label": label} for provider, label in stocks().items()]}
-
-
 def routes(factories: Factories, conversations: Conversations, builds: Builds) -> list[Route]:
     """The whole API; each group of a pattern is an ID."""
     return [
         Route("POST", re.compile(r"/factories"), factories.post, True),
-        Route("GET", re.compile(r"/stocks"), list_stocks, False),
         Route("POST", re.compile(r"/conversations/([^/]+)/turns"), conversations.turn, True),
         Route("GET", re.compile(r"/conversations/([^/]+)/turns/latest"), conversations.latest, False),
         Route("DELETE", re.compile(r"/conversations/([^/]+)"), conversations.forget, False),

@@ -27,7 +27,7 @@ import pytest
 from .. import files
 from ..app import Runner
 from ..builds import Builds
-from ..sandbox import PROXY_READY
+from ..sandbox import PROXY_READY, STOCK_VARIABLE
 from ..settings import Settings
 
 IMAGE = "ghcr.io/example/factory@sha256:" + "0" * 64
@@ -39,7 +39,8 @@ QUESTION = {
     "suggestions": ["Hours"],
 }
 
-# Records each call, and touches key-variable-seen when its environment holds OPENROUTER_API_KEY. A call is slow
+# Records each call, and touches key-variable-seen when its environment holds OPENROUTER_API_KEY or a variable named
+# like a stock key (STOCK_..._API_KEY). A call is slow
 # while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its first two arguments joined by "-"
 # (like hold-network-create); it leaves held-<command> to show that it waits.
 # Images follow FAKE_IMAGES, which maps an image reference to {"id", "absent", "interviews"}; an image it does not
@@ -65,7 +66,7 @@ args = sys.argv[1:]
 home = Path(os.environ["FAKE_DOCKER_DIR"])
 with (home / "calls.jsonl").open("a") as out:
     out.write(json.dumps(args) + "\\n")
-if "OPENROUTER_API_KEY" in os.environ:
+if any(name == "OPENROUTER_API_KEY" or name.startswith("STOCK_") and name.endswith("_API_KEY") for name in os.environ):
     (home / "key-variable-seen").touch()
 proxy_plan = json.loads(os.environ.get("FAKE_PROXY", "{{}}"))
 images = json.loads(os.environ.get("FAKE_IMAGES", "{{}}"))
@@ -299,6 +300,9 @@ class RunnerCase(unittest.TestCase):
         self.environment.setenv("FAKE_DOCKER_DIR", str(self.fake))
         # Never the operator's real key, even in a fake.
         self.environment.setenv("OPENROUTER_API_KEY", "runner-key")
+        # No stock unless a test sets its key.
+        for name in [name for name in os.environ if STOCK_VARIABLE.fullmatch(name)]:
+            self.environment.delenv(name)
         self.environment.setenv("FAKE_TURN", json.dumps({"files": {"/output/reply.json": QUESTION}}))
         self.environment.setenv("FAKE_BUILD", json.dumps({"files": {"/output/index.html": "<h1>Bakery</h1>"}}))
         self.log = self.enterContext(redirect_stdout(LogCapture()))
@@ -387,13 +391,10 @@ class RunnerCase(unittest.TestCase):
         wait_for(lambda: views.append(self.call("GET", f"{path}/latest")[1]) or views[-1]["status"] != "running")
         return views[-1]
 
-    def build(
-        self, specification: str = "# Bakery\n", api_key: str | None = None, stock: dict[str, str] | None = None
-    ) -> str:
-        """Start a build, paid with api_key and bringing stock when they are given, and return its ID."""
+    def build(self, specification: str = "# Bakery\n", api_key: str | None = None) -> str:
+        """Start a build, paid with api_key when one is given, and return its ID."""
         build_id = str(uuid.uuid4())
-        body: dict[str, object] = {"specification": specification}
-        body |= ({} if api_key is None else {"api_key": api_key}) | ({} if stock is None else {"stock": stock})
+        body = {"specification": specification} | ({} if api_key is None else {"api_key": api_key})
         status, _ = self.call("PUT", f"/builds/{build_id}", body)
         self.assertEqual(status, 202)
         return build_id

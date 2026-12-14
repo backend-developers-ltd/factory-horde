@@ -1,8 +1,7 @@
-# label: Pixabay
-# Pixabay's API (https://pixabay.com/api/docs/) for a build whose customer brought a Pixabay key. The runner imports
-# this file into the :8080 site of the build's own proxy, and only then; the key is in STOCK_API_KEY. Exactly
-# GET /stock/pixabay/api/ (search) goes to https://pixabay.com/api/ with the factory's query and the customer's key
-# as `key`, in place of any key the factory sent; GET /stock/pixabay/get/* (a hit's file) goes to
+# Pixabay's API (https://pixabay.com/api/docs/), with the runner's own key from STOCK_PIXABAY_API_KEY. When the
+# runner has that key, it imports this file into the :8080 site of every build's own proxy, and only there. Exactly
+# GET /stock/pixabay/api/ (search) goes to https://pixabay.com/api/ with the factory's query and the runner's key as
+# `key`, in place of any key the factory sent; GET /stock/pixabay/get/* (a hit's file) goes to
 # https://pixabay.com/get/*, which needs no key. Anything else under /stock/pixabay/ answers 404 like any unknown path.
 # Both send a fixed User-Agent: Pixabay's Cloudflare refuses some clients' own (Python's urllib gets 403).
 @stock-pixabay-api {
@@ -11,7 +10,7 @@
 }
 handle @stock-pixabay-api {
 	uri strip_prefix /stock/pixabay
-	uri query key {env.STOCK_API_KEY}
+	uri query key {env.STOCK_PIXABAY_API_KEY}
 	reverse_proxy https://pixabay.com {
 		header_up Host pixabay.com
 		header_up User-Agent "FactoryHorde runner (stock photos for a website build)"

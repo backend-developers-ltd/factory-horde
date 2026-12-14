@@ -189,7 +189,7 @@ class FactoryTests(RunnerCase):
 
     def test_without_a_default_a_call_must_name_its_factory(self):
         self.start(image=None)
-        self.assertEqual(self.log.named("runner_started")[-1], {"event": "runner_started", "image": None})
+        self.assertEqual(self.log.named("runner_started")[-1], {"event": "runner_started", "image": None, "stocks": []})
         self.assertEqual([call for call in self.calls() if call[0] in ("image", "pull")], [])
         self.assertEqual(self.call("POST", self.turn_path(), self.conversation()), (400, {"error": NO_DEFAULT}))
         broken: dict[str, object] = {"protocol_version": 1, "messages": []}

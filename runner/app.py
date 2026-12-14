@@ -62,10 +62,12 @@ class Runner:
         except BaseException:
             self.stop()
             raise
+        stocks = self.sandbox.stocks
         if prepared is None:
-            log("runner_started", image=None)
+            log("runner_started", image=None, stocks=stocks)
         else:
-            log("runner_started", image=self.settings.image, image_id=prepared.image_id, interviews=prepared.interviews)
+            image, image_id, interviews = self.settings.image, prepared.image_id, prepared.interviews
+            log("runner_started", image=image, image_id=image_id, interviews=interviews, stocks=stocks)
 
     def stop(self) -> None:
         """Stop the turns and builds, remove this runner's containers and free the data folder. A step that
