@@ -1,5 +1,6 @@
 """Protocol boundaries and Linux publication/recovery checks; no Docker proof is claimed here."""
 
+import json
 import os
 import stat
 from concurrent.futures import ThreadPoolExecutor
@@ -14,15 +15,12 @@ from pydantic import ValidationError
 from validator.record_files import RecordConflictError, RecordFiles, RecordFormatError, decode_record, encode_record
 from validator.records import (
     AcceptedResult,
-    CriterionVerdict,
     EvaluationPolicy,
     InputManifest,
-    JobIdentity,
     JobRequest,
     JobStatus,
     JudgeReport,
     Record,
-    ReviewEvidence,
     RoundPlan,
     RoundRecord,
     StopRequest,
@@ -333,18 +331,42 @@ def test_strict_version_and_ambiguous_json() -> None:
         decode_record(report, JudgeReport)
 
 
-def test_weighted_policy_and_review_arithmetic(plan: RoundPlan) -> None:
-    policy = EvaluationPolicy(mode="review", requirements=("Add", "Remove"), weights=(3, 1))
-    assert policy.model_dump(mode="json")["weights"] == [3, 1]
-    assert "weights" not in EvaluationPolicy(mode="review", requirements=("Add",)).model_dump(mode="json")
-    for weights in ((1,), (0, 1), (1, 1001)):
-        with pytest.raises(ValidationError):
-            EvaluationPolicy(mode="review", requirements=("Add", "Remove"), weights=weights)
-    verdicts = (
-        CriterionVerdict(id=1, requirement="Add", verdict="met", reason="ok"),
-        CriterionVerdict(id=2, requirement="Remove", verdict="unmet", reason="no"),
+def test_evaluation_policy_preserves_opaque_judge_fields() -> None:
+    payload = {
+        "protocol_version": 1,
+        "mode": "review",
+        "model": "claude-test-1",
+        "requirements": ["Add", "Remove"],
+        "weights": [3, 1],
+        "checks": ["visual-v1"],
+        "category_weights": {"functional": 2},
+        "custom_rubric": {"nested": [1, 2]},
+    }
+    policy = EvaluationPolicy.model_validate(payload)
+    assert policy.mode == "review" and policy.model == "claude-test-1"
+    assert policy.model_dump(mode="json") == payload
+    assert decode_record(encode_record(policy), EvaluationPolicy) == policy
+    plain = EvaluationPolicy(mode="fixture")
+    assert plain.model_dump(mode="json") == {"protocol_version": 1, "mode": "fixture"}
+    with pytest.raises(ValidationError):
+        EvaluationPolicy.model_validate({"mode": "unknown"})
+    with pytest.raises(ValidationError):
+        EvaluationPolicy.model_validate({"mode": "review", "model": "bad model!"})
+
+
+def test_report_categories_fixture_decodes() -> None:
+    report = decode_record((FIXTURES / "report-categories.json").read_bytes(), JudgeReport)
+    assert report.categories == {"functional": 0.75, "render": 1.0, "layout": 0.5, "finish": 1.0, "imagery": 1.0}
+    bad_updates: tuple[dict[str, object], ...] = (
+        {"score": None, "failure": "Review unavailable: x"},
+        {"categories": {}},
+        {"categories": {"Render": 1.0}},
+        {"categories": {"a" * 65: 1.0}},
     )
-    identity = request_for(plan, plan.cohort[0], "judge").model_dump(include=set(JobIdentity.model_fields))
-    evidence = ReviewEvidence(**identity, model="claude-test-1", score=0.75, requirements=verdicts)
-    assert evidence.matches(policy, 0.75)
-    assert not evidence.matches(EvaluationPolicy(mode="review", requirements=("Add", "Remove")), 0.75)
+    for bad in bad_updates:
+        with pytest.raises(ValidationError):
+            JudgeReport.model_validate(report.model_dump(mode="json") | bad)
+    for name, model in (("report", JudgeReport), ("accepted", AcceptedResult)):
+        raw = (FIXTURES / f"{name}.json").read_bytes()
+        canonical = json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")) + "\n"
+        assert encode_record(decode_record(raw, model)) == canonical.encode(), name

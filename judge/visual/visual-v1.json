@@ -1,60 +1,166 @@
 {
-  "routine": "visual-v1",
+  "check": "visual-v1",
   "samples": 5,
-  "criteria": {
-    "layout": [
-      {
-        "id": "L1",
-        "question": "Content keeps consistent margins: text and blocks do not touch the edges of the screen or of their containers."
-      },
-      {
-        "id": "L2",
-        "question": "Spacing between elements on desktop is even and generous; no text or blocks are crowded against each other."
-      },
-      {
-        "id": "L3",
-        "question": "On the mobile first screen, text is comfortably readable without zooming and no content is cut off at the right edge."
-      },
-      {
-        "id": "L4",
-        "question": "The page looks composed for the screen, with a deliberate width and structure, not like a plain document flowing from the top left."
-      }
-    ],
-    "finish": [
-      {
-        "id": "F1",
-        "question": "The colours form a deliberate, limited palette that is used consistently."
-      },
-      {
-        "id": "F2",
-        "question": "Typography is consistent and legible, with a clear difference between headings and body text."
-      },
-      {
-        "id": "F3",
-        "question": "Recurring elements such as buttons, links, cards and sections share one consistent style."
-      },
-      {
-        "id": "F4",
-        "question": "The page looks like a finished, professionally designed site, not an unstyled or browser-default document."
-      }
-    ],
-    "imagery": [
-      {
-        "id": "I1",
-        "question": "The imagery shows subject matter that fits the brief."
-      },
-      {
-        "id": "I2",
-        "question": "The imagery is integrated into the layout: sensibly sized and placed on both desktop and mobile."
-      },
-      {
-        "id": "I3",
-        "question": "No picture is blurry, pixelated or visibly low-resolution at the size it is shown."
-      },
-      {
-        "id": "I4",
-        "question": "Pictures sit within the layout's structure, such as in cards, columns or a hero area, not scattered across the page."
-      }
-    ]
-  }
+  "viewports": {
+    "desktop": [1280, 800],
+    "tablet": [768, 1024],
+    "mobile": [390, 844]
+  },
+  "verdicts": {
+    "audit": "met when every rule holds; unmet when more than one rule fails and at least one failing rule is decisive; partial otherwise",
+    "checklist": "unmet when a requirement fails; otherwise met when every question holds, partial when at least half hold and unmet when fewer do; a triggered cap lowers met to partial",
+    "not_rendered": "every category is unmet when no site renders, the page is blank or the audit exceeds its time bound"
+  },
+  "categories": [
+    {
+      "name": "render",
+      "criterion": "The site renders without failed assets, horizontal overflow, overlapping text, illegibly small text or low-contrast text at desktop and mobile widths.",
+      "decided_by": "audit",
+      "rules": [
+        {
+          "id": "R1",
+          "finding": "assets",
+          "decisive": true,
+          "statement": "Every request the page makes while loading succeeds. A missing /favicon.ico is ignored.",
+          "limits": {}
+        },
+        {
+          "id": "R2",
+          "finding": "overflow",
+          "decisive": true,
+          "statement": "At 1280, 768 and 390 pixels wide the page is at most 1 pixel wider than the viewport.",
+          "limits": {
+            "tolerance_px": 1
+          }
+        },
+        {
+          "id": "R3",
+          "finding": "overlap",
+          "decisive": false,
+          "statement": "At 1280 and 390 pixels wide no two painted lines of text of different elements overlap by 30% or more of the smaller line's area. Lines of 2 pixels or less in width or height, text in fixed or sticky layers, text faded out or clipped by an ancestor and text under an opaque cover are ignored.",
+          "limits": {
+            "min_overlap_share": 0.3,
+            "min_box_px": 2
+          }
+        },
+        {
+          "id": "R4",
+          "finding": "small_text",
+          "decisive": false,
+          "statement": "At 1280 and 390 pixels wide at most 20% of the text's characters are smaller than 12 pixels.",
+          "limits": {
+            "min_font_px": 12,
+            "max_share": 0.2
+          }
+        },
+        {
+          "id": "R5",
+          "finding": "contrast",
+          "decisive": false,
+          "statement": "At 1280 and 390 pixels wide, axe-core's colour-contrast rule does not fail on 3 or more elements that are also at least 5% of the page's text elements.",
+          "limits": {
+            "min_elements": 3,
+            "min_share": 0.05
+          }
+        }
+      ]
+    },
+    {
+      "name": "layout",
+      "criterion": "The page has a clear visual hierarchy and an orderly layout on desktop and mobile.",
+      "decided_by": "checklist",
+      "requires": [],
+      "caps": [
+        {
+          "id": "C1",
+          "finding": "mobile_overflow",
+          "statement": "When the page is wider than the viewport at 390 pixels wide, layout is at most partial."
+        }
+      ],
+      "questions": [
+        {
+          "id": "L1",
+          "question": "Content keeps consistent margins: text and blocks do not touch the edges of the screen or of their containers."
+        },
+        {
+          "id": "L2",
+          "question": "Spacing between elements on desktop is even and generous; no text or blocks are crowded against each other."
+        },
+        {
+          "id": "L3",
+          "question": "On the mobile first screen, text is comfortably readable without zooming and no content is cut off at the right edge."
+        },
+        {
+          "id": "L4",
+          "question": "The page looks composed for the screen, with a deliberate width and structure, not like a plain document flowing from the top left."
+        }
+      ]
+    },
+    {
+      "name": "finish",
+      "criterion": "Colour, typography and component styling are coherent and look finished.",
+      "decided_by": "checklist",
+      "requires": [],
+      "caps": [],
+      "questions": [
+        {
+          "id": "F1",
+          "question": "The colours form a deliberate, limited palette that is used consistently."
+        },
+        {
+          "id": "F2",
+          "question": "Typography is consistent and legible, with a clear difference between headings and body text."
+        },
+        {
+          "id": "F3",
+          "question": "Recurring elements such as buttons, links, cards and sections share one consistent style."
+        },
+        {
+          "id": "F4",
+          "question": "The page looks like a finished, professionally designed site, not an unstyled or browser-default document."
+        }
+      ]
+    },
+    {
+      "name": "imagery",
+      "criterion": "The page shows imagery that fits the brief and is well integrated.",
+      "decided_by": "checklist",
+      "requires": [
+        {
+          "id": "P1",
+          "finding": "image_present",
+          "statement": "At 1280 or 390 pixels wide the page shows at least one loaded img, inline svg, canvas or video, or an element with a CSS background image, that is at least 100 by 100 pixels and 22,500 square pixels. Otherwise imagery is unmet.",
+          "limits": {
+            "min_side_px": 100,
+            "min_area_px": 22500
+          }
+        }
+      ],
+      "caps": [
+        {
+          "id": "C2",
+          "finding": "broken_image",
+          "statement": "When a visible image failed to load, imagery is at most partial."
+        }
+      ],
+      "questions": [
+        {
+          "id": "I1",
+          "question": "The imagery shows subject matter that fits the brief."
+        },
+        {
+          "id": "I2",
+          "question": "The imagery is integrated into the layout: sensibly sized and placed on both desktop and mobile."
+        },
+        {
+          "id": "I3",
+          "question": "No picture is blurry, pixelated or visibly low-resolution at the size it is shown."
+        },
+        {
+          "id": "I4",
+          "question": "Pictures sit within the layout's structure, such as in cards, columns or a hero area, not scattered across the page."
+        }
+      ]
+    }
+  ]
 }

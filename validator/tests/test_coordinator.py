@@ -25,13 +25,11 @@ from validator.discovery import DiscoverySnapshot
 from validator.record_files import RecordFiles
 from validator.records import (
     CohortMember,
-    CriterionVerdict,
     Deadlines,
     EvaluationPolicy,
     JobRequest,
     JobStatus,
     JudgeReport,
-    ReviewEvidence,
     RoundPlan,
     SkippedEvaluation,
     StopRequest,
@@ -326,12 +324,19 @@ def test_configured_specification_is_frozen_with_the_admission(fixture: Fixture)
     assert plan.round_id == pending.round_id and plan.specification_sha256 == sha256(b"First task.").hexdigest()
     for path in (plan.directory, *(job.input_dir for job in result.jobs)):
         assert repository.files.read_bytes(f"{path}/specification.md") == b"First task."
-    assert plan.evaluation == pending.evaluation == EvaluationPolicy(mode="fixture", requirements=("Add", "Remove"))
+    assert (
+        plan.evaluation
+        == pending.evaluation
+        == EvaluationPolicy.model_validate({"mode": "fixture", "requirements": ["Add", "Remove"]})
+    )
     for job in result.jobs:
         assert repository.files.read(f"{job.input_dir}/evaluation.json", EvaluationPolicy) == pending.evaluation
 
 
-@pytest.mark.parametrize("second_outcome", ["outage", "invalid submission", "legacy score", "wrong criteria"])
+@pytest.mark.parametrize(
+    "second_outcome",
+    ["outage", "invalid submission", "missing report", "categories"],
+)
 @pytest.mark.parametrize("round_count", [1, 2])
 def test_review_rounds_exclude_only_unevaluated_miners(tmp_path: Path, second_outcome: str, round_count: int) -> None:
     repo = ResultRepository(RoundRepository(tmp_path), "review", JUDGE)
@@ -357,32 +362,25 @@ def test_review_rounds_exclude_only_unevaluated_miners(tmp_path: Path, second_ou
                     }
                 )
                 repo.files.replace(f"{job.report_dir}/report.json", failed)
+            elif outcome == "missing report":
+                fixture.status(job)
+                (tmp_path / f"{job.report_dir}/report.json").unlink()
             else:
                 fixture.status(job)
-                if outcome != "legacy score":
-                    item = CriterionVerdict(
-                        id=1,
-                        requirement="Remove" if outcome == "wrong criteria" else "Add",
-                        verdict="unmet",
-                        reason="Missing",
-                    )
-                    evidence = ReviewEvidence(
-                        round_id=job.round_id,
-                        job_id=job.job_id,
-                        factory_job_id=job.factory_job_id,
-                        kind="judge",
-                        miner_hotkey=job.miner_hotkey,
-                        model="test",
-                        score=0.0,
-                        requirements=(item,),
-                    )
-                    repo.files.publish(f"{job.report_dir}/review.json", evidence)
+                if outcome == "categories":
+                    report = repo.rounds.report(job).model_copy(update={"categories": {"functional": 0.0}})
+                    repo.files.replace(f"{job.report_dir}/report.json", report)
         assert not coordinator.tick(plan.deadlines.round_end - timedelta(seconds=1), BEAT).errors
     recovered = ResultRepository(RoundRepository(tmp_path), "review", JUDGE)
     selected = recovered.latest_usable_round()
     # The newest round is always used; the miner without an accepted score is excluded, never a fallback.
-    assert selected is not None and selected[0].sequence == round_count and len(selected[1]) == 1
+    assert selected is not None and selected[0].sequence == round_count
     outcome = recovered.round_outcome(selected[0])
+    if second_outcome == "categories":
+        assert not outcome.excluded
+        assert [result.categories for result in selected[1]] == [None, {"functional": 0.0}]
+        return
+    assert len(selected[1]) == 1
     assert list(outcome.excluded.values()) == [
         "submission_rejected" if second_outcome == "invalid submission" else "evaluation_unavailable"
     ]
@@ -685,7 +683,7 @@ def test_round_completion_logs_validator_side_exclusions(tmp_path: Path) -> None
     assert "round_without_weights" not in events
 
 
-def test_judge_model_is_frozen_into_round_inputs_and_checked_at_acceptance(tmp_path: Path) -> None:
+def test_judge_model_is_frozen_into_round_inputs(tmp_path: Path) -> None:
     repository = ResultRepository(RoundRepository(tmp_path), "review", JUDGE)
     fixture = Fixture(repository)
     coordinator = RoundCoordinator(
@@ -696,11 +694,11 @@ def test_judge_model_is_frozen_into_round_inputs_and_checked_at_acceptance(tmp_p
     assert plan.evaluation is not None and plan.evaluation.model == "claude-test-1"
     for job in result.jobs:
         assert repository.files.read(f"{job.input_dir}/evaluation.json", EvaluationPolicy).model == "claude-test-1"
-    item = CriterionVerdict(id=1, requirement="Add", verdict="met", reason="observed")
-    job = request_for(plan, plan.cohort[0], "judge")
-    identity = job.model_dump(include={"round_id", "job_id", "factory_job_id", "kind", "miner_hotkey"})
-    evidence = ReviewEvidence(**identity, model="claude-test-1", score=1.0, requirements=(item,))
-    assert evidence.matches(plan.evaluation, 1.0)
-    assert not evidence.model_copy(update={"model": "sonnet"}).matches(plan.evaluation, 1.0)
-    legacy = EvaluationPolicy(mode="review", requirements=("Add",))
-    assert "model" not in legacy.model_dump() and evidence.model_copy(update={"model": "sonnet"}).matches(legacy, 1.0)
+    legacy = EvaluationPolicy(mode="review")
+    assert "model" not in legacy.model_dump()
+
+
+def test_default_specification_freezes_trimmed_criterion(fixture: Fixture) -> None:
+    coordinator = RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery)
+    dumped = coordinator.evaluation.model_dump(mode="json")
+    assert dumped["requirements"] == ["Produce the fixed FactoryHorde greeting project. No model inference."]

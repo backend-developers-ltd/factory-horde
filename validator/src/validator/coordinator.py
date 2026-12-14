@@ -1,6 +1,5 @@
 """Durable application rounds, driven only by the owning Nexus actor's wall-clock ticks."""
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -12,12 +11,12 @@ from uuid import UUID, uuid4
 import structlog
 from nexus.v1 import BlockBeat
 from prometheus_client import Counter, Histogram
-from pydantic import UUID4, Field, model_validator
+from pydantic import UUID4, ConfigDict, Field, model_validator
 
 from validator.discovery import DiscoverySnapshot
+from validator.record_files import decode_record
 from validator.records import (
     CohortMember,
-    Criterion,
     Deadlines,
     EvaluationPolicy,
     FrozenTask,
@@ -32,7 +31,6 @@ from validator.records import (
     SkipReason,
     StopRequest,
     UtcTime,
-    Weight,
     request_for,
 )
 from validator.result_records import ResultProjection
@@ -42,18 +40,6 @@ _logger = structlog.get_logger(__name__)
 _events = Counter("factory_horde_coordinator_total", "Round coordinator events", ("event",))
 _latency = Histogram("factory_horde_coordinator_seconds", "Round reconciliation latency")
 SPECIFICATION = "Produce the fixed FactoryHorde greeting project. No model inference.\n"
-# The judge's fixed checks a task can list, with the requirements each appends at admission. The judge grades them by
-# their tags and never reads the text after a tag.
-CHECKS: dict[str, tuple[str, ...]] = {
-    "visual-v1": (
-        "[visual-v1:render] The site renders without failed assets, horizontal overflow, overlapping text, illegibly "
-        "small text or low-contrast text at desktop and mobile widths.",
-        "[visual-v1:layout] The page has a clear visual hierarchy and an orderly layout on desktop and mobile.",
-        "[visual-v1:finish] Colour, typography and component styling are coherent and look finished.",
-        "[visual-v1:imagery] The page shows imagery that fits the brief and is well integrated.",
-    ),
-}
-CHECK_TAG = re.compile(r"\[[a-z0-9-]+:")
 
 
 class RoundTiming(Record):
@@ -92,46 +78,26 @@ class RoundTiming(Record):
 
 
 class TaskDefinition(Record):
-    """Operator task data read once before admission intent is persisted."""
+    """Operator task file read once at admission; scoring fields pass through untouched to the judge."""
 
+    model_config = ConfigDict(extra="allow", frozen=True, strict=True, revalidate_instances="always")
     specification: Annotated[str, Field(min_length=1, max_length=200_000)]
-    requirements: tuple[Criterion, ...] = ()
-    weights: tuple[Weight, ...] | None = None
-    checks: Annotated[tuple[str, ...], Field(min_length=1)] | None = None
-    check_weights: dict[str, Weight] | None = None
 
     @model_validator(mode="after")
-    def _nonempty(self) -> Self:
+    def _valid(self) -> Self:
         if not self.specification.strip():
             raise ValueError("Task specification is empty")
-        if self.weights is not None and len(self.weights) != len(self.requirements):
-            raise ValueError("Task weights must match its requirements")
-        if any(CHECK_TAG.match(requirement) for requirement in self.requirements):
-            raise ValueError("Task requirements must not start with a check tag")
-        checks = self.checks or ()
-        if any(name not in CHECKS for name in checks) or len(set(checks)) != len(checks):
-            raise ValueError("Task checks must be distinct known checks")
-        if not set(self.check_weights or ()) <= set(checks):
-            raise ValueError("Task check_weights must name listed checks")
-        if checks and not self.requirements:
-            raise ValueError("Tasks with checks need written requirements")
+        reserved = set(self.model_extra or ()) & {"mode", "model"}
+        if reserved:
+            raise ValueError(f"Task file must not set validator fields: {', '.join(sorted(reserved))}")
         return self
 
     def policy(self, mode: JudgeMode, model: str | None) -> EvaluationPolicy:
-        """Freeze the written requirements, followed by those of each listed check."""
-        if self.checks is None:
-            return EvaluationPolicy(
-                mode=mode, model=model, requirements=self.requirements or (self.specification,), weights=self.weights
-            )
-        appended = tuple(requirement for name in self.checks for requirement in CHECKS[name])
-        weights = None
-        if self.weights is not None or self.check_weights is not None:
-            check_weights = self.check_weights or {}
-            weights = (
-                *(self.weights or (1,) * len(self.requirements)),
-                *(check_weights.get(name, 1) for name in self.checks for _ in CHECKS[name]),
-            )
-        return EvaluationPolicy(mode=mode, model=model, requirements=(*self.requirements, *appended), weights=weights)
+        """Freeze the task's scoring fields alongside the validator's mode and model."""
+        fields: dict[str, object] = {"mode": mode, **(self.model_extra or {})}
+        if model is not None:
+            fields["model"] = model
+        return EvaluationPolicy.model_validate(fields)
 
 
 class RoundSeed(Record):
@@ -199,9 +165,13 @@ class RoundCoordinator:
         self._task_error: str | None = None
         self.specification = specification
         self.judge_model = judge_model
-        self.evaluation = EvaluationPolicy(
-            mode=repository.judge_mode, requirements=requirements or (specification,), model=judge_model
-        )
+        fields: dict[str, object] = {
+            "mode": repository.judge_mode,
+            "requirements": [item.strip() for item in (requirements or (specification,))],
+        }
+        if judge_model is not None:
+            fields["model"] = judge_model
+        self.evaluation = EvaluationPolicy.model_validate(fields)
 
     def _save_schedule(self, schedule: Schedule) -> None:
         self.repository.files.replace("control/schedule.json", schedule)
@@ -233,7 +203,7 @@ class RoundCoordinator:
                             content = source.read(1_048_577)
                         if len(content) > 1_048_576:
                             raise ValueError("Task file exceeds one MiB")
-                        task = TaskDefinition.model_validate_json(content)
+                        task = decode_record(content, TaskDefinition)
                         tasks.append(
                             FrozenTask(
                                 task_id=sha256(path.name.encode()).hexdigest(),

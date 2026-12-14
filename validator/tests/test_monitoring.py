@@ -1,5 +1,6 @@
 """Readiness must distinguish liveness, durable execution safety and write availability."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread
@@ -10,7 +11,15 @@ from nexus.v1 import NexusException, ReceiveEvent, SubnetBuilder
 from prometheus_client import CollectorRegistry, generate_latest
 
 from validator.health import ExecutorHealth, ExecutorMetrics, OperationCount, OperationHistogram
-from validator.monitoring import ChainSample, ChainView, ChainViewNode, HealthCollector, HealthSampler, MonitoringNode
+from validator.monitoring import (
+    ChainSample,
+    ChainView,
+    ChainViewNode,
+    HealthCollector,
+    HealthSampler,
+    MonitoringNode,
+    RoundView,
+)
 from validator.records import request_for
 from validator.result_repository import ResultRepository
 from validator.round_repository import RoundRepository
@@ -140,7 +149,10 @@ def test_latest_usable_round_includes_successful_zero_scores(sampler: HealthSamp
     member = plan.cohort[0]
     fixture.status(request_for(plan, member, "factory"))
     fixture.coordinator().tick(plan.deadlines.evaluation_start, BEAT)
-    fixture.status(request_for(plan, member, "judge"))
+    judge = request_for(plan, member, "judge")
+    fixture.status(judge)
+    report = sampler.repository.rounds.report(judge).model_copy(update={"categories": {"functional": 0.0}})
+    sampler.repository.files.replace(f"{judge.report_dir}/report.json", report)
     completed = plan.deadlines.round_end - timedelta(seconds=1)
     fixture.coordinator().tick(completed, BEAT)
     executor_health(sampler, completed)
@@ -178,6 +190,7 @@ def test_latest_usable_round_includes_successful_zero_scores(sampler: HealthSamp
         "factory_horde_round_miners 1.0",
         f"factory_horde_usable_round_sequence {float(plan.sequence)}",
         f"factory_horde_usable_score{factory} {score}",
+        f'factory_horde_usable_category_score{{category="functional",{factory[1:]} 0.0',
         f"factory_horde_calculated_weight{factory} 1.0",
         "factory_horde_chain_validator_permit 1.0",
         "factory_horde_chain_validator_last_update_block 5.0",
@@ -211,6 +224,31 @@ def test_scores_keep_the_factory_of_the_round_that_earned_them(
     metrics = generate_latest(registry).decode()
     assert f'factory_horde_usable_score{{factory="example/factory",miner_hotkey="{member.miner_hotkey}"}}' in metrics
     assert "example/renamed" not in metrics
+
+
+def test_category_scores_are_exported_per_miner_and_category(sampler: HealthSampler) -> None:
+    sampler.sample(START)
+    registry = CollectorRegistry()
+    registry.register(HealthCollector(sampler))
+    view = RoundView(
+        sequence=3,
+        miners=1,
+        start=START,
+        end=START + timedelta(hours=1),
+        usable_sequence=2,
+        scores={"5Abc": 0.9},
+        factories={"5Abc": "example/factory"},
+    )
+    sampler.round_view = view
+    assert "factory_horde_usable_category_score" not in generate_latest(registry).decode()
+    sampler.round_view = replace(view, categories={"5Abc": {"functional": 1.0, "render": 0.5}})
+    metrics = generate_latest(registry).decode()
+    for line in (
+        'factory_horde_usable_category_score{category="functional",factory="example/factory",miner_hotkey="5Abc"} 1.0',
+        'factory_horde_usable_category_score{category="render",factory="example/factory",miner_hotkey="5Abc"} 0.5',
+    ):
+        assert line in metrics
+    assert "job_id=" not in metrics and "round_id=" not in metrics
 
 
 def test_http_lifecycle_needs_current_chain_and_reconciliation_and_expires(sampler: HealthSampler) -> None:

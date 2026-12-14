@@ -128,8 +128,6 @@ class ResultRepository:
         self, request: JobRequest, plan: RoundPlan, status: JobStatus, block: CompletionBlock
     ) -> AcceptedResult:
         member = next(m for m in plan.cohort if m.factory_job_id == request.factory_job_id)
-        task = plan.task_for(member)
-        policy = task.evaluation if task else plan.evaluation
         factory = request_for(plan, member, "factory")
         self.authorize(factory)
         factory_status = self._terminal(factory)
@@ -148,9 +146,6 @@ class ResultRepository:
             raise ResultRejected("Judge finished after the evaluation window")
         try:
             report = self.rounds.report(request)
-            if report.score is not None and policy is not None and policy.mode == "review":
-                if not self.rounds.review(request).matches(policy, report.score):
-                    raise ResultRejected("Review differs from the frozen criteria or report score")
         except (FileNotFoundError, RecordFormatError, ValidationError, json.JSONDecodeError) as error:
             raise ResultRejected(f"Judge report rejected: {type(error).__name__}") from error
         if report.score is None:
@@ -162,6 +157,7 @@ class ResultRepository:
             kind="judge",
             factory_job_id=request.factory_job_id,
             score=report.score,
+            categories=report.categories,
             accepted_at=datetime.now(UTC),
             report_sha256=sha256(encode_record(report)).hexdigest(),
             result_id=request.projection_id,

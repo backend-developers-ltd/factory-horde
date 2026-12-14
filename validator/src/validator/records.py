@@ -43,10 +43,10 @@ type ImageReference = Annotated[
 ]
 type JobKind = Literal["factory", "judge"]
 type JudgeMode = Literal["review", "fixture"]
-type Criterion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 type JudgeModel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$")]
 type Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
-type Weight = Annotated[int, Field(strict=True, ge=1, le=1000)]
+# Category names reported by a judge: lowercase words joined by hyphens, such as functional or render.
+type Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", max_length=64)]
 type NonnegativeInt = Annotated[int, Field(ge=0)]
 
 
@@ -103,27 +103,12 @@ class CohortMember(Record):
 
 
 class EvaluationPolicy(Record):
-    """Operator-selected scoring mode and ordered criteria shared by the whole round."""
+    """Frozen evaluation envelope passed to the judge; scoring fields are opaque to the validator."""
 
+    model_config = ConfigDict(extra="allow", frozen=True, strict=True, revalidate_instances="always")
     mode: JudgeMode
-    requirements: Annotated[tuple[Criterion, ...], Field(min_length=1)]
     # Frozen at admission so every evaluation in a round uses the same grader; absent in older rounds.
     model: JudgeModel | None = Field(default=None, exclude_if=lambda v: v is None)
-    # Optional per-requirement weights; absent means equal weighting.
-    weights: tuple[Weight, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
-
-    @field_validator("requirements")
-    @classmethod
-    def _unique_requirements(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if len(set(value)) != len(value):
-            raise ValueError("Evaluation requirements must be unique")
-        return value
-
-    @model_validator(mode="after")
-    def _weights_match(self) -> Self:
-        if self.weights is not None and len(self.weights) != len(self.requirements):
-            raise ValueError("Evaluation weights must match the requirements")
-        return self
 
 
 class FrozenTask(Record):
@@ -386,6 +371,10 @@ class JudgeReport(JobIdentity):
     checked_files: tuple[RelativePath, ...]
     score: Score | None
     failure: Annotated[str, StringConstraints(min_length=1, max_length=512)] | None
+    # Score of each category; absent from judges before categories.
+    categories: Annotated[dict[Name, Score], Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def _consistent_score(self) -> Self:
@@ -397,38 +386,9 @@ class JudgeReport(JobIdentity):
             raise ValueError("file checks cannot be repeated")
         if self.score is not None and not self.checked_files:
             raise ValueError("successful report requires a nonempty project inventory")
+        if self.categories is not None and self.score is None:
+            raise ValueError("categories need a score")
         return self
-
-
-class CriterionVerdict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    id: Annotated[int, Field(ge=1)]
-    requirement: Criterion
-    verdict: Literal["met", "partial", "unmet"]
-    reason: Criterion
-
-
-class ReviewEvidence(JobIdentity):
-    """The judge's linked, ordered explanation of the protocol-v1 score."""
-
-    model: Criterion
-    # Model IDs Claude Code reported using; absent from older judge images.
-    resolved_models: tuple[Criterion, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
-    score: Score
-    requirements: Annotated[tuple[CriterionVerdict, ...], Field(min_length=1)]
-
-    def matches(self, policy: EvaluationPolicy, score: float) -> bool:
-        points = {"met": 1.0, "partial": 0.5, "unmet": 0.0}
-        if (
-            (policy.model is not None and self.model != policy.model)
-            or tuple(item.requirement for item in self.requirements) != policy.requirements
-            or any(item.id != index for index, item in enumerate(self.requirements, 1))
-        ):
-            return False
-        # Integer weights and half-point verdicts keep both sums exact, so the judge's float is reproduced.
-        weights = policy.weights or (1,) * len(self.requirements)
-        total = sum(weight * points[item.verdict] for weight, item in zip(weights, self.requirements, strict=True))
-        return self.score == score == total / sum(weights)
 
 
 class AcceptedResult(JobIdentity):
@@ -436,6 +396,10 @@ class AcceptedResult(JobIdentity):
 
     kind: JobKind = "judge"
     score: Score
+    # The judge's score of each category; absent for judges before categories.
+    categories: Annotated[dict[Name, Score], Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     accepted_at: UtcTime
     report_sha256: Sha256
     result_id: UUID

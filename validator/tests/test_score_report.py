@@ -51,7 +51,7 @@ def four_miner_round() -> RoundRecord:
         base.model_dump()
         | {
             "cohort": (*base.cohort, *others),
-            "evaluation": EvaluationPolicy(mode="review", requirements=("Greets the user",)),
+            "evaluation": EvaluationPolicy(mode="review"),
         }
     )
     completed = plan.deadlines.round_end + timedelta(seconds=30)

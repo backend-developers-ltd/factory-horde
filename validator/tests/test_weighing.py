@@ -21,7 +21,8 @@ from nexus.v1 import (
 from pylon_client.artanis.v1 import GetNeuronsResponse
 
 from validator.main import Settings, Validator
-from validator.records import RoundPlan, RoundRecord
+from validator.record_files import decode_record
+from validator.records import AcceptedResult, RoundPlan, RoundRecord
 from validator.result_repository import ResultRepository
 from validator.result_store import FileTaskResultStore
 from validator.weighing import (
@@ -30,11 +31,12 @@ from validator.weighing import (
     RegistrationChanged,
     Weigher,
     WeightCalculation,
+    mean_category_scores,
     winner_weights,
 )
 from validator.weight_gate import WeightGate
 
-from .test_results import BEAT, Pair
+from .test_results import BEAT, FIXTURES, Pair
 from .test_results import pair as pair
 
 A, B, C = (Hotkey("5" + value * 47) for value in "abc")
@@ -233,3 +235,18 @@ def test_graph_wires_same_mechanism_and_store(tmp_path: Path) -> None:
     assert opportunity.mechanism_id == setter.mechanism_id == 1
     assert setter.task_result_store_provider is validator.tasks.store_provider
     assert gate.weigher.store is validator.tasks.store_provider.get_task_result_store()
+
+
+def _result(miner: Hotkey, score: float, categories: dict[str, float] | None) -> AcceptedResult:
+    base = decode_record((FIXTURES / "accepted.json").read_bytes(), AcceptedResult)
+    return AcceptedResult.model_validate(
+        base.model_dump() | {"miner_hotkey": miner, "score": score, "categories": categories}
+    )
+
+
+def test_category_scores_average_over_the_tasks_that_have_them() -> None:
+    one = _result(A, 0.9, {"functional": 1.0, "render": 0.5})
+    two = _result(A, 0.5, {"functional": 0.5})
+    legacy = _result(B, 0.5, None)
+    assert mean_category_scores([one, two, legacy]) == {A: {"functional": 0.75, "render": 0.5}}
+    assert mean_category_scores([legacy]) == {}

@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TypeIs, cast
 from uuid import UUID, uuid4
 
 LIMIT = 1024 * 1024
@@ -34,12 +34,14 @@ PROJECT_FILES = 4096
 SKILLS = Path(__file__).with_name("skills")
 VISUAL = Path(__file__).with_name("visual")
 ROUTINE = "visual-v1"
-VISUAL_TAG = re.compile(r"\[(visual-v[0-9]+):([a-z]+)\] ")
-# Criteria the checklist decides; render is decided by the audit alone.
-CHECKLISTS = ("layout", "finish", "imagery")
-# Render is unmet only with several defect classes that include one the audit measures without judgement; overlap,
-# contrast and small text depend on thresholds, so on their own they lower it by one tier.
-DECISIVE_DEFECTS = ("assets", "overflow")
+# The judge's checks and their packaged definitions; the validator only passes their names on.
+CHECK_FILES = {ROUTINE: VISUAL / f"{ROUTINE}.json"}
+# The category of the task's written requirements, which the agent grades.
+FUNCTIONAL = "functional"
+# Check and category names: lowercase words joined by hyphens, such as visual-v1 or functional.
+NAME = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+NAME_LIMIT = 64
+POLICY_KEYS = frozenset({"protocol_version", "mode", "model", "requirements", "weights", "checks", "category_weights"})
 VISUAL_INSTRUCTIONS = """You grade the appearance of a website from three screenshots taken by a fixed procedure, \
 in this order: the desktop first screen at 1280x800, the mobile first screen at 390x844, and the desktop view one \
 screen further down. checklist.json holds statements. Answer each one yes or no from what is visible in the \
@@ -52,19 +54,9 @@ or how the site was built. Return exactly one answer per checklist id."""
 AUDIT_ARGV = ["timeout", "-k", "5", "120", "/usr/local/bin/python3", "-I", "/usr/local/bin/site-audit"]
 AUDIT_EXPIRED = (124, 137)
 SHOTS = ("desktop-top", "mobile-top", "desktop-second")
-# The controller's own final decision when every criterion is tagged, so no agent is asked.
-ROUTINE_FINISH: dict[str, object] = {
-    "kind": "finish",
-    "argv": [],
-    "stdin": "",
-    "purpose": f"Every criterion is decided by {ROUTINE}",
-    "notes": "",
-    "step": 0,
-    "requirements": [],
-}
-# Follows the agent's instructions only when the task has tagged criteria.
-VISUAL_NOTE = """Criteria tagged [visual-v1:...] are graded by a fixed routine before you start and are absent from \
-criteria.json: never assess appearance for them. Its audit command and screenshots appear as your first steps; \
+# Follows the agent's instructions only when the task lists the visual-v1 check.
+VISUAL_NOTE = """Criteria of the task's visual-v1 check are graded by a fixed routine before you start and are absent \
+from criteria.json: never assess appearance for them. Its audit command and screenshots appear as your first steps; \
 you may cite them for your own criteria, but the audit's server has stopped, so start your own to exercise the site.
 """
 MANIFEST_FIELDS = {
@@ -356,14 +348,35 @@ def manifest_identity(input_dir: Path) -> tuple[dict[str, object], str]:
     }, specification_hash
 
 
+def valid_name(value: object) -> TypeIs[str]:
+    """Accept a bounded lowercase hyphenated check or category name."""
+    return isinstance(value, str) and len(value) <= NAME_LIMIT and NAME.fullmatch(value) is not None
+
+
+def unit_score(value: object) -> bool:
+    """Accept a finite JSON number from 0 to 1, but not a boolean."""
+    return type(value) in (float, int) and isinstance(value, (float, int)) and math.isfinite(value) and 0 <= value <= 1
+
+
 def report_exit_code(report: dict[str, object], identity: dict[str, object]) -> int:
     """Validate an existing report before preserving it on rerun.
 
     Raises:
         ValueError: Report fields, attribution or score/failure classification are invalid.
     """
-    if set(report) != {*identity, "checked_files", "score", "failure"}:
+    fields = {*identity, "checked_files", "score", "failure"}
+    if set(report) not in (fields, {*fields, "categories"}):
         raise ValueError("Invalid existing report fields")
+    categories = report.get("categories")
+    if "categories" in report and (
+        report["score"] is None
+        or not isinstance(categories, dict)
+        or not categories
+        or not all(
+            valid_name(key) and unit_score(value) for key, value in cast(dict[object, object], categories).items()
+        )
+    ):
+        raise ValueError("Invalid existing report categories")
     if type(report["protocol_version"]) is not int or any(report[key] != value for key, value in identity.items()):
         raise ValueError("Existing report attribution mismatch")
     checked = report["checked_files"]
@@ -377,14 +390,7 @@ def report_exit_code(report: dict[str, object], identity: dict[str, object]) -> 
     score, failure = report["score"], report["failure"]
     if score is None and isinstance(failure, str) and 1 <= len(failure) <= 512:
         return os.EX_TEMPFAIL if failure.startswith("Review unavailable: ") else 1
-    if (
-        type(score) in (float, int)
-        and isinstance(score, (float, int))
-        and math.isfinite(score)
-        and 0 <= score <= 1
-        and failure is None
-        and bool(checked_items)
-    ):
+    if unit_score(score) and failure is None and bool(checked_items):
         return 0
     raise ValueError("Invalid existing report outcome")
 
@@ -550,41 +556,91 @@ def parse_requirements(items: object, criteria: Sequence[str], ids: Sequence[int
     return [requirements[index] for index in expected]
 
 
-def score_requirements(requirements: Sequence[Requirement], weights: Sequence[int] | None = None) -> float:
-    """Average the verdict points, weighted when the task says so; the model never supplies the number itself."""
-    used = weights or [1] * len(requirements)
-    return math.fsum(w * VERDICT_POINTS[item.verdict] for w, item in zip(used, requirements, strict=True)) / sum(used)
-
-
-def evaluation_policy(input_dir: Path, specification: bytes) -> tuple[str, list[str], str, list[int] | None]:
-    """Read the frozen policy, including its judging model and optional weights.
-
-    An older validator supplies one whole-task criterion.
+def check_definition(name: str) -> dict[str, object]:
+    """The packaged definition of one check.
 
     Raises:
-        ReviewError: The policy cannot identify a scoring mode, a unique nonempty rubric, a model and valid weights.
+        ReviewError: The check is unknown.
     """
-    try:
-        policy = read_object(input_dir / "evaluation.json")
-    except FileNotFoundError:
-        requirement = specification.decode().strip()
-        if not requirement:
-            raise ReviewError("No criterion in the legacy specification") from None
-        return "review", [requirement], MODEL, None
-    mode, items = policy.get("mode"), policy.get("requirements")
+    path = CHECK_FILES.get(name)
+    if path is None:
+        raise ReviewError(f"Unknown check: {name}")
+    return cast(dict[str, object], json.loads(path.read_text()))
+
+
+def check_categories(name: str) -> list[dict[str, object]]:
+    """The categories of one check in their scoring order."""
+    return cast(list[dict[str, object]], check_definition(name)["categories"])
+
+
+@dataclass(frozen=True)
+class Category:
+    """One scored category: the written requirements, or one criterion of a check."""
+
+    name: str
+    check: str | None
+    weight: int
+    ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Policy:
+    """The frozen evaluation input with every criterion the judge grades, in scoring order."""
+
+    mode: str
+    criteria: tuple[str, ...]
+    model: str
+    weights: tuple[int, ...] | None
+    checks: tuple[str, ...]
+    categories: tuple[Category, ...]
+
+    @property
+    def written(self) -> tuple[int, ...]:
+        """The ids of the task's own requirements, which the agent grades."""
+        return self.categories[0].ids
+
+
+def valid_weight(value: object) -> bool:
+    """Accept an integer weight from 1 to 1000, but not a boolean."""
+    return type(value) is int and 1 <= value <= 1000
+
+
+def parse_policy(
+    policy: Mapping[str, object],
+    specification: bytes,
+    definitions: Callable[[str], list[dict[str, object]]] = check_categories,
+) -> Policy:
+    """Validate one frozen evaluation policy and expand its listed checks from definitions.
+
+    Raises:
+        ReviewError: The policy has unknown or invalid fields, an unknown/repeated check, or an unknown category weight.
+    """
+    extra = sorted(set(policy) - POLICY_KEYS)
+    if extra:
+        raise ReviewError(f"Unknown evaluation policy fields: {', '.join(extra)}"[:256])
+    mode = policy.get("mode")
     if (
         type(policy.get("protocol_version")) is not int
         or policy["protocol_version"] != 1
         or mode not in ("review", "fixture")
     ):
         raise ReviewError("Invalid evaluation policy version or mode")
-    if not isinstance(items, list) or not items:
-        raise ReviewError("No frozen criteria")
-    criteria: list[str] = []
-    for item in cast(list[object], items):
-        if not isinstance(item, str) or not item.strip() or item != item.strip() or item in criteria:
-            raise ReviewError("Invalid or repeated frozen criterion")
-        criteria.append(item)
+    if "requirements" in policy:
+        items = policy["requirements"]
+        if not isinstance(items, list) or not items:
+            raise ReviewError("No frozen criteria")
+        criteria: list[str] = []
+        for item in cast(list[object], items):
+            if not isinstance(item, str) or not item.strip() or item != item.strip() or item in criteria:
+                raise ReviewError("Invalid or repeated frozen criterion")
+            criteria.append(item)
+    else:
+        if "checks" in policy or "weights" in policy:
+            raise ReviewError("Tasks with checks or weights need written requirements")
+        fallback = specification.decode().strip()
+        if not fallback:
+            raise ReviewError("No frozen criteria")
+        criteria = [fallback]
     model = policy.get("model", MODEL)
     if not isinstance(model, str) or MODEL_NAME.fullmatch(model) is None:
         raise ReviewError("Invalid frozen judging model")
@@ -592,10 +648,117 @@ def evaluation_policy(input_dir: Path, specification: bytes) -> tuple[str, list[
     if weights is not None and (
         not isinstance(weights, list)
         or len(cast(list[object], weights)) != len(criteria)
-        or any(type(w) is not int or not 1 <= w <= 1000 for w in cast(list[object], weights))
+        or not all(valid_weight(w) for w in cast(list[object], weights))
     ):
         raise ReviewError("Invalid frozen weights")
-    return cast(str, mode), criteria, model, cast(list[int] | None, weights)
+    checks_raw = policy.get("checks", [])
+    if (
+        not isinstance(checks_raw, list)
+        or ("checks" in policy and not checks_raw)
+        or not all(valid_name(c) for c in cast(list[object], checks_raw))
+    ):
+        raise ReviewError("Invalid frozen checks")
+    checks = cast(list[str], checks_raw)
+    repeated = sorted({c for c in checks if checks.count(c) > 1})
+    if repeated:
+        raise ReviewError(f"Repeated check: {', '.join(repeated)}")
+    chosen_raw = policy.get("category_weights", {})
+    if not isinstance(chosen_raw, dict):
+        raise ReviewError("Invalid category weights")
+    chosen_map = cast(dict[object, object], chosen_raw)
+    invalid = [
+        f"{name}={value!r}" for name, value in chosen_map.items() if not valid_name(name) or not valid_weight(value)
+    ]
+    if invalid:
+        raise ReviewError(f"Invalid category weight: {', '.join(invalid)}"[:256])
+    chosen = cast(dict[str, int], chosen_map)
+    categories = [Category(FUNCTIONAL, None, chosen.get(FUNCTIONAL, 1), tuple(range(1, len(criteria) + 1)))]
+    for check in checks:
+        for item in definitions(check):
+            name = cast(str, item["name"])
+            if any(category.name == name for category in categories):
+                raise ReviewError(f"Category {name} of {check} is already scored")
+            criteria.append(cast(str, item["criterion"]))
+            categories.append(Category(name, check, chosen.get(name, 1), (len(criteria),)))
+    unknown = sorted(set(chosen) - {category.name for category in categories})
+    if unknown:
+        raise ReviewError(f"Unknown category in category_weights: {', '.join(unknown)}"[:256])
+    return Policy(
+        cast(str, mode),
+        tuple(criteria),
+        model,
+        tuple(cast(list[int], weights)) if weights is not None else None,
+        tuple(checks),
+        tuple(categories),
+    )
+
+
+def evaluation_policy(
+    input_dir: Path,
+    specification: bytes,
+    definitions: Callable[[str], list[dict[str, object]]] = check_categories,
+) -> Policy:
+    """Read the frozen policy and add the criteria of each check it lists from definitions.
+
+    An older validator supplies one whole-task criterion.
+
+    Raises:
+        ReviewError: The policy is invalid, names an unknown or repeated check, or weighs an unknown category.
+    """
+    try:
+        policy = read_object(input_dir / "evaluation.json")
+    except FileNotFoundError:
+        requirement = specification.decode().strip()
+        if not requirement:
+            raise ReviewError("No criterion in the legacy specification") from None
+        return Policy("review", (requirement,), MODEL, None, (), (Category(FUNCTIONAL, None, 1, (1,)),))
+    return parse_policy(policy, specification, definitions)
+
+
+def validate_task_file(path: Path, definitions: Callable[[str], list[dict[str, object]]] = check_categories) -> Policy:
+    """Validate an operator task JSON file against the judge's own scoring rules.
+
+    Raises:
+        ReviewError: The file cannot be read or violates the task or scoring schema.
+    """
+    try:
+        raw = read_object(path)
+    except (OSError, ValueError) as error:
+        raise ReviewError(f"Cannot read task file: {error}") from error
+    specification = raw.get("specification")
+    if not isinstance(specification, str) or not specification.strip() or len(specification) > 200_000:
+        raise ReviewError("Task specification must be a non-empty string of at most 200,000 characters")
+    reserved = sorted(set(raw) & {"mode", "model"})
+    if reserved:
+        raise ReviewError(f"Task file must not set validator fields: {', '.join(reserved)}")
+    policy = {key: value for key, value in raw.items() if key != "specification"}
+    policy.setdefault("protocol_version", 1)
+    policy["mode"] = "review"
+    return parse_policy(policy, specification.encode(), definitions)
+
+
+def category_scores(requirements: Sequence[Requirement], policy: Policy) -> list[float]:
+    """Score each category: the written requirements by their weights, a check's criteria by their plain mean."""
+    points = {item.id: VERDICT_POINTS[item.verdict] for item in requirements}
+    scores: list[float] = []
+    for category in policy.categories:
+        used = (policy.weights if category.check is None else None) or (1,) * len(category.ids)
+        scores.append(math.fsum(w * points[i] for w, i in zip(used, category.ids, strict=True)) / sum(used))
+    return scores
+
+
+def overall_score(policy: Policy, scores: Sequence[float]) -> float:
+    """Average the category scores by their weights; the model never supplies a number itself."""
+    weights = [category.weight for category in policy.categories]
+    return math.fsum(w * s for w, s in zip(weights, scores, strict=True)) / sum(weights)
+
+
+def category_records(policy: Policy, scores: Sequence[float]) -> list[dict[str, object]]:
+    """The categories as review.json records them."""
+    return [
+        {"name": c.name, "check": c.check, "weight": c.weight, "requirements": list(c.ids), "score": s}
+        for c, s in zip(policy.categories, scores, strict=True)
+    ]
 
 
 def relative_file(value: str) -> bool:
@@ -819,32 +982,18 @@ def assessed_requirements(
     return parse_requirements(cast(list[object], items), criteria, ids)
 
 
-def visual_criteria(criteria: Sequence[str]) -> dict[int, str]:
-    """Map the ids of tagged criteria to their visual-v1 names.
-
-    Raises:
-        ReviewError: A tag names another routine or an unknown or repeated criterion.
-    """
-    tagged: dict[int, str] = {}
-    for index, text in enumerate(criteria, 1):
-        match = VISUAL_TAG.match(text)
-        if match is None:
-            continue
-        if match[1] != ROUTINE or match[2] not in ("render", *CHECKLISTS) or match[2] in tagged.values():
-            raise ReviewError(f"Unsupported visual criterion: {match[0].strip()}")
-        tagged[index] = match[2]
-    return tagged
-
-
 def rubric() -> dict[str, list[dict[str, str]]]:
-    """The packaged checklist questions by criterion."""
-    packaged = cast(dict[str, dict[str, list[dict[str, str]]]], json.loads((VISUAL / f"{ROUTINE}.json").read_text()))
-    return packaged["criteria"]
+    """The packaged checklist questions by category."""
+    return {
+        cast(str, category["name"]): cast(list[dict[str, str]], category["questions"])
+        for category in check_categories(ROUTINE)
+        if category["decided_by"] == "checklist"
+    }
 
 
 def samples() -> int:
     """How many independent checklist samples decide each question."""
-    return cast(dict[str, int], json.loads((VISUAL / f"{ROUTINE}.json").read_text()))["samples"]
+    return cast(int, check_definition(ROUTINE)["samples"])
 
 
 def checklist_schema(ids: Sequence[str]) -> dict[str, object]:
@@ -876,7 +1025,7 @@ def ask_checklist(
     Raises:
         ReviewError: Every attempt failed.
     """
-    questions = [item for name in CHECKLISTS if name in names for item in rubric()[name]]
+    questions = [item for name, items in rubric().items() if name in names for item in items]
     ids = [item["id"] for item in questions]
 
     def attempt() -> tuple[dict[str, bool], list[str]]:
@@ -914,38 +1063,104 @@ def checklist_majority(taken: Sequence[Mapping[str, bool]]) -> dict[str, bool]:
     return {key: 2 * sum(sample[key] for sample in taken) > len(taken) for key in taken[0]}
 
 
+def mobile_width() -> str:
+    """The mobile viewport width from the packaged definition, as an audit summary key."""
+    return str(cast(dict[str, list[int]], check_definition(ROUTINE)["viewports"])["mobile"][0])
+
+
+def mobile_overflow(audit: Mapping[str, object]) -> bool:
+    """The page is wider than the mobile viewport."""
+    return cast(dict[str, bool], audit["overflow"])[mobile_width()]
+
+
+def broken_image(audit: Mapping[str, object]) -> bool:
+    """A visible image failed to load."""
+    return bool(cast(dict[str, object], audit["imagery"])["broken"])
+
+
+def image_present(audit: Mapping[str, object]) -> bool:
+    """A loaded image-like element of meaningful size exists."""
+    return cast(dict[str, object], audit["imagery"])["present"] is True
+
+
+# What the definition's requirements and caps refer to in the audit summary.
+FINDINGS: dict[str, Callable[[Mapping[str, object]], bool]] = {
+    "mobile_overflow": mobile_overflow,
+    "broken_image": broken_image,
+    "image_present": image_present,
+}
+
+
+def entries(category: Mapping[str, object], key: str) -> list[dict[str, object]]:
+    """The rules, requirements or caps of one category; a category without them has none."""
+    return cast(list[dict[str, object]], category.get(key, []))
+
+
+def visual_outcomes(audit: Mapping[str, object]) -> dict[str, bool]:
+    """Whether each rule holds, each requirement is met and each cap is not triggered, by definition id.
+
+    Raises:
+        ReviewError: The audit reported a finding that no rule names.
+    """
+    if audit.get("rendered") is not True:
+        return {}
+    defects = set(cast(list[str], audit["defects"]))
+    outcomes: dict[str, bool] = {}
+    named: set[str] = set()
+    for category in check_categories(ROUTINE):
+        for rule in entries(category, "rules"):
+            named.add(cast(str, rule["finding"]))
+            outcomes[cast(str, rule["id"])] = rule["finding"] not in defects
+        for requirement in entries(category, "requires"):
+            outcomes[cast(str, requirement["id"])] = FINDINGS[cast(str, requirement["finding"])](audit)
+        for cap in entries(category, "caps"):
+            outcomes[cast(str, cap["id"])] = not FINDINGS[cast(str, cap["finding"])](audit)
+    if defects - named:
+        raise ReviewError(f"Visual audit reported an unknown finding: {', '.join(sorted(defects - named))}")
+    return outcomes
+
+
 def visual_verdicts(
     names: Sequence[str], audit: Mapping[str, object], majority: Mapping[str, bool]
 ) -> dict[str, tuple[Verdict, str]]:
-    """Turn the audit's findings and the checklist majorities into verdicts by the fixed rules of visual-v1."""
+    """Apply the definition's rules to the audit's findings and the checklist majorities.
+
+    Raises:
+        ReviewError: The audit reported a finding that no rule names.
+    """
     if audit.get("rendered") is not True:
         why = "the audit exceeded its time bound" if audit.get("timed_out") else "no site rendered"
         return {name: ("unmet", f"{ROUTINE}: {why}") for name in names}
-    defects = cast(list[str], audit["defects"])
-    imagery = cast(dict[str, object], audit["imagery"])
-    # A cap applies where three screenshots can under-show a reliable finding; other findings count on render only.
-    caps = {
-        "layout": ["mobile overflow"] if cast(dict[str, bool], audit["overflow"])["390"] else [],
-        "imagery": ["a broken image"] if imagery["broken"] else [],
-    }
+    outcomes = visual_outcomes(audit)
     verdicts: dict[str, tuple[Verdict, str]] = {}
-    for name in names:
-        if name == "render":
-            decisive = len(defects) > 1 and any(defect in DECISIVE_DEFECTS for defect in defects)
-            verdict: Verdict = "met" if not defects else "unmet" if decisive else "partial"
-            found_text = f"defects {', '.join(defects)}" if defects else "no defects"
-            verdicts[name] = (verdict, f"{ROUTINE} audit: {found_text}")
+    for category in check_categories(ROUTINE):
+        name = cast(str, category["name"])
+        if name not in names:
             continue
-        if name == "imagery" and imagery["present"] is not True:
-            verdicts[name] = ("unmet", f"{ROUTINE} audit: no loaded image or graphic of meaningful size")
+        if category["decided_by"] == "audit":
+            failed = [rule for rule in entries(category, "rules") if not outcomes[cast(str, rule["id"])]]
+            # Several failing rules make render unmet only when one of them is decisive, measured without judgement.
+            decisive = len(failed) > 1 and any(rule["decisive"] is True for rule in failed)
+            verdict: Verdict = "met" if not failed else "unmet" if decisive else "partial"
+            ids, findings = (", ".join(cast(str, rule[key]) for rule in failed) for key in ("id", "finding"))
+            found = f"{ids} fail ({findings})" if failed else "every rule holds"
+            verdicts[name] = (verdict, f"{ROUTINE} audit: {found}")
             continue
-        ids = [item["id"] for item in rubric()[name]]
-        failed = [key for key in ids if not majority[key]]
-        yes = len(ids) - len(failed)
-        verdict = "met" if not failed else "partial" if 2 * yes >= len(ids) else "unmet"
-        reason = f"{ROUTINE} checklist: {yes} of {len(ids)} hold" + (f"; not {', '.join(failed)}" if failed else "")
-        if verdict == "met" and caps.get(name):
-            verdict, reason = "partial", f"{reason}; capped by {' and '.join(caps[name])}"
+        missing = [cast(str, r["id"]) for r in entries(category, "requires") if not outcomes[cast(str, r["id"])]]
+        if missing:
+            verdicts[name] = ("unmet", f"{ROUTINE} audit: {', '.join(missing)} not met")
+            continue
+        # The questions come from rubric(), as ask_checklist() asks them, so a replaced rubric() gets matching verdicts.
+        questions = [question["id"] for question in rubric()[name]]
+        unheld = [key for key in questions if not majority[key]]
+        yes = len(questions) - len(unheld)
+        verdict = "met" if not unheld else "partial" if 2 * yes >= len(questions) else "unmet"
+        reason = f"{ROUTINE} checklist: {yes} of {len(questions)} hold" + (
+            f"; not {', '.join(unheld)}" if unheld else ""
+        )
+        caps = [cast(str, c["id"]) for c in entries(category, "caps") if not outcomes[cast(str, c["id"])]]
+        if verdict == "met" and caps:
+            verdict, reason = "partial", f"{reason}; capped by {', '.join(caps)}"
         verdicts[name] = (verdict, reason)
     return verdicts
 
@@ -1101,7 +1316,7 @@ def audit_summary(row: Mapping[str, object]) -> dict[str, object]:
         or not isinstance(imagery, dict)
         or not {"present", "broken"} <= set(cast(dict[str, object], imagery))
         or not isinstance(overflow, dict)
-        or "390" not in overflow
+        or type(cast(dict[str, object], overflow).get(mobile_width())) is not bool
     ):
         raise ReviewError("Visual audit summary is malformed")
     return summary
@@ -1142,7 +1357,7 @@ def grade_visual(
         ReviewError: A screenshot is missing, a retained record is invalid or the model keeps failing.
     """
     audit = audit_summary(history[0])
-    ids = [item["id"] for name in CHECKLISTS if name in names for item in rubric()[name]]
+    ids = [item["id"] for name, items in rubric().items() if name in names for item in items]
     taken: list[dict[str, bool]] = []
     models: set[str] = set()
     if audit["rendered"]:
@@ -1179,6 +1394,7 @@ def grade_visual(
         "samples": taken,
         "majority": majority,
         "verdicts": {name: {"verdict": verdict, "reason": reason} for name, (verdict, reason) in verdicts.items()},
+        "outcomes": visual_outcomes(audit),
         "resolved_models": sorted(models),
     }
     # Grading is a pure function of the retained evidence, so a record from an earlier run must be identical.
@@ -1190,20 +1406,21 @@ def grade_visual(
 def review(
     specification: bytes,
     inventory: list[str],
-    criteria: Sequence[str],
+    policy: Policy,
     review_path: Path,
     identity: Mapping[str, object],
     call: ModelCall,
-    model: str = MODEL,
     sandbox: RunnerChannel = RUNNER,
-    weights: Sequence[int] | None = None,
-) -> float:
+) -> tuple[float, dict[str, float]]:
     """Run a durable observe/act loop; only the sandbox executes generated commands.
+
+    Returns the score and the score of each category.
 
     Raises:
         ReviewError: Model, runner or retained evidence is unavailable or inconsistent.
         InvalidSubmission: The model showed that the project cannot run in the sandbox at all.
     """
+    model, criteria = policy.model, policy.criteria
     evidence: dict[str, object] = {}
     try:
         evidence = read_object(review_path)
@@ -1222,8 +1439,8 @@ def review(
         resolved: set[str] = set()
         withheld: set[str] = set()
         deadline, exhausted = sandbox.deadline(), False
-        tagged = visual_criteria(criteria)
-        agent_ids = [i for i in range(1, len(criteria) + 1) if i not in tagged] if tagged else None
+        checked = {i: c.name for c in policy.categories if c.check == ROUTINE for i in c.ids}
+        agent_ids = list(policy.written) if checked else None
         visual: dict[str, object] | None = None
 
         def budget() -> dict[str, object]:
@@ -1232,16 +1449,13 @@ def review(
 
         skills = "\n\n".join(path.read_text() for path in sorted(SKILLS.glob("*.md")))
         for index in count(1):
-            # With tagged criteria the controller's own steps come first, then the grading, then the agent.
-            fixed = fixed_step(index, history) if tagged else None
-            if tagged and fixed is None:
-                if visual is None:
-                    visual = grade_visual(
-                        list(tagged.values()), history, review_path, attribution, specification, call, model
-                    )
-                    resolved.update(cast(list[str], visual["resolved_models"]))
-                if not agent_ids:
-                    fixed = ROUTINE_FINISH
+            # With a visual-v1 check the controller's own steps come first, then the grading, then the agent.
+            fixed = fixed_step(index, history) if checked else None
+            if checked and fixed is None and visual is None:
+                visual = grade_visual(
+                    list(checked.values()), history, review_path, attribution, specification, call, model
+                )
+                resolved.update(cast(list[str], visual["resolved_models"]))
             decision_path = review_path.with_name(f"step-{index}.decision.json")
             try:
                 retained = read_object(decision_path)
@@ -1253,7 +1467,7 @@ def review(
 
                     def prompt(boundary: str, note: str = "") -> tuple[str, str]:
                         data = agent_input(specification, inventory, criteria, history, boundary, budget(), agent_ids)
-                        rules = INSTRUCTIONS.format(boundary=boundary) + (VISUAL_NOTE if tagged else "")
+                        rules = INSTRUCTIONS.format(boundary=boundary) + (VISUAL_NOTE if checked else "")
                         return rules + "\n\n" + skills, data + note
 
                     hidden: list[str] = []
@@ -1305,7 +1519,7 @@ def review(
                     graded = cast(dict[str, dict[str, str]], visual["verdicts"])
                     items += [
                         Requirement(i, criteria[i - 1], cast(Verdict, graded[name]["verdict"]), graded[name]["reason"])
-                        for i, name in tagged.items()
+                        for i, name in checked.items()
                     ]
                     items.sort(key=lambda item: item.id)
                 publish_json(
@@ -1318,13 +1532,15 @@ def review(
                         "resolved_models": sorted(resolved),
                     },
                 )
+                scores = category_scores(items, policy)
                 evidence = publish_json(
                     review_path,
                     {
                         **identity,
                         "model": model,
                         "resolved_models": sorted(resolved),
-                        "score": score_requirements(items, weights),
+                        "score": overall_score(policy, scores),
+                        "categories": category_records(policy, scores),
                         "requirements": [asdict(item) for item in items],
                     },
                 )
@@ -1414,16 +1630,18 @@ def review(
                 elif outcome["timed_out"] is True:
                     raise ReviewError("Sandbox was stopped by the round lifecycle") from None
     items = parse_requirements(evidence.get("requirements"), criteria)
-    score = score_requirements(items, weights)
+    scores = category_scores(items, policy)
+    score = overall_score(policy, scores)
     if (
         any(evidence.get(k) != v for k, v in identity.items())
-        or not isinstance(evidence.get("model"), str)
-        or not evidence["model"]
+        or evidence.get("model") != model
         or type(evidence.get("score")) not in (int, float)
         or evidence["score"] != score
         or evidence.get("requirements") != [asdict(item) for item in items]
+        or evidence.get("categories") != category_records(policy, scores)
     ):
         raise ReviewError("Persisted review differs from the job or frozen rubric")
+    categories = {category.name: s for category, s in zip(policy.categories, scores, strict=True)}
     print(
         json.dumps(
             {
@@ -1431,10 +1649,11 @@ def review(
                 "model": evidence["model"],
                 "requirements": len(items),
                 "score": score,
+                "categories": categories,
             }
         )
     )
-    return score
+    return score, categories
 
 
 def evaluate_locked(
@@ -1460,32 +1679,27 @@ def evaluate_locked(
     checked: list[str] = []
     failure: str | None = None
     score: float | None = None
+    categories: dict[str, float] | None = None
     try:
         specification = read_regular(input_dir / "specification.md")
         if hashlib.sha256(specification).hexdigest() != specification_hash:
             raise ValueError("Specification digest mismatch")
-        mode, criteria, model, weights = evaluation_policy(input_dir, specification)
+        policy = evaluation_policy(input_dir, specification)
         checked = project_files(submission_dir)
-        if mode == "fixture":
+        if policy.mode == "fixture":
             score = secrets.SystemRandom().uniform(0.0, 1.0)
             print(json.dumps({"event": "judge_fixture_score", "score": score}))
         else:
-            score = review(
-                specification,
-                checked,
-                criteria,
-                report_dir / "review.json",
-                identity,
-                call,
-                model,
-                sandbox,
-                weights,
+            score, categories = review(
+                specification, checked, policy, report_dir / "review.json", identity, call, sandbox
             )
     except InvalidSubmission as error:
         failure = f"Invalid submission: {error}"[:512]
     except ValueError as error:
         failure = f"Review unavailable: {error}"[:512]
-    report = {**identity, "checked_files": checked, "score": score, "failure": failure}
+    report: dict[str, object] = {**identity, "checked_files": checked, "score": score, "failure": failure}
+    if categories is not None:
+        report["categories"] = categories
     return report_exit_code(publish_json(path, report), identity)
 
 
@@ -1505,9 +1719,31 @@ def evaluate(
         os.close(directory)
 
 
-def main() -> int:
-    """Run the judge-v1 contract with executor-isolated behavioral evidence."""
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the judge-v1 contract, or validate an operator task file with `--validate-task <path>`."""
+    args = list(sys.argv[1:] if argv is None else argv)
     try:
+        if len(args) == 2 and args[0] == "--validate-task":
+            policy = validate_task_file(Path(args[1]))
+            print(
+                json.dumps(
+                    {
+                        "event": "task_valid",
+                        "path": args[1],
+                        "criteria": len(policy.criteria),
+                        "categories": {category.name: category.weight for category in policy.categories},
+                    }
+                )
+            )
+            return 0
+        if args:
+            print(
+                json.dumps(
+                    {"event": "judge_failed", "reason": "Usage: factory-horde-judge [--validate-task <task.json>]"}
+                ),
+                file=sys.stderr,
+            )
+            return 1
         return evaluate(Path("/input"), Path("/submission"), Path("/report"))
     except (OSError, ValueError) as error:
         print(

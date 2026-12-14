@@ -37,7 +37,7 @@ from validator.health import ExecutorHealth, ExecutorMetrics, Readiness, fresh
 from validator.records import Record, RoundPlan, StopRequest, is_job_filename
 from validator.result_records import JobResult, ResultProjection
 from validator.result_repository import ResultRepository
-from validator.weighing import WeightCalculation, mean_task_scores
+from validator.weighing import WeightCalculation, mean_category_scores, mean_task_scores
 
 _logger = structlog.get_logger(__name__)
 _events = Counter("factory_horde_health_checks_total", "Application readiness observations", ("outcome",))
@@ -60,6 +60,7 @@ class RoundView:
     usable_sequence: int | None = None
     scores: Mapping[str, float] | None = None
     factories: Mapping[str, str] | None = None
+    categories: Mapping[str, Mapping[str, float]] | None = None
 
 
 def factory_names(plan: RoundPlan | None) -> dict[str, str]:
@@ -312,6 +313,7 @@ class HealthSampler:
                     usable_sequence=usable[0].sequence if usable else None,
                     scores={str(key): score for key, score in mean_task_scores(usable[1]).items()} if usable else None,
                     factories=factory_names(usable[0]) if usable else None,
+                    categories={str(k): v for k, v in mean_category_scores(usable[1]).items()} if usable else None,
                 )
                 if rounds
                 else None
@@ -435,6 +437,16 @@ class HealthCollector:
                 yield by_factory(
                     "usable_score", "Accepted score in the latest usable round", view.scores, view.factories or {}
                 )
+            if view.categories:
+                family = GaugeMetricFamily(
+                    "factory_horde_usable_category_score",
+                    "Accepted category score in the latest usable round, averaged over tasks",
+                    labels=["miner_hotkey", "factory", "category"],
+                )
+                for hotkey, scores in sorted(view.categories.items()):
+                    for name, value in sorted(scores.items()):
+                        family.add_metric([hotkey, (view.factories or {}).get(hotkey, ""), name], value)
+                yield family
         weights = self.sampler.weights
         if weights is not None:
             yield by_factory(

@@ -273,7 +273,7 @@ class Check:
             stop_grace_seconds=5,
             cohort=tuple(CohortMember(miner_hotkey=m.hotkey, uid=m.uid, image=image) for m in miners),
             specification_sha256=hashlib.sha256(specification.encode()).hexdigest(),
-            evaluation=EvaluationPolicy(mode="fixture", requirements=(specification,)),
+            evaluation=EvaluationPolicy.model_validate({"mode": "fixture", "requirements": [specification.strip()]}),
         )
         self.repository().prepare_round(plan, specification)
         return plan
