@@ -1,8 +1,7 @@
 """Following the chain: reading its factories and choosing the factory in use.
 
 A sync reads the subnet and makes the best candidate the factory in use, whatever the runner says about it; it asks
-the runner to get that factory's image ready before a customer's first turn, and keeps whether the runner found it
-able to change projects. Without candidates the factory in use
+the runner to get that factory's image ready before a customer's first turn. Without candidates the factory in use
 stays, even when the chain lists it no more. Staff can name a miner in the admin whose committed factory is used
 instead, whatever its incentive; without a valid commitment of that miner the sync chooses as without it.
 """
@@ -15,7 +14,7 @@ from django.utils import timezone
 
 from facilitator.factory import providers as factory_providers
 from facilitator.factory.errors import FactoryError
-from facilitator.factory.values import Factory, FactoryReadiness, FactoryReadinessStatus
+from facilitator.factory.values import Factory, FactoryReadinessStatus
 
 from . import providers
 from .contact import ChainReadError
@@ -46,15 +45,9 @@ def sync_chain() -> None:
     stored = _stored_state()
     previous = stored.factory_in_use
     chosen = _override(subnet, stored.override_miner_hotkey) or (candidates[0].factory if candidates else None)
-    changes = stored.factory_changes
     if chosen is not None:
         in_use: Factory | None = chosen
-        readiness = _prepare(chosen)
-        runner_failed = readiness is None
-        if readiness is not None and readiness.status == FactoryReadinessStatus.READY:
-            changes = readiness.changes
-        elif chosen != previous:
-            changes = None
+        runner_failed = not _prepare(chosen)
     else:
         in_use, runner_failed = previous, False
     listed = [
@@ -75,7 +68,7 @@ def sync_chain() -> None:
         state.read_at = timezone.now()
         state.factories = [asdict(entry) for entry in listed]
         if in_use is not None:
-            state.miner_hotkey, state.image, state.factory_changes = in_use.miner_hotkey, in_use.image, changes
+            state.miner_hotkey, state.image = in_use.miner_hotkey, in_use.image
         state.save()
     if in_use is not None and in_use != previous:
         logger.info(
@@ -121,8 +114,8 @@ def _override(subnet: SubnetRead, hotkey: str) -> Factory | None:
     return Factory(image=image, miner_hotkey=hotkey)
 
 
-def _prepare(factory: Factory) -> FactoryReadiness | None:
-    """Ask the runner to get the factory's image ready; None when the runner could not be asked."""
+def _prepare(factory: Factory) -> bool:
+    """Ask the runner to get the factory's image ready; False when the runner could not be asked."""
     try:
         readiness = factory_providers.factory_contact().prepare_factory(factory.image)
     except FactoryError as error:
@@ -132,7 +125,7 @@ def _prepare(factory: Factory) -> FactoryReadiness | None:
             image=factory.image,
             error=repr(error),
         )
-        return None
+        return False
     if readiness.status == FactoryReadinessStatus.FAILED:
         logger.info(
             "Factory runner failed to prepare a factory",
@@ -140,7 +133,7 @@ def _prepare(factory: Factory) -> FactoryReadiness | None:
             image=factory.image,
             error=readiness.error,
         )
-    return readiness
+    return True
 
 
 def _stored_state() -> ChainState:

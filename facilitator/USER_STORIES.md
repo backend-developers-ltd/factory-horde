@@ -170,10 +170,8 @@ As a user, I can download what the factory built and read how to run it, so that
 As a user, I can open the website the factory built for me in my browser, so that I can see it without unzipping or hosting it.
 
 - When my finished build is a website, my build page offers "Open your website" above the download, and it opens in a new tab.
-- The site shows the files I can also download, starting from its home page.
 - An address of the site works for an hour; after that it tells me so, and I can open the site again from my build page.
 - Only I can open it from my build page; people with the build's link get the page and the download, not the site.
-- A build without a home page at the top of its files offers only the download.
 
 ### Changing my finished application
 
@@ -182,8 +180,8 @@ As a user, I can ask the factory to change something in my finished application,
 - On my build page I say in my own words what should change and pay for it the way I paid for the build; a key is asked for every change and never shown again.
 - While the change is made, I follow it like the build, see what I asked for, and can still open and download the previous version.
 - When the change fails or is cancelled, I see why, nothing is lost: the previous version stays my application, and I can ask again with my request still filled in.
-- Every finished version stays listed with what was changed in it and when, and I can open and download each one.
-- When a change cannot be made right now, for example because the factory in use cannot change applications, I am told why.
+- Every finished version stays listed with what was changed in it, and I can open and download each one.
+- When the factory in use cannot change applications, I am told so.
 
 ## Progress
 
@@ -202,7 +200,7 @@ As a user, I come back to my project after leaving the page once I have paid, al
 - After payment, the home page leads me back to my build through "Continue your project", never to an empty wizard.
 - From the moment the first build starts, my build page gives me a private link; opening it in another browser shows my project there as it is here, with its conversation, its versions, the site and the way to ask for changes.
 - I am told to keep the private link to myself, because whoever has it can do the same; the share link only shows a build to others.
-- A browser that opens my private link leaves the project it had open; a link that is not known says so.
+- A link that is not known says so.
 - The build continues while I am away, I see the state it has reached, and I am never asked to pay or to give my key again for the same build.
 
 ### Starting over

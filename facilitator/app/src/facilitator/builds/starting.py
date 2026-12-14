@@ -4,12 +4,8 @@ The build is recorded as `starting` before the runner is asked, and the runner's
 happens next: accepted → `waiting`; definitely not started → the record is removed and the user may pay
 again; unknown → the record stays `starting` until the build sync learns the runner's state. A user's
 key is thus never spent on a second build by accident.
-
-A change is a build of the same project that starts from the current version's files and the customer's
-request; once its files are stored it is the project's new current version.
 """
 
-from collections.abc import Callable
 from uuid import UUID
 
 import structlog
@@ -42,7 +38,6 @@ from .models import Build, BuildStatus
 logger = structlog.get_logger(__name__)
 
 BUILD_NOT_STARTED = "We couldn't start the build: {reason}. Nothing was started, so you can try again."
-CHANGE_NOT_STARTED = "We couldn't start the change: {reason}. Nothing was started, so you can try again."
 FACTORY_CANNOT_CHANGE = (
     "The factory in use right now can't change an existing project, so nothing was started. Check back later."
 )
@@ -57,57 +52,31 @@ def start_build(project_id: UUID, payment_method: str, api_key: ApiKey | None, *
     nothing, while no factory is available, and `UpstreamFailureError` when the runner certainly did not start the
     build.
     """
-    build, credentials = _record_build(project_id, payment_method, api_key, staff=staff)
-    _ask_runner(
-        build,
-        credentials,
-        lambda: providers.factory_contact().start_build(
-            BuildId(build.id), build.specification, credentials, build.factory
-        ),
-        not_started=BUILD_NOT_STARTED,
-        discard=_discard,
-    )
+    _ask_runner(*_record_build(project_id, payment_method, api_key, staff=staff))
 
 
 def start_change(project_id: UUID, request: str, payment_method: str, api_key: ApiKey | None, *, staff: bool) -> None:
-    """Start changing the project's current version as `request` asks, paid like a build.
-
-    The change goes to the factory in use when it is paid, and keeps it. Raises `ConflictError` when the project
-    cannot be changed now, `ServiceBusyError`, recording nothing, while no factory is available, and
-    `UpstreamFailureError` when the runner certainly did not start the change.
-    """
-    build, base, credentials = _record_change(project_id, request, payment_method, api_key, staff=staff)
-    _ask_runner(
-        build,
-        credentials,
-        lambda: providers.factory_contact().start_change(
-            BuildId(build.id), BuildId(base.id), build.change_request, credentials, build.factory
-        ),
-        not_started=CHANGE_NOT_STARTED,
-        discard=_discard_change,
-    )
+    """Start changing the project's current version as `request` asks, paid like a build; raises as `start_build`
+    does, and `ConflictError` when the project cannot be changed now."""
+    _ask_runner(*_record_change(project_id, request, payment_method, api_key, staff=staff))
 
 
-def _ask_runner(
-    build: Build,
-    credentials: BuildCredentials,
-    start: Callable[[], None],
-    *,
-    not_started: str,
-    discard: Callable[[Build], None],
-) -> None:
-    """Ask the runner to start the recorded build and settle the record by its answer."""
+def _ask_runner(build: Build, credentials: BuildCredentials) -> None:
     key_forms = _key_forms(credentials)
+    contact = providers.factory_contact()
     try:
-        start()
-    except FactoryNoChangesError as error:
-        logger.warning("Factory cannot change projects", build_id=str(build.id), image=build.image or None)
-        discard(build)
-        raise UpstreamFailureError(FACTORY_CANNOT_CHANGE) from error
+        if build.base_id is None:
+            contact.start_build(BuildId(build.id), build.specification, credentials, build.factory)
+        else:
+            contact.start_change(
+                BuildId(build.id), BuildId(build.base_id), build.change_request, credentials, build.factory
+            )
     except (FactoryRejectedError, FactoryUnreachableError) as error:
         logger.warning("Factory did not start a build", build_id=str(build.id), error=redacted_repr(error, *key_forms))
-        discard(build)
-        raise UpstreamFailureError(not_started.format(reason=_reason(error, key_forms))) from error
+        _discard(build)
+        if isinstance(error, FactoryNoChangesError):
+            raise UpstreamFailureError(FACTORY_CANNOT_CHANGE) from error
+        raise UpstreamFailureError(BUILD_NOT_STARTED.format(reason=_reason(error, key_forms))) from error
     except FactoryError as error:
         logger.warning(
             "Build start outcome unknown; the build sync will settle it",
@@ -119,11 +88,7 @@ def _ask_runner(
             status=BuildStatus.WAITING, last_status_ok_at=timezone.now()
         )
         logger.info(
-            "Build started",
-            build_id=str(build.id),
-            base_id=str(build.base_id) if build.base_id else None,
-            payment_method=build.payment_method,
-            image=build.image or None,
+            "Build started", build_id=str(build.id), payment_method=build.payment_method, image=build.image or None
         )
     builds_started.labels(build.payment_method).inc()
 
@@ -163,10 +128,10 @@ def _record_build(
 
 def _record_change(
     project_id: UUID, request: str, payment_method: str, api_key: ApiKey | None, *, staff: bool
-) -> tuple[Build, Build, BuildCredentials]:
+) -> tuple[Build, BuildCredentials]:
     with transaction.atomic():
         state = ProjectState.for_update(project_id)
-        base = state.version_to_change().build
+        base = state.version_to_change()
         method = offered_payment_method(payment_method, staff=staff)
         credentials = method.authorize(api_key)
         factory = factory_to_use()
@@ -185,17 +150,16 @@ def _record_change(
             image=factory.image if factory else "",
             archive_filename=base.archive_filename,
         )
-    return build, base, credentials
-
-
-def _discard_change(build: Build) -> None:
-    Build.objects.filter(pk=build.id, status=BuildStatus.STARTING).delete()
+    return build, credentials
 
 
 def _discard(build: Build) -> None:
     with transaction.atomic():
         Build.objects.filter(pk=build.id, status=BuildStatus.STARTING).delete()
-        Project.objects.filter(pk=build.project_id, step=Step.BUILD).update(step=Step.REVIEW, updated_at=timezone.now())
+        if build.base_id is None:
+            Project.objects.filter(pk=build.project_id, step=Step.BUILD).update(
+                step=Step.REVIEW, updated_at=timezone.now()
+            )
 
 
 def _key_forms(credentials: BuildCredentials) -> tuple[str, str]:

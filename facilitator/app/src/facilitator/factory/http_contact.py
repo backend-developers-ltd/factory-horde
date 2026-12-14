@@ -54,7 +54,6 @@ class Operation(StrEnum):
     INTERVIEW_TURN = "interview_turn"
     FORGET_CONVERSATION = "forget_conversation"
     START_BUILD = "start_build"
-    START_CHANGE = "start_change"
     BUILD_STATUS = "build_status"
     BUILD_ARCHIVE = "build_archive"
     PREPARE_FACTORY = "prepare_factory"
@@ -63,7 +62,6 @@ class Operation(StrEnum):
 _OUTCOMES: dict[type[FactoryError], str] = {
     FactoryRejectedError: "rejected",
     FactoryNoInterviewError: "no_interview",
-    FactoryNoChangesError: "no_changes",
     FactoryConversationBusyError: "conversation_busy",
     FactoryUnreachableError: "unreachable",
     FactoryOutcomeUnknownError: "outcome_unknown",
@@ -149,7 +147,7 @@ class HttpFactoryContact(FactoryContact):
         credentials: BuildCredentials,
         factory: Factory | None,
     ) -> None:
-        with _observe(Operation.START_CHANGE):
+        with _observe(Operation.START_BUILD):
             response = self._transport.send(
                 "PUT",
                 f"/builds/{build_id}",

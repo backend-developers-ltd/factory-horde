@@ -202,7 +202,6 @@ export function buildFixture(overrides: Partial<Build> = {}): Build {
     site_url: null,
     factory: PIPELINE_FACTORY,
     version: null,
-    base_version: null,
     change_request: null,
     ...overrides,
   };
@@ -229,7 +228,6 @@ export function completedBuildFixture(overrides: Partial<Build> = {}): Build {
   });
 }
 
-/** A finished version of the bakery website, with its files and its site; the first one unless it names a change. */
 export function versionFixture(number: number, overrides: Partial<ProjectVersion> = {}): ProjectVersion {
   return {
     number,
@@ -263,7 +261,6 @@ export function projectFixture(overrides: Partial<Project> = {}): Project {
     build: null,
     versions: [],
     can_change: false,
-    change_blocker: null,
     private_token: null,
     ...overrides,
   };

@@ -5,9 +5,17 @@ from uuid import UUID
 
 from csp.constants import NONE
 from csp.decorators import csp
-from django.http import FileResponse, HttpResponseBase, HttpResponseRedirect, JsonResponse
+from django.http import (
+    FileResponse,
+    HttpRequest,
+    HttpResponseBase,
+    HttpResponseNotFound,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.http import require_safe
 from rest_framework import status
 from rest_framework.exceptions import AuthenticationFailed, NotAuthenticated, NotFound
 from rest_framework.permissions import AllowAny
@@ -20,8 +28,12 @@ from facilitator.builds import sites, starting
 from facilitator.builds.downloads import archive_response
 from facilitator.builds.models import Build
 from facilitator.chain.selection import chain_overview
+from facilitator.core import identifiers
 from facilitator.core.identifiers import ShareToken
-from facilitator.projects import conversation, editing, interview, lifecycle, private_links
+from facilitator.core.pages import notice_page
+from facilitator.projects import conversation, editing, interview, lifecycle
+from facilitator.projects.models import Project
+from facilitator.projects.state import ProjectState
 from facilitator.scores import reports
 from facilitator.scores.dashboard import latest_scores
 from facilitator.scores.reports import ReportingValidator
@@ -49,6 +61,9 @@ NO_CHAIN = "This facilitator follows no chain."
 OTHER_VALIDATOR = "This token belongs to another validator."
 NO_SUCH_PICTURE = "Your conversation has no such picture."
 NO_SUCH_SITE = "Your project has no such site."
+UNKNOWN_PRIVATE_LINK_PAGE = notice_page(
+    "This link is not known", "No project has this private link. Check that you copied the whole link."
+)
 # An option's picture is untrusted bytes from a miner's image: it may be shown only as the picture it claims to be.
 # Its policy lets it load nothing and run nothing even when opened on its own, and it never changes, so the
 # visitor's browser may keep it.
@@ -68,7 +83,11 @@ class PublicView(APIView):
 
 
 def project_response(request: Request, project_id: UUID, status_code: int = status.HTTP_200_OK) -> Response:
-    state = private_links.owner_state(project_id)
+    project = Project.objects.get(pk=project_id)
+    state = ProjectState.of(project)
+    if state.latest_build is not None and project.private_token is None:
+        project.private_token = identifiers.new_private_token()
+        project.save(update_fields=["private_token"])
     return Response(ProjectSerializer(state, context={"request": request, "state": state}).data, status=status_code)
 
 
@@ -277,3 +296,15 @@ class ScoreReportView(APIView):
             raise AuthenticationFailed(OTHER_VALIDATOR)
         created = reports.record_report(report)
         return Response(status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+@require_safe
+def private_link(request: HttpRequest, token: str) -> HttpResponseBase:
+    """`/p/<token>`: makes this browser's session the owner of the project with this private link."""
+    project_id = Project.objects.filter(private_token=token).values_list("id", flat=True).first()
+    response: HttpResponseBase = HttpResponseNotFound(UNKNOWN_PRIVATE_LINK_PAGE)
+    if project_id is not None:
+        attach_project(request, project_id)
+        response = HttpResponseRedirect("/try")
+    response["Cache-Control"] = "no-store"
+    return response

@@ -1,5 +1,4 @@
 import type { Catalog, Project } from "../../api/types";
-import { versionHistory } from "../../domain/versions";
 import { useStepNavigation } from "../../state/useStepNavigation";
 import { ErrorNotice } from "../../ui/ErrorNotice";
 import { WizardLead, type WizardChrome } from "../wizard/StepLayout";
@@ -30,17 +29,16 @@ export function BuildStep({ project, catalog, chrome }: BuildStepProps) {
     );
   }
 
-  const conversation = <ConversationLink interview={project.interview} plan={project.plan} />;
-  const history = versionHistory(project);
-  if (history !== null) {
+  const [current] = project.versions;
+  if (current !== undefined) {
     return (
       <VersionedBuildView
         project={project}
         build={project.build}
-        history={history}
+        current={current}
         catalog={catalog}
         lead={<WizardLead chrome={chrome} />}
-        conversation={conversation}
+        conversation={<ConversationLink interview={project.interview} plan={project.plan} />}
       />
     );
   }
@@ -70,7 +68,7 @@ export function BuildStep({ project, catalog, chrome }: BuildStepProps) {
       appTypes={catalog.app_types}
       lead={<WizardLead chrome={chrome} />}
       recovery={recovery}
-      conversation={conversation}
+      conversation={<ConversationLink interview={project.interview} plan={project.plan} />}
       privateToken={project.private_token}
     />
   );

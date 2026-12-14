@@ -25,9 +25,6 @@ class ChainState(models.Model):
     # the factory in use; both empty while none was ever chosen
     miner_hotkey = models.CharField(max_length=64, blank=True)
     image = models.CharField(max_length=1024, blank=True)
-    # whether the factory in use can change an existing project, as the runner said when it got its image ready;
-    # null while unknown
-    factory_changes = models.BooleanField("changes projects", null=True, blank=True)
 
     class Meta:
         verbose_name = "chain state"

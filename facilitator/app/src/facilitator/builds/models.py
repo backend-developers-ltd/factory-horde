@@ -74,8 +74,6 @@ class Build(models.Model):
     archive_attempts = models.PositiveSmallIntegerField(default=0)
     # the earliest start of the next fetch attempt; after the last attempt, the time it has certainly ended by
     archive_next_attempt_at = models.DateTimeField(null=True, blank=True)
-    # whether the stored archive holds a site (`index.html` at its root); null until decided
-    has_site = models.BooleanField(null=True, blank=True)
 
     class Meta:
         indexes = [

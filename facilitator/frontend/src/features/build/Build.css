@@ -167,31 +167,6 @@
   font-size: 19px;
 }
 
-/* with a website to open: one row for the website, one for the file */
-
-.archive-card--site,
-.archive-card--rows {
-  display: grid;
-  gap: 0;
-  padding: 0;
-}
-
-.archive-card__row {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  padding: 24px;
-}
-
-.archive-card__row + .archive-card__row {
-  border-top: 1px solid var(--color-line);
-}
-
-/* which version the card holds while a change is made */
-.archive-card__note {
-  padding: 18px 24px 0;
-}
-
 /* Save it now */
 
 .share-card {
@@ -221,19 +196,6 @@
   padding-left: 42px;
 }
 
-.share-card__body--links {
-  gap: 26px;
-}
-
-.share-card__row {
-  display: grid;
-  gap: 10px;
-}
-
-.share-card__name {
-  font-weight: 600;
-}
-
 .share-card__link {
   display: flex;
   gap: 12px;
@@ -250,133 +212,6 @@
   flex: none;
 }
 
-/* Change something */
-
-.change-card {
-  display: grid;
-  gap: 22px;
-  padding: 28px 24px;
-}
-
-.change-card__head {
-  display: grid;
-  gap: 8px;
-}
-
-.change-card__intro {
-  font-size: 18px;
-  color: #4a4541;
-}
-
-.change-card__form {
-  display: grid;
-  gap: 20px;
-  margin-top: 14px;
-}
-
-.change-card__text.field__input--multiline {
-  min-height: 116px;
-}
-
-.change-card__methods {
-  display: grid;
-  gap: 14px;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.change-card__legend {
-  margin-bottom: 14px;
-  padding: 0;
-}
-
-.change-card__key {
-  font-family: var(--font-mono);
-  letter-spacing: 0.04em;
-}
-
-.change-card__submit {
-  min-height: 56px;
-  font-size: 19px;
-}
-
-/* The change being made */
-
-.change-request {
-  display: grid;
-  gap: 8px;
-  padding: 20px 24px;
-}
-
-.change-request__text {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-
-/* Versions */
-
-.versions-card {
-  padding: 28px 24px 10px;
-}
-
-.versions-card__list {
-  list-style: none;
-  margin-top: 18px;
-}
-
-.version-row {
-  display: grid;
-  grid-template-columns: 170px minmax(0, 1fr) auto;
-  gap: 6px 18px;
-  align-items: baseline;
-  padding: 16px 0;
-  border-top: 1px solid var(--color-line);
-}
-
-.version-row__name {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  font-weight: 600;
-}
-
-.version-row__pill {
-  padding: 1px 10px;
-  font-size: 14px;
-}
-
-.version-row__what {
-  display: grid;
-  gap: 2px;
-  overflow-wrap: anywhere;
-}
-
-.version-row__meta {
-  font-size: 15px;
-  color: var(--color-muted);
-}
-
-.version-row__actions {
-  display: inline-flex;
-  justify-content: flex-end;
-  gap: 18px;
-  min-width: 92px;
-}
-
-.version-row__actions .link-button {
-  min-height: 32px;
-}
-
-.version-row--muted .version-row__name,
-.version-row--muted .version-row__what {
-  color: var(--color-muted);
-}
-
 /* How to run it */
 
 .run-card {
@@ -384,6 +219,32 @@
   gap: 18px;
   padding: 28px 24px;
   font-size: 18px;
+}
+
+/* Versions */
+
+.versions-card__list {
+  list-style: none;
+}
+
+.version-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) auto;
+  gap: 4px 18px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--color-line);
+}
+
+.version-row__name {
+  display: flex;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.version-row__actions {
+  display: flex;
+  gap: 18px;
 }
 
 /* Build timeline */
@@ -498,10 +359,6 @@
   overflow-wrap: anywhere;
 }
 
-.build-facts__item .build-facts__change {
-  overflow-wrap: anywhere;
-}
-
 .build-facts__link {
   min-height: 32px;
   font-size: 18px;
@@ -558,20 +415,6 @@
     font-size: 16px;
   }
 
-  .archive-card--site,
-  .archive-card--rows {
-    padding: 0;
-  }
-
-  .archive-card__note {
-    padding: 16px 20px 0;
-  }
-
-  .archive-card__row {
-    flex-wrap: wrap;
-    padding: 20px;
-  }
-
   .archive-card__download,
   .archive-card__open {
     width: 100%;
@@ -593,24 +436,6 @@
     width: 100%;
   }
 
-  .change-card,
-  .versions-card {
-    padding-right: 20px;
-    padding-left: 20px;
-  }
-
-  .version-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .version-row__actions {
-    justify-content: flex-start;
-  }
-
-  .version-row__actions .link-button {
-    min-height: var(--tap-target);
-  }
-
   .timeline,
   .build-facts {
     padding: 24px 24px 8px;
@@ -622,5 +447,9 @@
 
   .build-problem__actions .button {
     width: 100%;
+  }
+
+  .version-row {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

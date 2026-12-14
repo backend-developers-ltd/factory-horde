@@ -10,12 +10,10 @@ interface BuildFactsProps {
   appTypeLabel: string;
   /** A way to read the conversation that led to the plan. */
   conversation?: ReactNode;
-  /** The build's place among the project's versions, such as "2 of 3"; null when there is nothing to say. */
-  version?: string | null;
 }
 
 /** What the build is for, with the plan it builds. */
-export function BuildFacts({ build, appTypeLabel, conversation, version = null }: BuildFactsProps) {
+export function BuildFacts({ build, appTypeLabel, conversation }: BuildFactsProps) {
   const titleId = useId();
   const [planOpen, setPlanOpen] = useState(false);
   const paidWith = paidWithLabel(build);
@@ -33,16 +31,16 @@ export function BuildFacts({ build, appTypeLabel, conversation, version = null }
           <dt className="label">App type</dt>
           <dd>{appTypeLabel}</dd>
         </div>
-        {version !== null && (
+        {build.version !== null && (
           <div className="build-facts__item">
             <dt className="label">Version</dt>
-            <dd>{version}</dd>
+            <dd>{build.version}</dd>
           </div>
         )}
         {build.change_request !== null && (
           <div className="build-facts__item">
             <dt className="label">Change</dt>
-            <dd className="build-facts__change">{build.change_request}</dd>
+            <dd>{build.change_request}</dd>
           </div>
         )}
         <div className="build-facts__item">

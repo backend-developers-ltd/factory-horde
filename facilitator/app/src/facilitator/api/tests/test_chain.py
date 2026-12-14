@@ -107,11 +107,6 @@ def prepared_images(factory: MockFactoryContact) -> list[str]:
     return [call.image for call in factory.calls if isinstance(call, PrepareFactoryCall)]
 
 
-def factory_changes() -> bool | None:
-    """Whether the facilitator knows the factory in use to change projects; None while it does not know."""
-    return ChainState.objects.get(pk=STATE_ID).factory_changes
-
-
 def syncs(outcome: str) -> float:
     return REGISTRY.get_sample_value("facilitator_chain_syncs_total", {"outcome": outcome}) or 0.0
 
@@ -248,35 +243,6 @@ def test_the_best_factory_is_used_whatever_the_runner_says(
     assert [(change["old_miner_hotkey"], change["new_miner_hotkey"], change["new_image"]) for change in changes] == [
         (BOB, DAVE, NEWER_PIPELINE)
     ]
-
-
-def test_whether_the_factory_in_use_changes_projects_is_kept_as_the_runner_last_said_it(
-    pipeline_in_use, chain, factory
-):
-    """Only a ready answer tells; until another factory is in use, nothing else forgets it."""
-    without_changes = FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None, changes=False)
-    known = [factory_changes()]
-    for readiness in (FactoryUnreachableError("Could not connect"), PREPARING, FAILED):
-        factory.set_factory_readiness(PIPELINE, readiness)
-        tasks.sync_chain()
-        known.append(factory_changes())
-    chain.set_subnet(subnet(1_234_577, {DAVE: (0.95, envelope(NEWER_PIPELINE))}))
-    factory.set_factory_readiness(NEWER_PIPELINE, PREPARING)
-    tasks.sync_chain()
-    known.append(factory_changes())
-    factory.set_factory_readiness(NEWER_PIPELINE, without_changes)
-    tasks.sync_chain()
-    known.append(factory_changes())
-    for subnet_read in (ChainReadError("Pylon did not answer"), subnet(1_234_600, {})):
-        chain.set_subnet(subnet_read)
-        tasks.sync_chain()
-        known.append(factory_changes())
-    factory.set_factory_readiness(NEWER_PIPELINE, FactoryReadiness(FactoryReadinessStatus.READY, True, None))
-    chain.set_subnet(subnet(1_234_601, {DAVE: (0.95, envelope(NEWER_PIPELINE))}))
-    tasks.sync_chain()
-    known.append(factory_changes())
-
-    assert known == [True, True, True, True, None, False, False, False, None]
 
 
 def test_a_chain_that_cannot_be_read_keeps_the_last_read_and_the_factory_in_use(

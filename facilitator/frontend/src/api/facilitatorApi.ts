@@ -9,7 +9,6 @@ export interface BuildOrder {
 }
 
 export interface ChangeOrder extends BuildOrder {
-  /** What the owner asks the factory to change in the current version. */
   text: string;
 }
 
@@ -42,7 +41,6 @@ export const facilitatorApi = {
     return response;
   },
 
-  /** Asks the factory to change the current version, which makes the next one. */
   requestChange: (order: ChangeOrder) => {
     const body = { text: order.text, payment_method: order.paymentMethod, api_key: order.apiKey?.reveal() };
     const response = requestJson<Project>("POST", "project/changes/", body);

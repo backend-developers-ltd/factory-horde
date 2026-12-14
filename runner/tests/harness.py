@@ -43,15 +43,14 @@ QUESTION = {
 # like a stock key (STOCK_..._API_KEY). A call is slow
 # while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its first two arguments joined by "-"
 # (like hold-network-create); it leaves held-<command> to show that it waits.
-# Images follow FAKE_IMAGES, which maps an image reference to {"id", "absent", "interviews", "changes"}; an image it
-# does not list, or a field it leaves out, has the ID FAKE_IMAGE_ID (default "first"), is on the host, interviews
-# unless FAKE_NO_INTERVIEW is set and changes projects unless FAKE_NO_CHANGE is set. An absent image is on the host
-# once pulled; `docker pull` fails while FAKE_DOCKER_DIR holds the file pull-fails. A probe container is named after
-# the image ID it was created from.
-# A workload `docker run` reads its plan (FAKE_TURN for the interview command, FAKE_BUILD for the build and change
-# commands), prints its lines, writes each [piece, times] of `write` as raw output, waits for the file `hold` in
-# FAKE_DOCKER_DIR if the plan names one, prints its `after` lines, writes its files into the mounted folders, then
-# sleeps until its time is up or `docker rm` removes it.
+# Images follow FAKE_IMAGES, which maps an image reference to {"id", "absent", "interviews"}; an image it does not
+# list, or a field it leaves out, has the ID FAKE_IMAGE_ID (default "first"), is on the host, and interviews
+# unless FAKE_NO_INTERVIEW is set. An absent image is on the host once pulled; `docker pull` fails while
+# FAKE_DOCKER_DIR holds the file pull-fails. A probe container is named after the image ID it was created from.
+# A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines, writes each [piece, times]
+# of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan names one, prints its
+# `after` lines, writes its files into the mounted folders, then sleeps until its time is up or `docker rm`
+# removes it. A change runs like a build; the image lacks the change command while FAKE_NO_CHANGE is set.
 # A proxy follows the FAKE_PROXY plan. `docker create --interactive` takes `create_seconds`, then makes the
 # container: the file container-<name>, which `docker rm` deletes and `container inspect` looks for. `docker start`
 # fails without that container; otherwise it keeps its pid in pid-<name>, reads its secrets from stdin, one per line,
@@ -99,9 +98,11 @@ elif args[0] == "cp":
     image_id = probe.removeprefix("probe-")
     command = args[1].split(":", 1)[1]
     listed = [image for image in images.values() if image.get("id", default_id) == image_id]
-    field, absent = ("changes", "FAKE_NO_CHANGE") if command.endswith("change") else ("interviews", "FAKE_NO_INTERVIEW")
-    if os.environ.get(absent) or not all(image.get(field, True) for image in listed):
-        message = "Could not find the file " + command + " in container " + probe
+    if command.endswith("change"):
+        if os.environ.get("FAKE_NO_CHANGE"):
+            sys.exit("Error response from daemon: Could not find the file " + command)
+    elif os.environ.get("FAKE_NO_INTERVIEW") or not all(image.get("interviews", True) for image in listed):
+        message = "Could not find the file /usr/local/bin/factory-horde-interview in container " + probe
         sys.exit("Error response from daemon: " + message)
 elif args[0] == "rm":
     for name in args[1:]:
@@ -402,10 +403,10 @@ class RunnerCase(unittest.TestCase):
         self.assertEqual(status, 202)
         return build_id
 
-    def change(self, base: str, request: str = "Add a map under the contact section", **fields: object) -> str:
-        """Start a change on the build base with this request and any other fields, and return its ID."""
+    def change(self, base: str, request: str) -> str:
+        """Start a change on the build base with this request, and return its ID."""
         build_id = str(uuid.uuid4())
-        status, view = self.call("PUT", f"/builds/{build_id}", {"change": request, "base": base, **fields})
+        status, view = self.call("PUT", f"/builds/{build_id}", {"change": request, "base": base})
         self.assertEqual(status, 202, view)
         return build_id
 

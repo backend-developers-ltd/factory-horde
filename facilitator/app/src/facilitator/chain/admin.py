@@ -54,10 +54,10 @@ class ChainStateAdmin(admin.ModelAdmin):
     form = ChainStateForm
     fieldsets = (
         (None, {"fields": ("override_miner_hotkey",)}),
-        ("Factory in use", {"fields": ("miner_hotkey", "image", "factory_changes")}),
+        ("Factory in use", {"fields": ("miner_hotkey", "image")}),
         ("Last read of the chain", {"fields": ("block", "read_at", "factory_lines")}),
     )
-    readonly_fields = ("miner_hotkey", "image", "factory_changes", "block", "read_at", "factory_lines")
+    readonly_fields = ("miner_hotkey", "image", "block", "read_at", "factory_lines")
 
     def has_add_permission(self, request: HttpRequest) -> bool:
         return False

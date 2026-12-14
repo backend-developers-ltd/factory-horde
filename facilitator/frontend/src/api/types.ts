@@ -32,7 +32,7 @@ export type PaidWith = "runner" | "subscription_token" | "openrouter_key" | "api
 /** Unguessable token in a build's share link (`/b/<token>`). */
 export type ShareToken = string;
 
-/** Unguessable token in the owner's private link (`/p/<token>`), which makes a browser the project's owner. */
+/** Unguessable token in the owner's private link (`/p/<token>`). */
 export type PrivateToken = string;
 
 /** ISO 8601 timestamp. */
@@ -149,32 +149,24 @@ export interface Build {
   deadline: Timestamp | null;
   archive: BuildArchive | null;
   run_instructions: string | null;
-  /**
-   * Where the owner opens the built website: it redirects to an address that works for an hour. Null when the
-   * build has no website, and always on the shared build page.
-   */
+  /** Where the owner opens the built website; null when there is none, and on the shared page. */
   site_url: string | null;
   /** The factory the build was started on; null for a build that named none. */
   factory: BuildFactory | null;
-  /** The build's number among its project's versions once it is one; null otherwise, and on the shared page. */
+  /** Null until the build is a version, and on the shared page. */
   version: number | null;
-  /** For a change, the number of the version it started from; null otherwise, and on the shared page. */
-  base_version: number | null;
-  /** What the owner asked the factory to change; null for a project's first build, and on the shared page. */
+  /** Null for a project's first build, and on the shared page. */
   change_request: string | null;
 }
 
-/** A completed build of the owner's project whose files are stored, numbered from 1 in the order they were built. */
+/** A completed build of the owner's project, numbered from 1. */
 export interface ProjectVersion {
   number: number;
   share_token: ShareToken;
-  /** Null for the project's first build. */
   change_request: string | null;
   finished_at: Timestamp | null;
   archive: BuildArchive | null;
-  /** Where the owner opens this version's website; null when it has none. */
   site_url: string | null;
-  /** The newest version, the one a change starts from. */
   current: boolean;
 }
 
@@ -216,14 +208,12 @@ export interface Project {
   interview: Interview;
   plan: Plan | null;
   can_review: boolean;
-  /** The latest build of the project, which may be a change that is under way or failed. */
+  /** The latest build of the project. */
   build: Build | null;
   /** Newest first; empty until the first build's files are stored. */
   versions: ProjectVersion[];
   can_change: boolean;
-  /** Why a change cannot start now, in a sentence for the owner; null when it can. */
-  change_blocker: string | null;
-  /** Null exactly while the project has no build. */
+  /** Null while the project has no build. */
   private_token: PrivateToken | null;
 }
 

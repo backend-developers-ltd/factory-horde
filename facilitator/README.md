@@ -3,10 +3,10 @@
 The FactoryHorde Facilitator is the web app through which customers use the currently winning
 FactoryHorde factory. It interviews a customer about the application they need, agrees a plan with the
 factory, takes payment and hands the plan to the factory to build, then delivers the built application
-and the instructions for running it. The owner of a finished build can ask the factory for changes, each a new
-version of the same project. There are no user accounts: a visitor's work lives in their browser
-session, the owner's private link brings a project with a build into another browser, and each build is shown to
-others through its share link. Its home page is a public dashboard of the
+and the instructions for running it. The owner of a finished build can open the built website and ask the factory
+for changes, each a new version. There are no user accounts: a visitor's work lives in their browser
+session, the owner's private link brings it into another browser, and a finished build is reachable through its
+share link. Its home page is a public dashboard of the
 subnet's factory scores, which validators report to it; the wizard opens from there.
 
 What users can do is described in [USER_STORIES.md](USER_STORIES.md).
@@ -21,9 +21,6 @@ The project has two parts:
 - `frontend/`: a React single-page web client. Its production build is published as static files, and
   Django serves its `index.html` for the dashboard `/`, the wizard `/try` and share links `/b/<token>`.
 
-Django also serves, outside the API and the web client, a finished build's website under `/site/<ticket>/` and
-the owner's private link `/p/<token>` (see Delivery below).
-
 The backend's domain packages under `app/src/facilitator/`:
 
 | Package | Role |
@@ -31,7 +28,7 @@ The backend's domain packages under `app/src/facilitator/`:
 | `projects` | A visitor's project: the brief (experience level, application type, name, description), the wizard step and the interview with the factory. |
 | `factory` | The only code that talks to the factory: `FactoryContact` and its HTTP implementation, a mock contact and a fake runner for tests and development. |
 | `payments` | Payment methods: bring your own key (`byok`) and free of charge (`free`). |
-| `builds` | Paid builds and changes: starting them, following their progress, fetching their files, serving downloads and serving a built website to its owner. |
+| `builds` | Paid builds: starting them, following their progress, fetching their files and serving downloads. |
 | `chain` | The chain the facilitator follows: the only code that talks to Pylon (`ChainContact`, its Pylon implementation and a mock for tests), the sync that chooses the factory in use, and `factory_to_use()`, which every call to the runner asks for its factory. |
 | `scores` | The configured validator's score reports, and what the subnet dashboard shows of them. |
 | `api` | Serializers, views, CSRF-enforcing session authentication and rate limits. |
@@ -41,7 +38,6 @@ The main flows:
 1. **Brief.** The web client saves the wizard's fields as the visitor types. The project belongs to the
    Django session (a database-backed cookie kept for 30 days after the visitor last used the project,
    renewed at most once a day), so refreshing or reopening the browser continues where the visitor stopped.
-   A session holds one project at a time.
 2. **Interview.** Each message to the factory is one *turn*: the request marks a turn as pending and a
    Celery task on the `interview` queue sends the whole conversation to the factory runner, polls the
    runner until the factory's question or proposal arrives and stores it. The web client polls the project
@@ -59,34 +55,16 @@ The main flows:
    as a zip archive fails the build at once.
 5. **Delivery.** Each build has an unguessable share token; `/b/<token>` shows its status, plan,
    download and run instructions to anyone holding the link, but never the interview.
-   A build whose archive holds a regular file `index.html` at its root has a website (decided when the archive is
-   stored, or on first need for older builds). Only its owner, the session whose project it belongs to, can open
-   it: `GET /api/v0/project/builds/<build ID>/site/` redirects to `/site/<ticket>/`, where the ticket is the
-   build's ID signed with a timestamp and works for `SITE_ADDRESS_MAX_AGE` seconds; the share link never gets it.
-   Those addresses serve the archive's files by name, never touch the session and answer with a policy that
-   sandboxes the page without `allow-same-origin`, so the factory's code cannot reach the visitor's session, the
-   API or the admin, and may load only from the site. An address that ran out, or was never handed out, shows a
-   short page of ours.
-   A project with a build also has an unguessable private token, made the first time the project's owner is
-   shown a build of it (with the first build, or at the next visit for older projects) and never changed. The
-   owner's project says it as `private_token`; a build's shared page never does. `GET /p/<token>` makes the
-   visitor's session the project's owner, with the same session keys as the wizard, and redirects to `/try`;
-   whatever project the session held before is no longer attached to it, but is not deleted. An unknown token
-   answers 404 with a short page of ours. Neither answer may be cached. The share link stays read-only.
-6. **Changes.** A project's *versions* are its completed builds whose files are stored, numbered from 1 in the
-   order they were built; the newest is the *current version*. Once a project has a version, its brief, interview
-   and plan stay locked, also after a change that failed. The owner asks for a change with
-   `POST /api/v0/project/changes/` (`text`, `payment_method`, `api_key`): like paying for a plan, it starts in the
-   same request, on the factory in use, paid with the same methods and counted against the same rate limit. A
-   change is a build of the same project that names the current version as its base and carries the request (at
-   most 4_000 characters); it copies the version's name, type, plan and file name and has no cost estimate. The
-   runner runs the factory's change command on that version's files ([Starting a
-   change](docs/factory-protocol.md#starting-a-change)); from then on it is synced, fetched and shared like any
-   build. Its files stored, it is the current version; a failed or cancelled change leaves the previous one current.
-   A change may start only while the project has a version, no build of it is under way or still has its files to
-   be stored, and the factory in use is not known to lack the change command; the project's `change_blocker` says
-   which one stops it. The owner's project lists its versions, newest first, each with its share link, files and
-   website; a build's shared page never shows the request.
+   A build whose archive has `index.html` at its root is a website. Only its owner gets
+   `GET /api/v0/project/builds/<build ID>/site/`, which redirects to `/site/<ticket>/`: a signed address that works
+   for an hour and serves the archive's files sandboxed without `allow-same-origin`, so the site cannot reach the
+   visitor's session, the API or the admin.
+   A project with a build has a `private_token`; `GET /p/<token>` makes the visitor's session the project's owner.
+6. **Changes.** A project's *versions* are its completed builds whose files are stored; once it has one, its design
+   stays locked. `POST /api/v0/project/changes/` (`text`, `payment_method`, `api_key`) starts a change of the newest
+   version like a build: same payment methods, rate limit and factory in use. The runner runs the factory's change
+   command on that version's files ([Starting a change](docs/factory-protocol.md#starting-a-change)). It answers 409
+   while the project has no version or its latest build is not finished.
 7. **Subnet dashboard.** Validators send each completed round's scores to the facilitator; the home page
    shows the rounds of one of them. See [Subnet dashboard](#subnet-dashboard).
 
@@ -95,8 +73,7 @@ every `CHAIN_SYNC_INTERVAL` seconds: the latest neurons with the incentive of `C
 commitments. Registered miners with incentive and exactly one valid FactoryHorde envelope are the candidates,
 best incentive first (ties by hotkey). The best one becomes the *factory in use*, stored in the database, and
 every interview turn and build start names it to the runner; the sync asks the runner to get its image ready, but
-the answer does not change the choice; it keeps whether the runner said the image can change projects, so that a
-factory known to lack the change command offers no changes. Staff can choose one of the factories of the last read in `/admin/` under
+the answer does not change the choice. Staff can choose one of the factories of the last read in `/admin/` under
 **Chain › Chain state**: its miner's committed factory is used instead, whatever its incentive; saving reads the
 chain again at once, and the list stays ranked by incentive.
 A chain that cannot be read or no usable candidate leaves the factory in
@@ -186,7 +163,7 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `FACTORY_TURN_TIMEOUT` | `440` | The longest wait, in seconds, for an interview turn's reply after sending the turn. At least the runner's `RUNNER_TURN_SECONDS` (default 420). The Celery task that waits has a soft and a hard time limit 60 and 90 seconds longer than it, in place of the 5-minute default; Celery's thread pool, which runs the `interview` queue, does not enforce them. |
 | `FACTORY_TURN_POLL_INTERVAL` | `2` | Seconds between the requests that ask the runner whether a running interview turn has ended; greater than 0, fractions are allowed. |
 | `FACTORY_TURN_QUEUE_TIMEOUT` | `900` | Seconds an interview turn may wait in the Celery queue before it is failed. |
-| `FACTORY_START_TIMEOUT` | `10` | Seconds to wait for the runner to accept a build or a change; keep it well below gunicorn's 30-second worker timeout. |
+| `FACTORY_START_TIMEOUT` | `10` | Seconds to wait for the runner to accept a build; keep it well below gunicorn's 30-second worker timeout. |
 | `FACTORY_REQUEST_TIMEOUT` | `30` | Seconds to wait for any other runner request, including each request of an interview turn. |
 | `FACTORY_ARCHIVE_MAX_BYTES` | `200_000_000` | Largest build archive accepted from the runner. |
 | `FACTORY_ARCHIVE_TIMEOUT` | `900` | Seconds one build archive download may take; a slower download counts as a failed attempt. Keep it below 1_200 (20 minutes), when the archive fetch task is stopped. |
@@ -197,8 +174,6 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `BUILD_ARCHIVE_ACCEL_REDIRECT_PREFIX` | production: `/internal-build-archives/` | nginx internal location that serves `BUILD_ARCHIVE_ROOT`; empty streams archives through Django. |
 | `BUILD_SYNC_INTERVAL` | `10` | Seconds between syncs of unfinished builds with the runner. A sync asks about the builds it checked longest ago first and, after twice this time, leaves the rest to the next sync. |
 | `BUILD_STATUS_STALE_AFTER` | `60` | Seconds after the last successful status read when an active build's state is shown as unknown. A completed build whose files are still being fetched is never shown as unknown. |
-| `SITE_ADDRESS_MAX_AGE` | `3600` | Seconds an address of a built website, handed to the build's owner, keeps working. |
-| `SITE_FILE_MAX_BYTES` | `50_000_000` | Largest file of a built website that is served, uncompressed; a larger one answers 404. |
 | `CHAIN` | empty | The chain this facilitator follows: `mainnet` or `refinery`. Set, it chooses the factory it uses from that chain (see [How it works](#how-it-works)) and the web client shows the chain as a badge next to the logo, green for `mainnet` and yellow for `refinery`, with the factory in use beside it; Django names it in the `index.html` it serves, so the Vite dev server shows no badge. Empty: calls to the runner name no factory, so its default `RUNNER_IMAGE` answers, and no badge is shown. |
 | `CHAIN_NETUID` | none | The subnet followed: 11 on Refinery, 12 on mainnet. |
 | `CHAIN_MECHANISM_ID` | `0` | The mechanism whose incentive ranks the factories: 0 on Refinery, 1 on mainnet. |
@@ -211,7 +186,7 @@ The facilitator's own settings, in `envs/dev/.env.template` and `envs/prod/.env.
 | `API_THROTTLE_BRIEF` | `120/minute` | Per-client limit on brief edits and starting over. |
 | `API_THROTTLE_PROJECT_CREATE` | `20/hour` | Per-client limit on creating projects. |
 | `API_THROTTLE_FACTORY_TURNS` | `30/hour` | Per-client limit on requests that ask the factory for a reply. |
-| `API_THROTTLE_BUILD_START` | `10/hour` | Per-client limit on starting builds and changes, counted together. |
+| `API_THROTTLE_BUILD_START` | `10/hour` | Per-client limit on build starts. |
 | `CELERY_INTERVIEW_CONCURRENCY` | development: `8`, production: `32` | Threads of the production Celery worker that runs interview turns. |
 
 The application refuses to start when `PAYMENT_METHODS` names an unknown method, or includes `free`
@@ -233,8 +208,8 @@ downloading build files, are not limited, so the web client can poll.
   location `/internal-build-archives/`, which clients cannot request directly.
 - **nginx** compresses static files with gzip and brotli and lets browsers cache the web client's
   content-hashed files under `/static/assets/` for a year. Responses of the app stay uncompressed, and
-  request bodies sent to `/api/` are limited to 1 MB. For built websites under `/site/` it adds the sandbox to
-  the app's own policy a second time, so that the app is not the only line of defence.
+  request bodies sent to `/api/` are limited to 1 MB. For built websites under `/site/` it sets the sandbox policy
+  as well, so that the app is not the only line of defence.
 - **Celery queues**: `interview` (factory turns, a thread-pool worker with
   `CELERY_INTERVIEW_CONCURRENCY` threads), `worker` (archive downloads, forgetting discarded
   conversations and chain syncs) and `celery` (build syncs and housekeeping). `celery-beat` schedules the build
@@ -246,13 +221,12 @@ downloading build files, are not limited, so the web client can poll.
   factory in use is logged as `Factory in use changed` with the old and new hotkey and image.
 - **Retention**: the daily cleanup deletes unpaid projects nobody edited or opened for longer than the
   session lifetime (30 days), asks the runner to forget their conversations, and clears expired sessions.
-  Projects with builds are kept so that private links and share links keep working. A conversation with a turn still running
+  Projects with builds are kept so that share links keep working. A conversation with a turn still running
   is asked again after `FACTORY_TURN_TIMEOUT`, up to three times. The runner keeps every build's files, and
-  every conversation it has not forgotten, in its `RUNNER_DATA` until its operator removes them; a version whose
-  files are gone from the runner can no longer be changed, and the runner refuses a change of it.
+  every conversation it has not forgotten, in its `RUNNER_DATA` until its operator removes them.
 - **Metrics** under the `facilitator_` prefix: `factory_requests_total` and
   `factory_request_duration_seconds` per runner operation, `interview_replies_total` by outcome,
-  `builds_started_total` by payment method (changes included), `builds_finished_total` by final status, `chain_syncs_total` by
+  `builds_started_total` by payment method, `builds_finished_total` by final status, `chain_syncs_total` by
   outcome (`changed`, `unchanged`, `read_failed`, `runner_failed`) and `chain_read_duration_seconds`.
 
 ## Reaching the factory runner
@@ -261,7 +235,7 @@ The [runner](../runner/README.md) runs factory images through Docker on its own 
 its default `RUNNER_IMAGE`, and has no authentication: whoever reaches its port can run interview turns, and builds without a key, on its OpenRouter
 key and read or delete conversations and built projects. A private address alone is not enough, since
 every other host on that network can reach it too.
-Two containers call the runner: `app`, which starts a build or a change when a user pays, and `celery-worker`, which runs
+Two containers call the runner: `app`, which starts a build when a user pays, and `celery-worker`, which runs
 interview turns, build syncs and archive downloads and asks the runner to forget conversations.
 
 **On the facilitator's host:**
@@ -302,9 +276,8 @@ only a few dozen networks. Set `FACTORY_TURN_TIMEOUT` to at least the runner's `
 
 ## Who pays for builds
 
-A build, and a change, is paid with the key sent with it, an OpenRouter API key or an Anthropic API key from Claude
-Console: the user's own for `byok`, `FREE_BUILD_API_KEY` for `free`; the user pastes it again for every change. The
-runner spends it on that build only. It tells the kinds
+A build is paid with the key sent with it, an OpenRouter API key or an Anthropic API key from Claude Console: the
+user's own for `byok`, `FREE_BUILD_API_KEY` for `free`. The runner spends it on that build only. It tells the kinds
 apart by prefix: it sends an OpenRouter key (`sk-or-…`) as `Authorization: Bearer` to OpenRouter's
 Anthropic-compatible endpoint, and any other key to Anthropic as `x-api-key`. It refuses a Claude subscription token
 from `claude setup-token` (`sk-ant-oat…`), and the user sees why the build did not start. Interview turns, which come
@@ -463,7 +436,7 @@ on every request, so adding or removing an account needs no restart; after chang
 `docker compose up -d nginx` or deploy. Everything nginx serves on port 443 asks for the password, share links and
 `/admin/` included, except `/alive/`, which the health checks use, the validators' score reports
 (`/api/v0/scores/reports/`), which authenticate with their own tokens, and built websites (`/site/`), whose
-temporary address is their proof and whose sandboxed pages load fonts and `fetch` without credentials. nginx never passes the browser's
+address is their proof. nginx never passes the browser's
 `Authorization` header to the app.
 
 # TLS certificates

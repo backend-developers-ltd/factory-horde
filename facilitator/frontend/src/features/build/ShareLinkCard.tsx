@@ -12,76 +12,50 @@ interface ShareLinkCardProps {
   shareToken: ShareToken;
   /** True once there is a file to download, which the advice then mentions. */
   hasDownload: boolean;
-  /** The owner's private link, shown first; the shared page has none and shows only the link to itself. */
+  /** The owner's private link, shown first; the shared page has none. */
   privateToken?: PrivateToken | null;
 }
 
-/**
- * Warns that there are no accounts and copies the links that lead back: for the owner the private link to the
- * project and the share link of the build, on the shared page the link to that page.
- */
+/** Warns that there are no accounts, so the links are the only way back, and copies them. */
 export function ShareLinkCard({ shareToken, hasDownload, privateToken = null }: ShareLinkCardProps) {
   const titleId = useId();
-  const shareLink = shareLinkUrl(shareToken);
-
   return (
     <section className="notice notice--accent share-card" aria-labelledby={titleId}>
       <h2 id={titleId} className="share-card__title">
         <BookmarkIcon className="share-card__icon" />
         Save it now
       </h2>
-      {privateToken === null ? (
-        <div className="share-card__body">
+      <div className="share-card__body">
+        {privateToken === null ? (
           <LinkField
             label="Link to this page"
-            link={shareLink}
+            link={shareLinkUrl(shareToken)}
             text={
               hasDownload
                 ? "There are no accounts yet. Download the file and keep the link to this page. It is the only way back to your app."
                 : "There are no accounts yet. Keep the link to this page. It is the only way back to your build."
             }
           />
-        </div>
-      ) : (
-        <div className="share-card__body share-card__body--links">
-          <LinkField
-            name="Private link · your way back"
-            label="Private link"
-            link={privateLinkUrl(privateToken)}
-            text={
-              hasDownload
-                ? "There are no accounts yet. This link is the only way back to your project from another browser. Keep it to yourself: whoever has it can read your conversation, open the site and ask for changes."
-                : "There are no accounts yet. This link is the only way back to your project from another browser. Keep it to yourself: whoever has it can read your conversation and follow the build."
-            }
-          />
-          <LinkField
-            name="Share link · to show others"
-            label="Share link"
-            link={shareLink}
-            text={
-              hasDownload
-                ? "Shows this version’s page and its ZIP file. It cannot open the site or change anything."
-                : "Shows this build’s page, and its ZIP file once it’s ready. It cannot open the site or change anything."
-            }
-          />
-        </div>
-      )}
+        ) : (
+          <>
+            <LinkField
+              label="Private link"
+              link={privateLinkUrl(privateToken)}
+              text="There are no accounts yet. Your private link is the only way back to your project from another browser. Keep it to yourself: whoever has it can read your conversation and ask for changes."
+            />
+            <LinkField
+              label="Share link"
+              link={shareLinkUrl(shareToken)}
+              text="The share link shows this build’s page to others, with its ZIP file once it is ready. It cannot change anything."
+            />
+          </>
+        )}
+      </div>
     </section>
   );
 }
 
-interface LinkFieldProps {
-  /** The heading of one of several links; a single link has none. */
-  name?: string;
-  /** The field's label for screen readers. */
-  label: string;
-  link: string;
-  text: string;
-}
-
-/** A link in a read-only field, what it is for and a button that copies it. */
-function LinkField({ name, label, link, text }: LinkFieldProps) {
-  const nameId = useId();
+function LinkField({ label, link, text }: { label: string; link: string; text: string }) {
   const inputId = useId();
   const [copyState, setCopyState] = useState<CopyState>("idle");
 
@@ -108,7 +82,7 @@ function LinkField({ name, label, link, text }: LinkFieldProps) {
     );
   };
 
-  const field = (
+  return (
     <>
       <p>{text}</p>
       <div className="share-card__link">
@@ -139,17 +113,5 @@ function LinkField({ name, label, link, text }: LinkFieldProps) {
         </p>
       )}
     </>
-  );
-
-  if (name === undefined) {
-    return field;
-  }
-  return (
-    <div className="share-card__row" role="group" aria-labelledby={nameId}>
-      <p id={nameId} className="share-card__name">
-        {name}
-      </p>
-      {field}
-    </div>
   );
 }

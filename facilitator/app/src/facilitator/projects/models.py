@@ -1,6 +1,5 @@
 from django.db import models
 
-from facilitator.core.identifiers import PrivateToken
 from facilitator.factory.values import Money, OptionImage
 
 NAME_MAX_LENGTH = 120
@@ -54,10 +53,8 @@ class Project(models.Model):
     turn_started_at = models.DateTimeField(null=True, blank=True)
     # The brief as the factory last received it, to tell which later edits it has not seen.
     sent_brief = models.JSONField(null=True, blank=True)
-    # The token of the owner's private link; a project gets one the first time its owner is shown a build of it.
-    private_token: models.CharField[PrivateToken | None, PrivateToken | None] = models.CharField(
-        max_length=64, unique=True, null=True, blank=True, editable=False
-    )
+    # The token of the owner's private link `/p/<token>`, given when the owner is first shown a build.
+    private_token = models.CharField(max_length=64, unique=True, null=True, blank=True, editable=False)
 
     class Meta:
         indexes = [

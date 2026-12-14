@@ -167,15 +167,10 @@ def decode_factory_readiness(document: object) -> FactoryReadiness:
         case FactoryReadinessStatus.PREPARING:
             return FactoryReadiness(status=FactoryReadinessStatus.PREPARING, interviews=None, error=None)
         case FactoryReadinessStatus.READY:
-            interviews, changes = fields.get("interviews"), fields.get("changes")
+            interviews = fields.get("interviews")
             if not isinstance(interviews, bool):
                 raise FactoryReplyError("factory readiness field 'interviews' must be true or false")
-            # a runner that does not say whether the image changes projects leaves it unknown
-            if changes is not None and not isinstance(changes, bool):
-                raise FactoryReplyError("factory readiness field 'changes' must be true or false")
-            return FactoryReadiness(
-                status=FactoryReadinessStatus.READY, interviews=interviews, error=None, changes=changes
-            )
+            return FactoryReadiness(status=FactoryReadinessStatus.READY, interviews=interviews, error=None)
         case FactoryReadinessStatus.FAILED:
             return FactoryReadiness(
                 status=FactoryReadinessStatus.FAILED,

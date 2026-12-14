@@ -5,8 +5,7 @@ It uses only the standard library, so it also runs as a standalone script:
 
 Like the real runner, it runs each interview turn in the background and reports it through
 `turns/latest`, checks every conversation and reply against the interview contract, runs one turn per
-conversation at a time, answers 404 to turns when its factory cannot interview and to changes when it cannot change
-projects, answers 409 to a change whose base is not a completed build, answers 400 to a build
+conversation at a time, answers 404 to turns when its factory cannot interview, answers 400 to a build
 request whose `api_key` is neither missing, null nor a string or is a Claude subscription token, reports in
 each build's `paid_with` what pays for it by the runner's rule for that key, and ignores the `Authorization` header. It never stores or uses the
 key. Turns and builds may name a `factory`, checked like the real runner checks it; a turn's factory is no
@@ -18,8 +17,7 @@ scripted factory answers it:
   answers, the second one also with options that carry a picture, then proposes a plan, at once after `finish`.
   Tests can queue other outcomes of the factory's run in `factory_outcomes`.
 - Build: running from the start, completed after `build_duration` with an archive holding `README.md`
-  and `index.html`, or failed with `build_error` when that is set. A change on an earlier build runs the same way
-  and delivers the same archive. Over the build's run the factory prints
+  and `index.html`, or failed with `build_error` when that is set. Over the build's run the factory prints
   the progress lines of `progress_steps`, which the fake reports with the real runner's limits.
 
 Every answer's `Date` header is the runner's own time, as `BaseHTTPRequestHandler` sends it.
@@ -76,13 +74,6 @@ IMAGE_REFERENCE = re.compile(
 IMAGE_REFERENCE_LENGTH = 1024
 FACTORY_ERROR = "factory must be an object with a ghcr.io image pinned by sha256 digest"
 IMAGE_ERROR = "image must be a ghcr.io reference pinned by sha256 digest"
-# the real runner's answers to a build request that is neither a specification nor a change on a base
-SPECIFICATION_ERROR = "expected an object with a non-empty specification"
-BOTH_ERROR = "send either a specification or a change with its base, not both"
-CHANGE_ERROR = "change must be a non-empty string"
-BASE_ERROR = "base must be the id of a build, a canonical UUID"
-BASE_UNAVAILABLE = "the base build is not available"
-NO_CHANGE = "this factory does not change projects"
 # what the scripted factory prints while it builds: each line with the share of the build's duration after which
 # it prints it
 PROGRESS_STEPS = (
@@ -177,18 +168,9 @@ class FakeTurn:
     outcome: FactoryOutcome
 
 
-@dataclass(frozen=True)
-class BuildRequest:
-    """What a build request asks for: a specification, or a change on the build `base`."""
-
-    specification: str | None = None
-    change: str | None = None
-    base: str | None = None
-
-
 @dataclass
 class FakeBuild:
-    request: BuildRequest
+    specification: str
     started_at: datetime
     # the factory as the build's status shows it
     factory: Document
@@ -220,7 +202,6 @@ class FakeRunner:
     """
 
     interviews: bool = True
-    changes: bool = True
     reply_duration: timedelta = timedelta(0)
     turn_seconds: float = TURN_SECONDS
     build_duration: timedelta = timedelta(seconds=30)
@@ -249,16 +230,11 @@ class FakeRunner:
             return queued.pop(0) if queued else None
 
     def prepare_factory(self, request: object) -> tuple[HTTPStatus, Document]:
-        """Any well-formed image is ready at once, interviewing and changing projects when the fake's factory does."""
+        """Any well-formed image is ready at once, interviewing when the fake's factory does."""
         image = _image_reference(request.get("image")) if isinstance(request, dict) else None
         if image is None:
             return HTTPStatus.BAD_REQUEST, {"error": IMAGE_ERROR}
-        return HTTPStatus.OK, {
-            "image": image,
-            "status": "ready",
-            "interviews": self.interviews,
-            "changes": self.changes,
-        }
+        return HTTPStatus.OK, {"image": image, "status": "ready", "interviews": self.interviews}
 
     def start_turn(self, conversation_id: str, request: object) -> tuple[HTTPStatus, Document]:
         try:
@@ -299,12 +275,12 @@ class FakeRunner:
         return HTTPStatus.NO_CONTENT, {}
 
     def start_build(self, build_id: str, request: object) -> tuple[HTTPStatus, Document]:
-        """A build of a specification, or a change on an earlier build, checked in the real runner's order."""
-        fields: Document = request if isinstance(request, dict) else {}
-        asked = _build_request(fields)
-        if isinstance(asked, str):
-            return HTTPStatus.BAD_REQUEST, {"error": asked}
-        api_key = fields.get("api_key")
+        # a change on the build `base` asks for `change` instead of a specification, and runs like a build
+        field = "change" if isinstance(request, dict) and "base" in request else "specification"
+        specification = request.get(field) if isinstance(request, dict) else None
+        if not isinstance(specification, str) or not specification.strip():
+            return HTTPStatus.BAD_REQUEST, {"error": "expected an object with a non-empty specification"}
+        api_key = request.get("api_key") if isinstance(request, dict) else None
         if api_key is not None and not isinstance(api_key, str):
             return HTTPStatus.BAD_REQUEST, {"error": "api_key must be a string"}
         try:
@@ -316,17 +292,10 @@ class FakeRunner:
         with self.lock:
             build = self.builds.get(build_id)
             if build is not None:
-                if build.request != asked:
-                    kind = "specification" if asked.base is None else "change"
-                    return HTTPStatus.CONFLICT, {"error": f"another {kind} was already built under this id"}
+                if build.specification != specification:
+                    return HTTPStatus.CONFLICT, {"error": "another specification was already built under this id"}
                 return HTTPStatus.OK, self._build_view(build)
-            if asked.base is not None:
-                if not self.changes:
-                    return HTTPStatus.NOT_FOUND, {"error": NO_CHANGE}
-                base = self.builds.get(asked.base)
-                if base is None or self._build_view(base)["status"] != "completed":
-                    return HTTPStatus.CONFLICT, {"error": BASE_UNAVAILABLE}
-            build = self.builds[build_id] = FakeBuild(asked, self.clock(), factory, _paid_with(api_key))
+            build = self.builds[build_id] = FakeBuild(specification, self.clock(), factory, _paid_with(api_key))
             return HTTPStatus.ACCEPTED, self._build_view(build)
 
     def build_status(self, build_id: str) -> tuple[HTTPStatus, Document]:
@@ -377,10 +346,12 @@ class FakeRunner:
         now = self.clock()
         ends_at = build.started_at + self.build_duration
         deadline = build.started_at + timedelta(seconds=self.build_seconds)
-        view: Document = {"status": "running", "factory": build.factory}
-        if build.request.base is not None:
-            view["base"] = build.request.base
-        view |= {"paid_with": build.paid_with, "deadline": _iso(deadline)}
+        view: Document = {
+            "status": "running",
+            "factory": build.factory,
+            "paid_with": build.paid_with,
+            "deadline": _iso(deadline),
+        }
         if build.cancelled_at is not None:
             view["status"] = "cancelled"
         elif now >= ends_at:
@@ -589,23 +560,6 @@ def _named_factory(request: object) -> Document | None:
     if image is None or (hotkey is not None and not isinstance(hotkey, str)):
         raise _BadFactory
     return {"miner_hotkey": hotkey, "image": image}
-
-
-def _build_request(fields: Document) -> BuildRequest | str:
-    """What a build request asks for, or the real runner's error that refuses it."""
-    if "change" not in fields and "base" not in fields:
-        specification = fields.get("specification")
-        if not isinstance(specification, str) or not specification.strip():
-            return SPECIFICATION_ERROR
-        return BuildRequest(specification=specification)
-    if "specification" in fields:
-        return BOTH_ERROR
-    change, base = fields.get("change"), fields.get("base")
-    if not isinstance(change, str) or not change.strip():
-        return CHANGE_ERROR
-    if not isinstance(base, str) or not _is_canonical_id(base):
-        return BASE_ERROR
-    return BuildRequest(change=change, base=base)
 
 
 def _paid_with(api_key: str | None) -> str:
@@ -817,17 +771,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--no-interview", action="store_true", help="answer turns as a runner whose factory cannot interview"
     )
-    parser.add_argument(
-        "--no-change", action="store_true", help="answer changes as a runner whose factory cannot change projects"
-    )
 
 
-def serve(
-    host: str, port: int, *, reply_seconds: float, build_seconds: float, no_interview: bool, no_change: bool
-) -> None:
+def serve(host: str, port: int, *, reply_seconds: float, build_seconds: float, no_interview: bool) -> None:
     runner = FakeRunner(
         interviews=not no_interview,
-        changes=not no_change,
         reply_duration=timedelta(seconds=reply_seconds),
         build_duration=timedelta(seconds=build_seconds),
     )
@@ -846,5 +794,4 @@ if __name__ == "__main__":
         reply_seconds=arguments.reply_seconds,
         build_seconds=arguments.build_seconds,
         no_interview=arguments.no_interview,
-        no_change=arguments.no_change,
     )

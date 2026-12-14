@@ -44,12 +44,8 @@ class FactoryContact(ABC):
         credentials: BuildCredentials,
         factory: Factory | None,
     ) -> None:
-        """Start changing the project of the completed build `base_id` as the customer's request asks, as a new build
-        on `factory`, or on the runner's default factory with None; repeating the call for the same build ID starts
-        nothing new.
-
-        Raises `FactoryNoChangesError` when the runner knows the factory cannot change projects.
-        """
+        """Start a change of the completed build `base_id` as a new build, like `start_build`; raises
+        `FactoryNoChangesError` when the factory cannot change projects."""
 
     @abstractmethod
     def prepare_factory(self, image: str) -> FactoryReadiness:

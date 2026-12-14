@@ -13,7 +13,6 @@ import {
   interviewFixture,
   PIPELINE_FACTORY,
   planFixture,
-  PRIVATE_TOKEN,
   proposal,
   question,
   questionWithOptions,
@@ -30,20 +29,8 @@ function buildProject(build: Build, overrides: Partial<Project> = {}): Project {
     plan: planFixture(),
     can_review: stopped,
     build,
-    private_token: PRIVATE_TOKEN,
     ...overrides,
   });
-}
-
-/** The links of "Save it now", each with its name, what it is for and the link itself. */
-function savedLinks() {
-  return within(screen.getByRole("region", { name: "Save it now" }))
-    .getAllByRole("group")
-    .map((group) => ({
-      name: group.querySelector(".share-card__name")?.textContent,
-      text: group.querySelector(".share-card__name + p")?.textContent,
-      link: within(group).getByRole<HTMLInputElement>("textbox").value,
-    }));
 }
 
 function timelineItems(): HTMLElement[] {
@@ -188,25 +175,17 @@ describe("step 6: build and download", () => {
     );
   });
 
-  test("shows the progress reported so far and offers both links before the build ends", async ({ api }) => {
+  test("shows the progress reported so far and offers the link before the build ends", async ({ api }) => {
     api.serveWizard(catalogFixture(), buildProject(buildFixture({ status: "running" })));
 
     renderApp();
 
     await screen.findByRole("heading", { level: 1, name: "Your app is being built" });
     expect(timelineEntries()).toEqual(["Planning the project10:15", "Writing the code (in progress)10:21"]);
-    expect(savedLinks()).toEqual([
-      {
-        name: "Private link · your way back",
-        text: "There are no accounts yet. This link is the only way back to your project from another browser. Keep it to yourself: whoever has it can read your conversation and follow the build.",
-        link: `${window.location.origin}/p/${PRIVATE_TOKEN}`,
-      },
-      {
-        name: "Share link · to show others",
-        text: "Shows this build’s page, and its ZIP file once it’s ready. It cannot open the site or change anything.",
-        link: `${window.location.origin}/b/${SHARE_TOKEN}`,
-      },
-    ]);
+    expect(screen.getByLabelText("Link to this page")).toHaveValue(`${window.location.origin}/b/${SHARE_TOKEN}`);
+    expect(
+      screen.getByText("There are no accounts yet. Keep the link to this page. It is the only way back to your build."),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Download/ })).not.toBeInTheDocument();
   });
 
@@ -238,25 +217,15 @@ describe("step 6: build and download", () => {
 
     const heading = await screen.findByRole("heading", { level: 1, name: "Your app is ready" });
     expect(heading.nextElementSibling?.textContent).toBe("Maple Street Bakery · static website · built in 37 minutes");
-    const archive = screen.getByRole("region", { name: "Your app" });
-    const download = within(archive).getByRole("link", { name: "Download maple-street-bakery.zip" });
+    const download = screen.getByRole("link", { name: "Download maple-street-bakery.zip" });
     expect(download).toHaveAttribute("href", `/api/v0/builds/${SHARE_TOKEN}/archive/`);
     expect(download).toHaveAttribute("download");
-    expect(download).toHaveClass("button--primary");
-    expect(within(archive).getByText("2.4 MB · ZIP archive")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Open your website/ })).not.toBeInTheDocument();
-    expect(savedLinks()).toEqual([
-      {
-        name: "Private link · your way back",
-        text: "There are no accounts yet. This link is the only way back to your project from another browser. Keep it to yourself: whoever has it can read your conversation, open the site and ask for changes.",
-        link: `${window.location.origin}/p/${PRIVATE_TOKEN}`,
-      },
-      {
-        name: "Share link · to show others",
-        text: "Shows this version’s page and its ZIP file. It cannot open the site or change anything.",
-        link: `${window.location.origin}/b/${SHARE_TOKEN}`,
-      },
-    ]);
+    expect(screen.getByText("2.4 MB · ZIP archive")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "There are no accounts yet. Download the file and keep the link to this page. It is the only way back to your app.",
+      ),
+    ).toBeInTheDocument();
     const instructions = screen.getByRole("region", { name: "How to run it" });
     expect(within(instructions).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Unzip the file.",
@@ -271,28 +240,6 @@ describe("step 6: build and download", () => {
     expect(within(screen.getByRole("region", { name: "Build timeline" })).getByText("37 minutes")).toBeInTheDocument();
   });
 
-  test("opens the finished website in a new tab, with the file to download next to it", async ({ api }) => {
-    const siteUrl = "/api/v0/project/builds/0b5e9a4c-1d2f-4e3a-8b7c-6d5e4f3a2b1c/site/";
-    api.serveWizard(catalogFixture(), buildProject(completedBuildFixture({ site_url: siteUrl })));
-
-    renderApp();
-
-    const card = await screen.findByRole("region", { name: "Your website" });
-    expect(
-      within(card).getByText("Opens in a new tab. The address works for an hour; open it again from here any time."),
-    ).toBeInTheDocument();
-    const open = within(card).getByRole("link", { name: "Open your website" });
-    expect(open).toHaveAttribute("href", siteUrl);
-    expect(open).toHaveAttribute("target", "_blank");
-    expect(open).toHaveAttribute("rel", "noopener noreferrer");
-    expect(open).toHaveClass("button--primary");
-    const download = within(card).getByRole("link", { name: "Download maple-street-bakery.zip" });
-    expect(download).toHaveAttribute("href", `/api/v0/builds/${SHARE_TOKEN}/archive/`);
-    expect(download).toHaveClass("button--outline");
-    expect(within(card).getByText("2.4 MB · ZIP archive")).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Your app" })).not.toBeInTheDocument();
-  });
-
   test("tells the customer how to start when the factory sent no instructions", async ({ api }) => {
     api.serveWizard(catalogFixture(), buildProject(completedBuildFixture({ run_instructions: null })));
 
@@ -303,40 +250,15 @@ describe("step 6: build and download", () => {
     ).toBeInTheDocument();
   });
 
-  test("copies each link with its own button", async ({ api }) => {
+  test("copies the link to this page", async ({ api }) => {
     api.serveWizard(catalogFixture(), buildProject(completedBuildFixture()));
     const { user } = renderApp();
-    const privateLink = await screen.findByRole("group", { name: "Private link · your way back" });
-    const shareLink = screen.getByRole("group", { name: "Share link · to show others" });
 
-    await user.click(within(privateLink).getByRole("button", { name: "Copy link" }));
-
-    expect(await navigator.clipboard.readText()).toBe(`${window.location.origin}/p/${PRIVATE_TOKEN}`);
-    expect(within(privateLink).getByRole("button", { name: "Copied" })).toBeInTheDocument();
-    expect(within(privateLink).getByRole("status")).toHaveTextContent("The link is copied.");
-    expect(within(shareLink).getByRole("button", { name: "Copy link" })).toBeInTheDocument();
-    expect(within(shareLink).getByRole("status")).toHaveTextContent("");
-
-    await user.click(within(shareLink).getByRole("button", { name: "Copy link" }));
+    await user.click(await screen.findByRole("button", { name: "Copy link" }));
 
     expect(await navigator.clipboard.readText()).toBe(`${window.location.origin}/b/${SHARE_TOKEN}`);
-    expect(within(shareLink).getByRole("button", { name: "Copied" })).toBeInTheDocument();
-  });
-
-  test("asks the owner to copy a link by hand when copying fails", async ({ api }) => {
-    api.serveWizard(catalogFixture(), buildProject(completedBuildFixture()));
-    const { user } = renderApp();
-    const privateLink = await screen.findByRole("group", { name: "Private link · your way back" });
-    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("not allowed"));
-
-    await user.click(within(privateLink).getByRole("button", { name: "Copy link" }));
-
-    expect(await within(privateLink).findByRole("alert")).toHaveTextContent(
-      "Copying didn’t work. Select the link and copy it yourself.",
-    );
-    expect(
-      within(screen.getByRole("group", { name: "Share link · to show others" })).queryByRole("alert"),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("The link is copied.");
   });
 
   test("shows what was built and opens its plan", async ({ api }) => {

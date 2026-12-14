@@ -175,7 +175,6 @@ def expected_project(project_id: UUID, **fields: Any) -> dict[str, Any]:
         "build": None,
         "versions": [],
         "can_change": False,
-        "change_blocker": "There is no finished version to change yet.",
         "private_token": None,
         **fields,
     }
@@ -248,7 +247,6 @@ def expected_build(**fields: Any) -> dict[str, Any]:
         "run_instructions": None,
         "site_url": None,
         "version": None,
-        "base_version": None,
         "change_request": None,
         **fields,
     }

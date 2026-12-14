@@ -174,9 +174,8 @@ server {
         proxy_pass http://gunicorn;
     }
 
-    # A built site, a miner's code, at its temporary address. A sandboxed page loads fonts and `fetch`es without
-    # credentials, so basic auth stays off here; the address itself is the proof. The app sandboxes every answer
-    # in its own policy; the header is set a second time here so that the app is not the only line of defence.
+    # A built site, a miner's code, at its signed address, which is its proof: no basic auth. The app sandboxes it
+    # too; the header is set here as well so that the app is not the only line of defence.
     location /site/ {
         auth_basic off;
         add_header_inherit merge;

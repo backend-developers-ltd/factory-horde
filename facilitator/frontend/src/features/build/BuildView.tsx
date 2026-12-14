@@ -21,7 +21,7 @@ interface BuildViewProps {
   recovery?: ReactNode;
   /** A way to read the conversation behind the build; only its owner gets one, never the public build page. */
   conversation?: ReactNode;
-  /** The token of the owner's private link; never on the public build page. */
+  /** Never on the public build page. */
   privateToken?: PrivateToken | null;
 }
 
@@ -46,7 +46,7 @@ export function BuildView({ build, appTypes, lead, recovery, conversation, priva
         <BuildProblem build={build}>{recovery}</BuildProblem>
       ) : (
         <>
-          {completed && build.archive && <ArchiveCard archive={build.archive} siteUrl={build.site_url} />}
+          {completed && build.archive && <ArchiveCard archive={build.archive} />}
           <ShareLinkCard shareToken={build.share_token} hasDownload={completed} privateToken={privateToken} />
           {completed && <RunInstructions instructions={build.run_instructions} />}
         </>
@@ -55,15 +55,7 @@ export function BuildView({ build, appTypes, lead, recovery, conversation, priva
   );
 }
 
-interface BuildProblemProps {
-  build: Build;
-  /** A change that stopped leaves the earlier version, so it does not say that there is nothing to download. */
-  change?: boolean;
-  children: ReactNode;
-}
-
-/** Why a build or a change ended without a result, and what the owner can do next. */
-export function BuildProblem({ build, change = false, children }: BuildProblemProps) {
+function BuildProblem({ build, children }: { build: Build; children: ReactNode }) {
   const titleId = useId();
   const failed = build.status === "failed";
   return (
@@ -74,11 +66,7 @@ export function BuildProblem({ build, change = false, children }: BuildProblemPr
       {failed ? (
         <p className="build-problem__error">{build.error ?? "The factory did not say what went wrong."}</p>
       ) : (
-        <p>
-          {change
-            ? "The change stopped before it finished."
-            : "The build stopped before it finished, so there is nothing to download."}
-        </p>
+        <p>The build stopped before it finished, so there is nothing to download.</p>
       )}
       {children}
     </section>

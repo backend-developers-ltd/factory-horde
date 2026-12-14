@@ -5,7 +5,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from facilitator.builds import sites
-from facilitator.builds.models import Build, BuildStatus
+from facilitator.builds.models import Build
 from facilitator.factory.values import ApiKey
 from facilitator.projects.catalog import APP_TYPE_CODES, EXPERIENCE_LEVEL_CODES
 from facilitator.projects.editing import ProjectEdit
@@ -98,11 +98,9 @@ class BuildSerializer(serializers.Serializer):
     deadline = serializers.DateTimeField(allow_null=True)
     archive = serializers.SerializerMethodField()
     run_instructions = serializers.CharField(allow_null=True)
-    # where the owner opens the built site; never on the build's shared page
+    # for the owner only: where they open the built site, the build's version and what the change asked
     site_url = serializers.SerializerMethodField()
-    # the build's place among the project's versions and the customer's request for a change: for the owner only
     version = serializers.SerializerMethodField()
-    base_version = serializers.SerializerMethodField()
     change_request = serializers.SerializerMethodField()
 
     def get_status_known(self, build: Build) -> bool:
@@ -123,16 +121,12 @@ class BuildSerializer(serializers.Serializer):
     def get_version(self, build: Build) -> int | None:
         return None
 
-    def get_base_version(self, build: Build) -> int | None:
-        return None
-
     def get_change_request(self, build: Build) -> str | None:
         return None
 
 
 class OwnedBuildSerializer(BuildSerializer):
-    """A build as its owner sees it, in the context of its project's state (`state`): with the address that opens
-    its site, when it has one, and where it stands among the project's versions."""
+    """A build as its owner sees it; the context holds its project's `state`."""
 
     def get_site_url(self, build: Build) -> str | None:
         return _owner_site_url(build, self.context["request"].version)
@@ -140,10 +134,6 @@ class OwnedBuildSerializer(BuildSerializer):
     def get_version(self, build: Build) -> int | None:
         state: ProjectState = self.context["state"]
         return state.version_number(build.id)
-
-    def get_base_version(self, build: Build) -> int | None:
-        state: ProjectState = self.context["state"]
-        return None if build.base_id is None else state.version_number(build.base_id)
 
     def get_change_request(self, build: Build) -> str | None:
         return build.change_request or None
@@ -161,13 +151,13 @@ def _archive(build: Build, api_version: str) -> dict[str, Any] | None:
 
 
 def _owner_site_url(build: Build, api_version: str) -> str | None:
-    if build.status != BuildStatus.COMPLETED or not sites.has_site(build):
+    if not sites.has_site(build):
         return None
     return reverse("api-project-build-site", kwargs={"version": api_version, "build_id": build.id})
 
 
 class VersionSerializer(serializers.Serializer):
-    """A version of the owner's project; its share link opens its page and files."""
+    """A version of the owner's project."""
 
     number = serializers.IntegerField()
     share_token = serializers.CharField(source="build.share_token")
@@ -260,10 +250,8 @@ class ProjectSerializer(serializers.Serializer):
     plan = PlanSerializer(allow_null=True)
     can_review = serializers.BooleanField()
     build = OwnedBuildSerializer(source="latest_build", allow_null=True)
-    versions = VersionSerializer(source="versions_newest_first", many=True)
+    versions = VersionSerializer(many=True)
     can_change = serializers.BooleanField()
-    change_blocker = serializers.CharField(allow_null=True)
-    # the token of the owner's private link; null while the project has no build
     private_token = serializers.CharField(source="project.private_token", allow_null=True)
 
 

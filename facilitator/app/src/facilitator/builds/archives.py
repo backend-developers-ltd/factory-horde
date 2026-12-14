@@ -8,11 +8,9 @@ a completed build does not change, so another attempt would get the same one.
 
 import errno
 import lzma
-import stat
 import zipfile
 import zlib
 from compression.zstd import ZstdError
-from dataclasses import dataclass
 from datetime import timedelta
 from typing import IO
 from uuid import UUID
@@ -41,13 +39,11 @@ MAX_ARCHIVE_ATTEMPTS = len(RETRY_DELAYS) + 1
 ATTEMPT_TIME_LIMIT = timedelta(minutes=25)
 RUN_INSTRUCTIONS_MAX_BYTES = 65_536
 README_NAME = "readme.md"
-# a build has a site when its archive holds this regular file at its root
-SITE_INDEX = "index.html"
 FILES_UNAVAILABLE = "The build finished, but its files could not be retrieved."
 
 # raised by zipfile for a member it cannot read, e.g. an encrypted one, an unsupported compression method or a
 # damaged compressed stream
-UNREADABLE_MEMBER_ERRORS = (
+_UNREADABLE_MEMBER_ERRORS = (
     RuntimeError,
     NotImplementedError,
     zlib.error,
@@ -98,7 +94,7 @@ def fetch_archive(build_id: UUID) -> None:
             providers.factory_contact().download_build_archive(
                 BuildId(build_id), archive, settings.FACTORY_ARCHIVE_MAX_BYTES
             )
-            contents = _contents(archive)
+            readme = _run_instructions(archive)
     except (FactoryError, zipfile.BadZipFile) as error:
         logger.warning(
             "Build archive fetch failed", build_id=str(build_id), attempt=attempt, error=redacted_repr(error)
@@ -108,8 +104,7 @@ def fetch_archive(build_id: UUID) -> None:
         return
     Build.objects.filter(pk=build_id, status=BuildStatus.COMPLETED).update(
         archive_size=archive_store.archive_path(build_id).stat().st_size,
-        run_instructions=build.run_instructions or contents.readme,
-        has_site=contents.has_site,
+        run_instructions=build.run_instructions or readme,
     )
     builds_finished.labels(BuildStatus.COMPLETED).inc()
     logger.info("Build archive stored", build_id=str(build_id))
@@ -133,19 +128,11 @@ def _give_up(build_id: UUID) -> None:
         logger.warning("Build failed because its archive could not be fetched", build_id=str(build_id))
 
 
-@dataclass(frozen=True)
-class _Contents:
-    # the run instructions found in the archive, if any
-    readme: str | None
-    has_site: bool
+def _run_instructions(archive: IO[bytes]) -> str | None:
+    """The archive's README.md, at its root or in its only top-level directory.
 
-
-def _contents(archive: IO[bytes]) -> _Contents:
-    """What the facilitator reads from a downloaded archive before storing it.
-
-    The run instructions are the archive's README.md, at its root or in its only top-level directory; None when
-    there is none or it cannot be read, and the archive is still delivered then. Raises `BadZipFile` when the
-    archive itself is invalid.
+    None when there is none or it cannot be read; the archive is still delivered then. Raises `BadZipFile`
+    when the archive itself is invalid.
     """
     archive.flush()
     archive.seek(0)
@@ -160,39 +147,18 @@ def _contents(archive: IO[bytes]) -> _Contents:
         # with an OSError that looks like a disk failure
         if any(entry.header_offset < 0 for entry in files.infolist()):
             raise zipfile.BadZipFile("An entry of the archive starts before the archive")
-        return _Contents(readme=_run_instructions(files), has_site=has_site_index(files))
-
-
-def has_site_index(files: zipfile.ZipFile) -> bool:
-    return regular_member(files, SITE_INDEX) is not None
-
-
-def regular_member(files: zipfile.ZipFile, name: str) -> zipfile.ZipInfo | None:
-    """The archive's member of exactly this name when it is a regular file, not a directory or a link."""
-    try:
-        entry = files.getinfo(name)
-    except KeyError:
-        return None
-    # the Unix file type, when the tool that made the archive recorded one
-    file_type = stat.S_IFMT(entry.external_attr >> 16)
-    if entry.is_dir() or (file_type and file_type != stat.S_IFREG):
-        return None
-    return entry
-
-
-def _run_instructions(files: zipfile.ZipFile) -> str | None:
-    readme = _find_readme(files.infolist())
-    if readme is None:
-        return None
-    try:
-        with files.open(readme) as content:
-            text = content.read(RUN_INSTRUCTIONS_MAX_BYTES).decode("utf-8", errors="replace")
-    except UNREADABLE_MEMBER_ERRORS:
-        return None
-    except OSError as error:
-        if error.errno not in _UNREADABLE_MEMBER_ERRNOS:
-            raise
-        return None
+        readme = _find_readme(files.infolist())
+        if readme is None:
+            return None
+        try:
+            with files.open(readme) as content:
+                text = content.read(RUN_INSTRUCTIONS_MAX_BYTES).decode("utf-8", errors="replace")
+        except _UNREADABLE_MEMBER_ERRORS:
+            return None
+        except OSError as error:
+            if error.errno not in _UNREADABLE_MEMBER_ERRNOS:
+                raise
+            return None
     return redact_secrets(replace_disallowed_characters(text))
 
 

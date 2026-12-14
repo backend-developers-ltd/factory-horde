@@ -32,7 +32,6 @@ import requests
 from facilitator.factory.errors import (
     FactoryBuildNotFoundError,
     FactoryConversationBusyError,
-    FactoryNoChangesError,
     FactoryNoInterviewError,
     FactoryRejectedError,
     FactoryTurnFailedError,
@@ -63,8 +62,6 @@ RUNNER_PACKAGE = Path(__file__).resolve().parents[6] / "runner"
 CONVERSATION = ConversationId(UUID("00000000-0000-4000-8000-0000000000c1"))
 BUILD = BuildId(UUID("00000000-0000-4000-8000-0000000000b1"))
 CHANGE = BuildId(UUID("00000000-0000-4000-8000-0000000000b2"))
-OTHER_BUILD = BuildId(UUID("00000000-0000-4000-8000-0000000000b9"))
-REQUEST = "Make the header navy and add an FAQ section"
 CREDENTIALS = BuildCredentials(ApiKey("sk-ant-api03-contract-test-key"))
 BRIEF = CustomerMessage("Application name: Maple Street Bakery\n\nA website for my bakery.")
 ANSWER = CustomerMessage("Check opening hours")
@@ -120,8 +117,6 @@ OTHER_IMAGE = "ghcr.io/example/other-factory@sha256:" + "1" * 64
 OTHER_ID = "second"
 MINER = Factory(image=OTHER_IMAGE, miner_hotkey="5F3sa2TJAWMqDhXG6jhV4N8ko9SxwGy8TpaNS1repo5EYjQX")
 DIGEST = "@sha256:" + "0" * 64
-# the runner's default image in these tests, which it gets ready when it starts
-RUNNER_IMAGE = "ghcr.io/example/factory" + DIGEST
 BUILD_SECONDS = 3_600
 TIMEOUTS = RunnerTimeouts(
     turn=timedelta(seconds=30),
@@ -187,15 +182,6 @@ class FakeDocker:
         whether it `interviews`."""
         self.monkeypatch.setenv("FAKE_IMAGES", json.dumps(images))
 
-    def entrypoints(self) -> list[str]:
-        """The command each interview, build or change container ran, in order."""
-        commands = [json.loads(line) for line in (self.directory / "calls.jsonl").read_text().splitlines()]
-        return [
-            command[command.index("--entrypoint") + 1]
-            for command in commands
-            if command[0] == "run" and "--entrypoint" in command
-        ]
-
     def run_images(self) -> list[str]:
         """The image ID each interview or build container ran, in order."""
         commands = [json.loads(line) for line in (self.directory / "calls.jsonl").read_text().splitlines()]
@@ -235,13 +221,6 @@ def _image_id(command: list[str]) -> str:
 class RealRunner:
     url: str
     data: Path
-
-    def change_input(self, build_id: BuildId) -> tuple[object, dict[str, str]]:
-        """What a change's command got: its `change.json` and the files of the project it changes."""
-        given = self.data / "builds" / str(build_id) / "input"
-        project = given / "project"
-        files = {str(path.relative_to(project)): path.read_text() for path in project.rglob("*") if path.is_file()}
-        return json.loads((given / "change.json").read_text()), files
 
     def conversation_sent(self, conversation_id: ConversationId) -> object:
         """The latest turn's `conversation.json`, as the factory received it."""
@@ -575,54 +554,20 @@ def test_a_change_runs_the_change_command_on_the_project_of_a_completed_build(co
     wait_for(lambda: contact.get_build_status(BUILD).status == RunnerBuildStatus.COMPLETED)
     fake_docker.plan_build(files={"/output/index.html": "<h1>Navy bakery</h1>"})
 
-    contact.start_change(CHANGE, BUILD, REQUEST, CREDENTIALS, None)
-    contact.start_change(CHANGE, BUILD, REQUEST, CREDENTIALS, None)
-    with pytest.raises(FactoryRejectedError) as other_change:
-        contact.start_change(CHANGE, BUILD, "Add a map", CREDENTIALS, None)
+    contact.start_change(CHANGE, BUILD, "Make it navy", CREDENTIALS, None)
     wait_for(lambda: contact.get_build_status(CHANGE).status == RunnerBuildStatus.COMPLETED)
     archive = io.BytesIO()
     contact.download_build_archive(CHANGE, archive, max_bytes=100_000)
 
-    assert str(other_change.value) == "another change was already built under this id"
-    assert fake_docker.entrypoints() == ["/usr/local/bin/factory-horde-factory", "/usr/local/bin/factory-horde-change"]
-    assert real_runner.change_input(CHANGE) == (
-        {"version": 1, "request": REQUEST, "earlier_requests": []},
-        {"index.html": "<h1>Bakery</h1>"},
-    )
-    assert requests.get(f"{real_runner.url}/builds/{CHANGE}", timeout=10).json()["base"] == str(BUILD)
+    given = real_runner.data / "builds" / str(CHANGE) / "input"
+    change = {"version": 1, "request": "Make it navy", "earlier_requests": []}
+    assert json.loads((given / "change.json").read_text()) == change
+    assert (given / "project" / "index.html").read_text() == "<h1>Bakery</h1>"
+    calls = [json.loads(line) for line in (fake_docker.directory / "calls.jsonl").read_text().splitlines()]
+    run = [call for call in calls if call[0] == "run" and "--entrypoint" in call][-1]
+    assert run[run.index("--entrypoint") + 1] == "/usr/local/bin/factory-horde-change"
     with zipfile.ZipFile(archive) as files:
-        assert {name: files.read(name) for name in files.namelist()} == {"index.html": b"<h1>Navy bakery</h1>"}
-
-
-def test_the_fake_runner_refuses_a_change_without_a_completed_base_like_the_real_one(contact, real_runner, fake_docker):
-    fake_docker.plan_build(hold="release-build")
-    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS, None)
-    with serving(FakeRunner(build_duration=timedelta(hours=1))) as fake_runner_url:
-        fake = contact_for(fake_runner_url)
-        fake.start_build(BUILD, SPECIFICATION, CREDENTIALS, None)
-        refusals = [
-            _refusal(lambda: started.start_change(CHANGE, base, REQUEST, CREDENTIALS, None))
-            for started in (contact, fake)
-            for base in (BUILD, OTHER_BUILD)
-        ]
-    fake_docker.release("release-build")
-
-    assert refusals == [(FactoryRejectedError, "the base build is not available")] * 4
-
-
-def test_the_fake_runner_refuses_a_change_on_a_factory_that_cannot_change_like_the_real_one(start_runner, monkeypatch):
-    monkeypatch.setenv("FAKE_NO_CHANGE", "1")
-    contact = contact_for(start_runner().url)
-    with serving(FakeRunner(changes=False)) as fake_runner_url:
-        fake = contact_for(fake_runner_url)
-        refusals = [
-            _refusal(lambda: started.start_change(CHANGE, BUILD, REQUEST, CREDENTIALS, None))
-            for started in (contact, fake)
-        ]
-        readiness = [started.prepare_factory(RUNNER_IMAGE) for started in (contact, fake)]
-
-    assert refusals == [(FactoryNoChangesError, "this factory does not change projects")] * 2
-    assert readiness == [FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None, changes=False)] * 2
+        assert files.read("index.html") == b"<h1>Navy bakery</h1>"
 
 
 def test_a_factory_is_prepared_until_it_is_ready(contact: HttpFactoryContact, fake_docker: FakeDocker) -> None:
@@ -637,7 +582,7 @@ def test_a_factory_is_prepared_until_it_is_ready(contact: HttpFactoryContact, fa
 
     assert (answers[0], answers[-1]) == (
         FactoryReadiness(FactoryReadinessStatus.PREPARING, interviews=None, error=None),
-        FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None, changes=True),
+        FactoryReadiness(FactoryReadinessStatus.READY, interviews=True, error=None),
     )
     assert fake_docker.pulls() == [["pull", "--platform", "linux/amd64", OTHER_IMAGE]]
 
@@ -717,19 +662,6 @@ def test_the_fake_runner_reports_what_pays_for_a_build_like_the_real_one(real_ru
         ("POST", "/factories", json.dumps({"image": "ghcr.io/example/factory:latest"}).encode(), True),
         ("POST", "/factories", json.dumps({"image": "ghcr.io/example/factory" + DIGEST + "\n"}).encode(), True),
         ("GET", "/factories", None, False),
-        ("POST", "/factories", json.dumps({"image": RUNNER_IMAGE}).encode(), True),
-        (
-            "PUT",
-            f"/builds/{BUILD}",
-            json.dumps({"specification": "# x", "change": "y", "base": str(CHANGE)}).encode(),
-            True,
-        ),
-        ("PUT", f"/builds/{BUILD}", json.dumps({"base": str(CHANGE)}).encode(), True),
-        ("PUT", f"/builds/{BUILD}", json.dumps({"change": " \n", "base": str(CHANGE)}).encode(), True),
-        ("PUT", f"/builds/{BUILD}", json.dumps({"change": "y"}).encode(), True),
-        ("PUT", f"/builds/{BUILD}", json.dumps({"change": "y", "base": str(CHANGE).upper()}).encode(), True),
-        ("PUT", f"/builds/{BUILD}", json.dumps({"change": "y", "base": str(CHANGE), "api_key": 1}).encode(), True),
-        ("PUT", f"/builds/{BUILD}", json.dumps({"change": "y", "base": str(CHANGE)}).encode(), True),
         ("POST", "/conversations/not-a-uuid/turns", b"{}", True),
         ("POST", f"/runner/conversations/{CONVERSATION}/turns", b"{}", True),
         ("GET", f"/builds/{BUILD}", None, False),
@@ -752,14 +684,6 @@ def test_the_fake_runner_reports_what_pays_for_a_build_like_the_real_one(real_ru
         "factories-image-not-pinned",
         "factories-image-with-newline",
         "factories-get",
-        "factories-ready-default",
-        "change-and-specification",
-        "change-missing",
-        "change-blank",
-        "base-missing",
-        "base-not-canonical",
-        "change-key-not-a-string",
-        "change-on-an-unknown-base",
         "id-not-canonical",
         "unknown-path",
         "unknown-build",
@@ -776,13 +700,6 @@ def test_the_fake_runner_answers_requests_like_the_real_one(
 def wait_for(condition: Callable[[], object]) -> None:
     """Wait for `condition` with the runner harness's `wait_for`, which fails the test after 10 seconds."""
     _load_runner_package().wait_for(condition)
-
-
-def _refusal(start: Callable[[], None]) -> tuple[type[Exception], str]:
-    """The class and message of the error a start that must be refused raises."""
-    with pytest.raises(FactoryRejectedError) as refused:
-        start()
-    return type(refused.value), str(refused.value)
 
 
 def _progress_line(text: str) -> str:
