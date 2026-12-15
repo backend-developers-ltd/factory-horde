@@ -194,7 +194,7 @@ Epoch queries use inclusive original completion-block ranges. Returned mutable
 Pylon routing models are copied to preserve thread-safe cached observations.
 
 `latest_usable_round` reads only the newest completed round; an older round never
-stands in for it. A scoring-mode or judge-image mismatch makes that round unusable.
+stands in for it, except through the reused scores that round's admission froze. A scoring-mode or judge-image mismatch makes that round unusable.
 While a published judge of that round has no retained result, the round is not yet
 usable. A miner without an accepted score for every task (failed factory, invalid
 submission, unavailable judge) is excluded; the round is usable when any miner was
@@ -315,3 +315,7 @@ The model chooses one action at a time and receives each capture before its next
 A directory-backed round freezes every discovered non-hidden JSON task in `plan.tasks`, including its filename, specification and evaluation policy. Each cohort execution carries a `task_id` (SHA-256 of its filename); all miners cover the complete same set, with distinct factory/judge IDs. Task-scoped paths are `<round>/<hotkey>/tasks/<task_id>/{input,output,evaluation}`. Existing single-task records and paths remain readable. Protocol-v1 job requests, manifests and reports retain their existing fields; job IDs and paths distinguish tasks. Each task supplies its own specification hash and rubric. The round’s legacy specification/evaluation fields mirror the first task for compatibility; admission and acceptance use the task-specific fields.
 
 A pending admission persists the complete plan before input publication, preserving task membership and execution IDs across restart. Per-task accepted results remain immutable. Only miners with accepted scores for every task enter the equal-weight mean used by weighting and monitoring. An unavailable judge or an attributed submission failure excludes only the affected miner; weights use the newest completed round when at least one miner was fully evaluated, and never an older round. Round completion logs every validator-side exclusion, and a round without any scored miner, at error level. No task is silently dropped from its denominator.
+
+### Reused scores
+
+With a reuse window configured, admission may set `reused: {round_id, judge_job_id, evaluated_at}` on a task execution in `round.json`. It is set only when the previous completed round has an execution for the same miner and `task_id` with the same image reference, an identical frozen task (filename, specification and evaluation policy) and the same judge image, and that execution either produced an accepted score or was itself reused. The fields name the judge that actually ran and its round start, so repeated reuse never extends the window. A reused execution keeps its reserved job IDs but has no inputs, requests, statuses or results; `round_outcome` counts the named accepted result after checking it still matches; when it is gone or differs, only that miner is excluded as `evaluation_unavailable`, `reused_score_unavailable` is logged at error level once per process, and the next admission runs the execution again instead of copying the reuse forward. The execution directory of a reused score does not exist.

@@ -2,7 +2,7 @@
 
 import errno
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -58,6 +58,8 @@ class Fixture:
     repository: ResultRepository
     count: int = 2
     discoveries: int = 0
+    # Images committed by particular miners; the others commit IMAGE.
+    images: dict[str, str] = field(default_factory=dict[str, str])
 
     def discovery(self, identity: UUID) -> DiscoverySnapshot:
         files = self.repository.files
@@ -74,7 +76,9 @@ class Fixture:
                 validator_hotkey="5" + "z" * 47,
                 allowed_hotkeys=None,
                 cohort=tuple(
-                    CohortMember(miner_hotkey="5" + letter * 47, uid=i + 2, image=IMAGE)
+                    CohortMember(
+                        miner_hotkey="5" + letter * 47, uid=i + 2, image=self.images.get("5" + letter * 47, IMAGE)
+                    )
                     for i, letter in enumerate("abcde"[: self.count])
                 ),
                 rejected=(),
@@ -150,6 +154,8 @@ def test_defaults_and_invalid_windows() -> None:
         {"judge_reserve": timedelta(hours=1)},
         {"confirmation": timedelta(seconds=1)},
         {"stop_grace_seconds": 61},
+        {"round_interval": timedelta(minutes=119)},
+        {"round_interval": timedelta()},
     ):
         with pytest.raises(ValidationError):
             RoundTiming.model_validate(RoundTiming().model_dump() | changes)
