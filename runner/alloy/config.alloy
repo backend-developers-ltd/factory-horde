@@ -1,0 +1,61 @@
+loki.source.journal "runner" {
+	path       = "/var/log/journal"
+	matches    = "_SYSTEMD_UNIT=factory-horde-runner.service"
+	labels     = {service_name = "runner"}
+	forward_to = [loki.write.default.receiver]
+}
+
+local.file_match "factory" {
+	path_targets = [
+		{"__path__" = "/runner-data/builds/*/factory.log", "service_name" = "factory"},
+		{"__path__" = "/runner-data/conversations/*/turn/factory.log", "service_name" = "factory"},
+	]
+}
+
+loki.source.file "factory" {
+	targets    = local.file_match.factory.targets
+	forward_to = [loki.process.factory.receiver]
+}
+
+// The ID in the file's path goes into structured metadata and the filename
+// label goes: one stream per file would blow up Loki's stream count.
+loki.process "factory" {
+	forward_to = [loki.write.default.receiver]
+
+	stage.regex {
+		source     = "filename"
+		expression = `^/runner-data/builds/(?P<build_id>[^/]+)/`
+	}
+
+	stage.regex {
+		source     = "filename"
+		expression = `^/runner-data/conversations/(?P<conversation_id>[^/]+)/`
+	}
+
+	stage.structured_metadata {
+		values = {
+			build_id        = "",
+			conversation_id = "",
+		}
+	}
+
+	stage.label_drop {
+		values = ["filename"]
+	}
+}
+
+loki.write "default" {
+	endpoint {
+		url = coalesce(sys.env("LOKI_URL"), "https://loki.reef.pl") + "/loki/api/v1/push"
+
+		basic_auth {
+			username = sys.env("LOKI_USER")
+			password = sys.env("LOKI_PASSWORD")
+		}
+	}
+
+	external_labels = {
+		service_namespace           = "facilitator",
+		deployment_environment_name = sys.env("OTEL_DEPLOYMENT_ENVIRONMENT"),
+	}
+}
