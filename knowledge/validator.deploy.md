@@ -118,9 +118,10 @@ that needs a newer executor, such as for a new runner action, never runs under a
 earlier finish with their own judge.
 
 A changed judge pauses weights briefly: they use only the newest completed round judged by the configured
-judge, so none are set until the first round admitted after the update completes (up to two round lengths), and
-the chain keeps the previous weights meanwhile. Localnet selects its validator and judge with `VALIDATOR_IMAGE`
-and `JUDGE_IMAGE` in `.env`.
+judge, so none are set until the first round admitted after the update completes (up to one round interval plus a
+round length); the chain keeps the previous weights meanwhile. That round evaluates every miner again, because
+scores are reused only under the same judge. Localnet selects its validator and judge with `VALIDATOR_IMAGE` and
+`JUDGE_IMAGE` in `.env`.
 
 ## Adding an environment
 

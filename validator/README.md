@@ -38,6 +38,24 @@ when configuration changes. Fully settled results may complete during evaluation
 but the next round still waits for its scheduled slot. Unresolved rounds may retain
 usable scores after their end while continuing to hold admission.
 
+Rounds start back to back by default. `VALIDATOR_ROUND_INTERVAL` (at least one round
+long) starts them that far apart instead, leaving the validator idle in between; a
+changed interval applies after the start already scheduled. A slot is admitted late
+only while its generation window is open; otherwise it is skipped, so the previous
+round keeps supplying weights rather than an empty round.
+
+`VALIDATOR_SCORE_REUSE_WINDOW` counts unchanged submissions again instead of rerunning
+them. At admission, a task execution whose miner, image digest, frozen task (text and
+scoring policy, including mode and model) and judge image match the previous completed
+round's is marked `reused` when that round counted an accepted score for it, and the
+judge that produced the score ran less than the window before this round. A reused
+execution publishes no inputs or jobs; the round outcome counts the earlier accepted
+result, or, when that result is gone or differs, excludes only that miner as
+`evaluation_unavailable` and logs `reused_score_unavailable`, and the next round runs
+the execution again. Repeated reuse keeps naming the evaluation that ran, so every unchanged
+submission is evaluated again once the window has passed. Rejections and unavailable
+evaluations are never reused. Empty disables reuse.
+
 Run only one validator coordinator for a shared data root. Disabling dispatch stops
 the coordinator, including stage reconciliation; retained executor requests still
 obey their absolute deadlines. Re-enable the same root to resume its round.

@@ -7,7 +7,7 @@ import os
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Self
+from typing import Annotated, Self
 
 import click
 import sentry_sdk
@@ -65,6 +65,10 @@ class Settings(PylonClientSettingsMixin, BaseSettings):
     evaluation_window: timedelta = timedelta(minutes=55)
     judge_stop_reserve: timedelta = timedelta(minutes=5)
     stop_grace_seconds: int = Field(default=60, ge=0, le=60)
+    # Empty runs rounds back to back.
+    round_interval: timedelta | None = None
+    # How long an accepted score counts again for an unchanged image, task and judge; empty reruns every round.
+    score_reuse_window: Annotated[timedelta, Field(gt=timedelta())] | None = None
     task_directory: Path | None = None
     judge_mode: JudgeMode = "review"
     judge_model: JudgeModel | None = None
@@ -84,6 +88,8 @@ class Settings(PylonClientSettingsMixin, BaseSettings):
         "judge_model",
         "score_report_url",
         "score_report_token",
+        "round_interval",
+        "score_reuse_window",
         mode="before",
     )
     @classmethod
@@ -91,7 +97,13 @@ class Settings(PylonClientSettingsMixin, BaseSettings):
         return None if value == "" else value
 
     @field_validator(
-        "generation_window", "confirmation_window", "evaluation_window", "judge_stop_reserve", mode="before"
+        "generation_window",
+        "confirmation_window",
+        "evaluation_window",
+        "judge_stop_reserve",
+        "round_interval",
+        "score_reuse_window",
+        mode="before",
     )
     @classmethod
     def _seconds_or_duration(cls, value: object) -> object:
@@ -107,6 +119,7 @@ class Settings(PylonClientSettingsMixin, BaseSettings):
             evaluation=self.evaluation_window,
             judge_reserve=self.judge_stop_reserve,
             stop_grace_seconds=self.stop_grace_seconds,
+            round_interval=self.round_interval,
         )
 
     @model_validator(mode="after")
@@ -215,6 +228,7 @@ class Validator(NexusValidator):
                     discovery,
                     task_directory=settings.task_directory,
                     judge_model=settings.judge_model,
+                    reuse_window=settings.score_reuse_window,
                 )
             )
             self.connect(self.tasks.poll_clock.source, coordinator.sink)

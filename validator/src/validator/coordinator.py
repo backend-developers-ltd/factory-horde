@@ -25,6 +25,7 @@ from validator.records import (
     JobRequest,
     JudgeMode,
     Record,
+    ReusedScore,
     RoundPlan,
     RoundRecord,
     SkippedEvaluation,
@@ -43,13 +44,15 @@ SPECIFICATION = "Produce the fixed FactoryHorde greeting project. No model infer
 
 
 class RoundTiming(Record):
-    """Defaults preserve 60/5/55-minute stages and a final five-minute judge stop reserve."""
+    """Defaults preserve 60/5/55-minute stages, a final five-minute judge stop reserve and back-to-back rounds."""
 
     generation: Annotated[timedelta, Field(gt=timedelta())] = timedelta(hours=1)
     confirmation: Annotated[timedelta, Field(gt=timedelta())] = timedelta(minutes=5)
     evaluation: Annotated[timedelta, Field(gt=timedelta())] = timedelta(minutes=55)
     judge_reserve: Annotated[timedelta, Field(gt=timedelta())] = timedelta(minutes=5)
     stop_grace_seconds: Annotated[int, Field(ge=0, le=60)] = 60
+    # Time from one round's start to the next; None starts each round when the previous one ends.
+    round_interval: Annotated[timedelta, Field(gt=timedelta())] | None = None
 
     @model_validator(mode="after")
     def _windows(self) -> Self:
@@ -58,12 +61,19 @@ class RoundTiming(Record):
         grace = timedelta(seconds=self.stop_grace_seconds)
         if grace > min(self.confirmation, self.judge_reserve):
             raise ValueError("Stop windows must accommodate the configured grace")
+        if self.round_interval is not None and self.round_interval < self.length:
+            raise ValueError("Round interval must not be shorter than a round")
         return self
+
+    @property
+    def length(self) -> timedelta:
+        """One round from admission to its end."""
+        return self.generation + self.confirmation + self.evaluation
 
     @property
     def interval(self) -> timedelta:
         """Application cadence; never derived from chain tempo."""
-        return self.generation + self.confirmation + self.evaluation
+        return self.round_interval or self.length
 
     def deadlines(self, start: datetime) -> Deadlines:
         """Freeze all absolute boundaries before discovery or external execution."""
@@ -73,7 +83,7 @@ class RoundTiming(Record):
             generation_end=start + self.generation,
             evaluation_start=evaluation_start,
             judge_end=evaluation_start + self.evaluation - self.judge_reserve,
-            round_end=start + self.interval,
+            round_end=start + self.length,
         )
 
 
@@ -153,8 +163,11 @@ class RoundCoordinator:
         requirements: tuple[str, ...] = (),
         task_directory: Path | None = None,
         judge_model: str | None = None,
+        reuse_window: timedelta | None = None,
     ):
         self.repository = repository
+        # How long an accepted score of an unchanged image, task and judge counts again; None reruns everything.
+        self.reuse_window = reuse_window
         self.rounds = repository.rounds
         # Finished rounds whose jobs are all terminal and projected; reconciling them again changes nothing.
         self.settled: set[UUID] = set()
@@ -237,9 +250,14 @@ class RoundCoordinator:
             snapshot = self.discover(seed.round_id)
             cohort = snapshot.cohort
             if seed.tasks:
+                previous = self._previous_plan()
                 cohort = tuple(
                     CohortMember(
-                        miner_hotkey=member.miner_hotkey, uid=member.uid, image=member.image, task_id=task.task_id
+                        miner_hotkey=member.miner_hotkey,
+                        uid=member.uid,
+                        image=member.image,
+                        task_id=task.task_id,
+                        reused=self._reusable(seed, member, task, previous),
                     )
                     for member in snapshot.cohort
                     for task in seed.tasks
@@ -261,10 +279,51 @@ class RoundCoordinator:
             seed = seed.model_copy(update={"plan": plan})
             self._save_schedule(schedule.model_copy(update={"pending": seed}))
         record = self.rounds.prepare_round(plan, seed.specification)
-        self._save_schedule(Schedule(next_start=plan.deadlines.round_end, next_sequence=seed.sequence + 1))
+        # A plan frozen under an earlier, longer timing still ends before the next round starts.
+        next_start = max(plan.deadlines.round_end, plan.deadlines.start + self.timing.interval)
+        self._save_schedule(Schedule(next_start=next_start, next_sequence=seed.sequence + 1))
+        reused = sum(member.reused is not None for member in plan.cohort)
         _events.labels("admitted").inc()
-        _logger.info("round_admitted", round_id=str(plan.round_id), cohort=len(plan.cohort))
+        _events.labels("evaluation_reused").inc(reused)
+        _logger.info("round_admitted", round_id=str(plan.round_id), cohort=len(plan.cohort), reused=reused)
         return record
+
+    def _previous_plan(self) -> RoundPlan | None:
+        """The newest round, when reuse is enabled and that round has completed."""
+        records = self.rounds.rounds()
+        if self.reuse_window is None or not records or records[-1].stage != "complete":
+            return None
+        return records[-1].plan
+
+    def _reusable(
+        self, seed: RoundSeed, member: CohortMember, task: FrozenTask, previous: RoundPlan | None
+    ) -> ReusedScore | None:
+        """Find the accepted score the previous round counted for this image, task and judge, if still recent.
+
+        Only accepted scores are reused: rejections and unavailable evaluations always run again, because a
+        transient outage (such as of the inference proxy) can cause them.
+        """
+        if previous is None or self.reuse_window is None or previous.judge_image != seed.judge_image:
+            return None
+        earlier = next(
+            (m for m in previous.cohort if (m.miner_hotkey, m.task_id) == (member.miner_hotkey, task.task_id)),
+            None,
+        )
+        if earlier is None or earlier.image != member.image or previous.task_for(earlier) != task:
+            return None
+        source = earlier.reused or ReusedScore(
+            round_id=previous.round_id, judge_job_id=earlier.judge_job_id, evaluated_at=previous.deadlines.start
+        )
+        if seed.deadlines.start - source.evaluated_at >= self.reuse_window:
+            return None
+        if earlier.reused is None:
+            result = self.repository.read(request_for(previous, earlier, "judge"))
+            if result is None or result.accepted is None:
+                return None
+        # A reuse is copied forward only while its original still holds; otherwise the execution runs again.
+        elif self.repository.reused_score(previous, earlier, earlier.reused) is None:
+            return None
+        return source
 
     def _stop(self, request: JobRequest) -> None:
         try:
@@ -419,6 +478,8 @@ class RoundCoordinator:
         errors: list[str] = []
         settled = True
         for member in plan.cohort:
+            if member.reused is not None:
+                continue
             factory, judge = (request_for(plan, member, kind) for kind in ("factory", "judge"))
             for job in (factory, judge):
                 try:
@@ -540,16 +601,21 @@ class RoundCoordinator:
                     )
                     _events.labels("slot_held").inc()
                 else:
-                    # Missed whole slots are skipped. A partial slot keeps its original deadline.
+                    # Missed whole slots are skipped. A partial slot keeps its original deadline, unless its
+                    # generation window has closed: no factory could run, and an empty round would replace the
+                    # previous round's scores until the next slot.
                     skipped = (now - schedule.next_start) // self.timing.interval
-                    schedule = schedule.model_copy(
-                        update={"next_start": schedule.next_start + skipped * self.timing.interval}
-                    )
-                    record = self._admit(schedule)
-                    result = self._reconcile(record, now, beat, requests)
-                    jobs.extend(result.jobs)
-                    unresolved.update(result.unresolved)
-                    errors.extend(result.errors)
+                    slot = schedule.next_start + skipped * self.timing.interval
+                    if now >= slot + self.timing.generation:
+                        self._save_schedule(schedule.model_copy(update={"next_start": slot + self.timing.interval}))
+                        _events.labels("slot_missed").inc()
+                        _logger.warning("round_slot_missed", slot=slot.isoformat())
+                    else:
+                        record = self._admit(schedule.model_copy(update={"next_start": slot}))
+                        result = self._reconcile(record, now, beat, requests)
+                        jobs.extend(result.jobs)
+                        unresolved.update(result.unresolved)
+                        errors.extend(result.errors)
             for error in errors:
                 _events.labels("error").inc()
                 _logger.warning("round_observation_failed", error=error)

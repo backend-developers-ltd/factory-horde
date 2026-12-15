@@ -140,7 +140,9 @@ evidence, not Nexus success branches or callback counts.
 Review mode averages verdicts over the frozen rubric. Explicit fixture mode draws
 once from a uniform distribution on `[0,1]`. Both modes persist finite scores in
 that range, including zero. The weight gate uses only the newest completed round in
-the selected mode; older rounds never stand in for it. A miner without an accepted
+the selected mode; older rounds never stand in for it, except that the round may count
+again an accepted score of the same image, task and judge from a recent evaluation
+(`SCORE_REUSE_SECONDS`) instead of rerunning it. A miner without an accepted
 score for every task, including one whose reviewer was unavailable, is excluded from
 that round while the other miners are still weighted. Without a usable round the
 gate skips the weight submission.

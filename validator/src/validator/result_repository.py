@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Literal
+from uuid import UUID
 
 import structlog
 from nexus.v1 import BlockBeat
@@ -16,9 +17,11 @@ from pydantic import ValidationError
 from validator.record_files import RecordConflictError, RecordFormatError, encode_record
 from validator.records import (
     AcceptedResult,
+    CohortMember,
     JobRequest,
     JobStatus,
     JudgeMode,
+    ReusedScore,
     RoundLocation,
     RoundPlan,
     SkippedEvaluation,
@@ -79,6 +82,14 @@ class ResultRepository:
         self.files = rounds.files
         self.judge_mode: JudgeMode = judge_mode
         self.judge_image = judge_image
+        # Round outcomes are read on every poll: plans never change once written, so earlier ones are read once,
+        # and each broken reused score is logged once.
+        self._earlier: dict[UUID, RoundPlan] = {}
+        self._broken: set[UUID] = set()
+
+    def _plan(self, round_id: UUID) -> RoundPlan:
+        location = self.files.read(f"control/rounds/{round_id}.json", RoundLocation)
+        return self.rounds.read_round(location.directory).plan
 
     def authorize(self, request: JobRequest) -> RoundPlan:
         """Require the exact published request and frozen round attribution.
@@ -86,8 +97,7 @@ class ResultRepository:
         Raises:
             RecordConflictError: The business request differs from durable authorization.
         """
-        location = self.files.read(f"control/rounds/{request.round_id}.json", RoundLocation)
-        plan = self.rounds.read_round(location.directory).plan
+        plan = self._plan(request.round_id)
         member = next((m for m in plan.cohort if m.factory_job_id == request.factory_job_id), None)
         if (
             plan.round_id != request.round_id
@@ -257,11 +267,20 @@ class ResultRepository:
 
         Exclusion reasons are `submission_rejected` (the miner's factory or project failed),
         `evaluation_unavailable` (a validator-side judging failure) and `missing_result`.
+        A reused score counts the earlier accepted result it names, or excludes the miner as
+        `evaluation_unavailable` when that result is gone or differs.
         """
         scores: list[AcceptedResult] = []
         excluded: dict[str, str] = {}
         pending = False
         for member in plan.cohort:
+            if member.reused is not None:
+                accepted = self.reused_score(plan, member, member.reused)
+                if accepted is not None:
+                    scores.append(accepted)
+                elif excluded.get(member.miner_hotkey, "submission_rejected") == "submission_rejected":
+                    excluded[member.miner_hotkey] = "evaluation_unavailable"
+                continue
             request = request_for(plan, member, "judge")
             result = self.read(request)
             pending |= result is None and self._published(request)
@@ -274,6 +293,45 @@ class ResultRepository:
                     excluded[member.miner_hotkey] = "evaluation_unavailable" if result else "missing_result"
         return RoundOutcome(tuple(score for score in scores if score.miner_hotkey not in excluded), excluded, pending)
 
+    def reused_score(self, plan: RoundPlan, member: CohortMember, source: ReusedScore) -> AcceptedResult | None:
+        """Return the accepted result of the evaluation a reused score names, or None when it is gone or differs.
+
+        Raises:
+            OSError: Host I/O failed for a reason other than a missing file, and may succeed later.
+        """
+        try:
+            return self._reused_score(plan, member, source)
+        except (FileNotFoundError, ValueError) as error:
+            if member.judge_job_id not in self._broken:
+                self._broken.add(member.judge_job_id)
+                _logger.error(
+                    "reused_score_unavailable",
+                    round_id=str(plan.round_id),
+                    miner_hotkey=member.miner_hotkey,
+                    source_round_id=str(source.round_id),
+                    reason=str(error),
+                )
+            return None
+
+    def _reused_score(self, plan: RoundPlan, member: CohortMember, source: ReusedScore) -> AcceptedResult:
+        earlier = self._earlier.get(source.round_id)
+        if earlier is None:
+            earlier = self._earlier[source.round_id] = self._plan(source.round_id)
+        original = next((m for m in earlier.cohort if m.judge_job_id == source.judge_job_id), None)
+        result = None if original is None else self.read(request_for(earlier, original, "judge"))
+        if (
+            original is None
+            or original.reused is not None
+            or (original.miner_hotkey, original.image) != (member.miner_hotkey, member.image)
+            or earlier.task_for(original) != plan.task_for(member)
+            or earlier.judge_image != plan.judge_image
+            or earlier.deadlines.start != source.evaluated_at
+            or result is None
+            or result.accepted is None
+        ):
+            raise RecordConflictError("Reused score differs from its earlier evaluation")
+        return result.accepted
+
     def _published(self, request: JobRequest) -> bool:
         try:
             self.files.read(f"control/requests/{request.job_id}.json", JobRequest)
@@ -282,7 +340,8 @@ class ResultRepository:
         return True
 
     def latest_usable_round(self) -> tuple[RoundPlan, tuple[AcceptedResult, ...]] | None:
-        """Only the newest completed round counts; older rounds never stand in for it.
+        """Only the newest completed round counts; older rounds never stand in for it, though it may count
+        earlier accepted scores that its admission chose to reuse.
 
         A review round must use the configured judge image. Miners without accepted scores
         for every task are excluded, so the round is usable when any miner was fully evaluated.
