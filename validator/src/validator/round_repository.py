@@ -46,7 +46,7 @@ class RoundRepository:
         )
 
     def prepare_round(self, plan: RoundPlan, specification: str) -> RoundRecord:
-        """Persist IDs/plan, then immutable complete inputs; never clear existing output.
+        """Persist IDs/plan, then immutable complete inputs, except for reused scores; never clear existing output.
 
         Raises:
             ValueError: The specification differs from its frozen hash.
@@ -69,6 +69,8 @@ class RoundRepository:
                 raise RecordConflictError("round identity already has a different plan")
             self.files.write_bytes(f"{plan.directory}/specification.md", content, immutable=True)
             for member in plan.cohort:
+                if member.reused is not None:
+                    continue
                 request = request_for(plan, member, "factory")
                 task = plan.task_for(member)
                 task_content = task.specification.encode() if task else content
@@ -151,6 +153,8 @@ class RoundRepository:
             member = next((m for m in plan.cohort if m.factory_job_id == request.factory_job_id), None)
             if member is None or request != request_for(plan, member, request.kind):
                 raise RecordConflictError("request differs from its frozen cohort execution")
+            if member.reused is not None:
+                raise RecordConflictError("a reused score runs no jobs")
             task = plan.task_for(member)
             policy = task.evaluation if task else plan.evaluation
             specification = self.files.read_bytes(f"{request.input_dir}/specification.md")

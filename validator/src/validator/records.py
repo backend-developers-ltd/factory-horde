@@ -91,6 +91,15 @@ class Deadlines(Record):
         )
 
 
+class ReusedScore(Record):
+    """The earlier evaluation whose accepted score a cohort execution counts again instead of running."""
+
+    round_id: UUID4
+    judge_job_id: UUID4
+    # Start of the round whose judge actually ran; the reuse window counts from here, across repeated reuse.
+    evaluated_at: UtcTime
+
+
 class CohortMember(Record):
     """Frozen attribution and both execution IDs, reserved before publication."""
 
@@ -100,6 +109,8 @@ class CohortMember(Record):
     factory_job_id: UUID4 = Field(default_factory=uuid4)
     judge_job_id: UUID4 = Field(default_factory=uuid4)
     task_id: Sha256 | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Set at admission when the same image, task and judge already have a recent accepted score: neither job runs.
+    reused: ReusedScore | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class EvaluationPolicy(Record):
@@ -154,6 +165,14 @@ class RoundPlan(Record):
             raise ValueError("task identities and filenames must be unique")
         if any(m.task_id not in (task_ids or {None}) for m in self.cohort):
             raise ValueError("cohort execution refers to an unknown task")
+        if any(
+            m.reused is not None
+            and (
+                m.task_id is None or m.reused.round_id == self.round_id or m.reused.evaluated_at >= self.deadlines.start
+            )
+            for m in self.cohort
+        ):
+            raise ValueError("only a task execution can reuse a score, and only from an earlier round")
         for hotkey in {m.miner_hotkey for m in self.cohort}:
             members = [m for m in self.cohort if m.miner_hotkey == hotkey]
             if {m.task_id for m in members} != (task_ids or {None}):
