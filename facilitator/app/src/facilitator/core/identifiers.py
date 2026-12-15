@@ -22,3 +22,7 @@ def new_build_id() -> uuid.UUID:
 
 def new_share_token() -> ShareToken:
     return ShareToken(secrets.token_urlsafe(32))
+
+
+def new_private_token() -> str:
+    return secrets.token_urlsafe(32)

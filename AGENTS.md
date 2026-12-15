@@ -25,14 +25,16 @@ This is a monorepo with three **independent** uv projects plus shared local-deve
 - `facilitator/` — the customer web app (own `pyproject.toml`, `uv.lock`, `.venv`): a Django backend in
   `app/src/` rendered from cookiecutter-rt-django and a React web client in `frontend/`. It interviews a
   customer through the factory runner (API in `runner/README.md`; its use in
-  `facilitator/docs/factory-protocol.md`), takes payment and delivers the build, and its home page is the public
+  `facilitator/docs/factory-protocol.md`), takes payment and delivers the build (to its owner also the built website
+  under `/site/`), lets the owner pay for changes, each a new version, gives the owner a private link `/p/<token>`,
+  and its home page is the public
   subnet dashboard fed by validators' score reports (`spec/score-report.md`); its own `AGENTS.md` holds its
   rules and checks. With `CHAIN` set it follows that chain through a wallet-less Pylon (Compose profile `chain`)
   and names to the runner the best factory by incentive, or the factory of a miner staff name in its admin.
   It type-checks with mypy and the django-stubs plugin, as its template does, instead of basedpyright
 - `localnet/` — Local subtensor + pylon + bootstrap + miner fixtures for end-to-end development
 - `installer/` — rendered validator installer scripts (`install.sh`, `update_compose.sh`, `README.md`)
-- `runner/` — standard-library HTTP service that runs factory images' interview and build commands for the
+- `runner/` — standard-library HTTP service that runs factory images' interview, build and change commands for the
   facilitator, on the image each call names or the default `RUNNER_IMAGE`, and gets images ready ahead of
   customers (`POST /factories`) (`runner/README.md`); it runs next to the facilitator, not on the validator host, and
   ships with the facilitator: `facilitator/bin/follow-release.sh` moves its root-owned checkout to each

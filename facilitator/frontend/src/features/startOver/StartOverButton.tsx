@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Project } from "../../api/types";
-import { shareLinkUrl } from "../../domain/shareLink";
+import { privateLinkUrl } from "../../domain/shareLink";
 import { useStartOver } from "../../state/projectMutations";
 import { Dialog } from "../../ui/Dialog";
 import { ErrorNotice } from "../../ui/ErrorNotice";
@@ -34,7 +34,7 @@ export function StartOverButton({ project, appearance }: StartOverButtonProps) {
       </button>
       <Dialog open={open} title="Start over?" onClose={close}>
         <div className="dialog__body">
-          {project.build === null ? (
+          {project.private_token === null ? (
             <p>
               Your answers, your conversation with the factory and its plan will be discarded. You can&apos;t
               undo this.
@@ -42,10 +42,10 @@ export function StartOverButton({ project, appearance }: StartOverButtonProps) {
           ) : (
             <>
               <p>
-                The wizard starts again from the first step, and this draft and its conversation are no longer shown
-                here. Your build stays available at its link, so keep it before you continue:
+                The wizard starts again from the first step, and this project is no longer shown here. Your private
+                link brings it back with its conversation, so keep it before you continue:
               </p>
-              <p className="start-over__link-text mono">{shareLinkUrl(project.build.share_token)}</p>
+              <p className="start-over__link-text mono">{privateLinkUrl(project.private_token)}</p>
             </>
           )}
           <ErrorNotice error={startOver.error} />

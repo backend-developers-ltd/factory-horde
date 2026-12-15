@@ -5,9 +5,17 @@ from uuid import UUID
 
 from csp.constants import NONE
 from csp.decorators import csp
-from django.http import FileResponse, HttpResponseBase, JsonResponse
+from django.http import (
+    FileResponse,
+    HttpRequest,
+    HttpResponseBase,
+    HttpResponseNotFound,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.http import require_safe
 from rest_framework import status
 from rest_framework.exceptions import AuthenticationFailed, NotAuthenticated, NotFound
 from rest_framework.permissions import AllowAny
@@ -16,11 +24,13 @@ from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 
-from facilitator.builds import starting
+from facilitator.builds import sites, starting
 from facilitator.builds.downloads import archive_response
 from facilitator.builds.models import Build
 from facilitator.chain.selection import chain_overview
+from facilitator.core import identifiers
 from facilitator.core.identifiers import ShareToken
+from facilitator.core.pages import notice_page
 from facilitator.projects import conversation, editing, interview, lifecycle
 from facilitator.projects.models import Project
 from facilitator.projects.state import ProjectState
@@ -35,6 +45,7 @@ from .serializers import (
     BuildSerializer,
     CatalogSerializer,
     ChainSerializer,
+    ChangeRequestSerializer,
     MessageInputSerializer,
     ProjectEditSerializer,
     ProjectSerializer,
@@ -49,6 +60,10 @@ UNKNOWN_SHARE_LINK = "No build has this link."
 NO_CHAIN = "This facilitator follows no chain."
 OTHER_VALIDATOR = "This token belongs to another validator."
 NO_SUCH_PICTURE = "Your conversation has no such picture."
+NO_SUCH_SITE = "Your project has no such site."
+UNKNOWN_PRIVATE_LINK_PAGE = notice_page(
+    "This link is not known", "No project has this private link. Check that you copied the whole link."
+)
 # An option's picture is untrusted bytes from a miner's image: it may be shown only as the picture it claims to be.
 # Its policy lets it load nothing and run nothing even when opened on its own, and it never changes, so the
 # visitor's browser may keep it.
@@ -68,8 +83,15 @@ class PublicView(APIView):
 
 
 def project_response(request: Request, project_id: UUID, status_code: int = status.HTTP_200_OK) -> Response:
-    state = ProjectState.of(Project.objects.get(pk=project_id))
-    return Response(ProjectSerializer(state, context={"request": request}).data, status=status_code)
+    project = Project.objects.get(pk=project_id)
+    state = ProjectState.of(project)
+    if state.latest_build is not None and project.private_token is None:
+        # of two first requests at once only one may set it; the other reads it back
+        Project.objects.filter(pk=project_id, private_token__isnull=True).update(
+            private_token=identifiers.new_private_token()
+        )
+        project.refresh_from_db(fields=["private_token"])
+    return Response(ProjectSerializer(state, context={"request": request, "state": state}).data, status=status_code)
 
 
 @method_decorator(ensure_csrf_cookie, name="get")
@@ -201,6 +223,36 @@ class ProjectBuildView(PublicView):
         return project_response(request, project_id, status.HTTP_201_CREATED)
 
 
+class ProjectChangesView(PublicView):
+    """The owner asks the factory to change the project's current version, which makes a new version."""
+
+    throttle_classes = [BuildStartThrottle]
+
+    def post(self, request: Request, version: str) -> Response:
+        project_id = require_session_project_id(request)
+        serializer = ChangeRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        starting.start_change(
+            project_id,
+            serializer.validated_data["text"],
+            ShareToken(serializer.validated_data["base"]),
+            serializer.validated_data["payment_method"],
+            serializer.api_key_value(),
+            staff=request.user.is_staff,
+        )
+        return project_response(request, project_id, status.HTTP_201_CREATED)
+
+
+class ProjectBuildSiteView(PublicView):
+    """Sends the owner of a build with a site to a new temporary address of it."""
+
+    def get(self, request: Request, version: str, build_id: UUID) -> HttpResponseBase:
+        address = sites.owner_site_address(require_session_project_id(request), build_id)
+        if address is None:
+            raise NotFound(NO_SUCH_SITE)
+        return HttpResponseRedirect(address)
+
+
 def shared_build(share_token: ShareToken) -> Build:
     build = Build.objects.filter(share_token=share_token).first()
     if build is None:
@@ -248,3 +300,15 @@ class ScoreReportView(APIView):
             raise AuthenticationFailed(OTHER_VALIDATOR)
         created = reports.record_report(report)
         return Response(status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+@require_safe
+def private_link(request: HttpRequest, token: str) -> HttpResponseBase:
+    """`/p/<token>`: makes this browser's session the owner of the project with this private link."""
+    project_id = Project.objects.filter(private_token=token).values_list("id", flat=True).first()
+    response: HttpResponseBase = HttpResponseNotFound(UNKNOWN_PRIVATE_LINK_PAGE)
+    if project_id is not None:
+        attach_project(request, project_id)
+        response = HttpResponseRedirect("/try")
+    response["Cache-Control"] = "no-store"
+    return response

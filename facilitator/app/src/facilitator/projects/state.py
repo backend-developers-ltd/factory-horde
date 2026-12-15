@@ -1,10 +1,10 @@
-"""A project together with its messages and latest build, and the rules derived from them."""
+"""A project together with its messages, latest build and versions, and the rules derived from them."""
 
 from dataclasses import dataclass
 from functools import cached_property
 from uuid import UUID
 
-from facilitator.builds.models import LOCKING_STATUSES, Build
+from facilitator.builds.models import LOCKING_STATUSES, Build, BuildStatus
 from facilitator.core.errors import ConflictError
 
 from .brief import Brief
@@ -14,6 +14,8 @@ from .models import Author, InterviewStatus, Message, MessageKind, Project, Step
 ADDITIONAL_DETAILS_HEADING = "## Additional details from the customer"
 NO_PLAN = "The factory has not proposed a plan yet."
 INCOMPLETE_BRIEF = "Give your application a name and a description before you review the plan."
+NO_VERSION = "There is no finished version to change yet."
+BUILD_UNDER_WAY = "The latest build is not finished yet."
 
 
 @dataclass(frozen=True)
@@ -39,20 +41,39 @@ class ChatMessage:
 
 
 @dataclass(frozen=True)
+class Version:
+    """A completed build whose files are stored, numbered from 1 in the order the project's versions were built."""
+
+    number: int
+    build: Build
+    # the newest version, the one a change starts from
+    current: bool
+
+
+@dataclass(frozen=True)
 class ProjectState:
     """Read once: messages recorded later are not in `messages`, and `plan` keeps its first value."""
 
     project: Project
     messages: tuple[Message, ...]
     latest_build: Build | None
+    # newest first
+    versions: tuple[Version, ...]
 
     @classmethod
     def of(cls, project: Project) -> ProjectState:
+        # one query, so that the latest build and the versions agree
+        all_builds = list(project.builds.order_by("-created_at"))
+        builds = [build for build in all_builds if build.status == BuildStatus.COMPLETED and build.has_archive]
         return cls(
             project=project,
             # only the current proposal's specification is ever read, and superseded ones can be large
             messages=tuple(project.messages.defer("specification").prefetch_related(options_without_pictures())),
-            latest_build=project.builds.order_by("-created_at").first(),
+            latest_build=all_builds[0] if all_builds else None,
+            versions=tuple(
+                Version(number=len(builds) - index, build=build, current=index == 0)
+                for index, build in enumerate(builds)
+            ),
         )
 
     @classmethod
@@ -62,8 +83,28 @@ class ProjectState:
 
     @property
     def locked(self) -> bool:
-        """Whether a build of the project is under way or done, so that its design can no longer change."""
-        return self.latest_build is not None and self.latest_build.status in LOCKING_STATUSES
+        """Whether the project has a version or a build under way, so that its design can no longer change."""
+        return bool(self.versions) or (self.latest_build is not None and self.latest_build.status in LOCKING_STATUSES)
+
+    def version_number(self, build_id: UUID) -> int | None:
+        return next((version.number for version in self.versions if version.build.id == build_id), None)
+
+    @property
+    def can_change(self) -> bool:
+        return self._change_refusal() is None
+
+    def version_to_change(self) -> Build:
+        """The current version's build, which a change starts from; raises `ConflictError` when none may start now."""
+        refusal = self._change_refusal()
+        if refusal is not None:
+            raise ConflictError(refusal)
+        return self.versions[0].build
+
+    def _change_refusal(self) -> str | None:
+        latest = self.latest_build
+        if latest is not None and latest.status in LOCKING_STATUSES and not latest.has_archive:
+            return BUILD_UNDER_WAY
+        return None if self.versions else NO_VERSION
 
     @property
     def step(self) -> Step:

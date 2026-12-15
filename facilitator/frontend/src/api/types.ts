@@ -32,6 +32,9 @@ export type PaidWith = "runner" | "subscription_token" | "openrouter_key" | "api
 /** Unguessable token in a build's share link (`/b/<token>`). */
 export type ShareToken = string;
 
+/** Unguessable token in the owner's private link (`/p/<token>`). */
+export type PrivateToken = string;
+
 /** ISO 8601 timestamp. */
 export type Timestamp = string;
 
@@ -146,8 +149,25 @@ export interface Build {
   deadline: Timestamp | null;
   archive: BuildArchive | null;
   run_instructions: string | null;
+  /** Where the owner opens the built website; null when there is none, and on the shared page. */
+  site_url: string | null;
   /** The factory the build was started on; null for a build that named none. */
   factory: BuildFactory | null;
+  /** Null until the build is a version, and on the shared page. */
+  version: number | null;
+  /** Null for a project's first build, and on the shared page. */
+  change_request: string | null;
+}
+
+/** A completed build of the owner's project, numbered from 1. */
+export interface ProjectVersion {
+  number: number;
+  share_token: ShareToken;
+  change_request: string | null;
+  finished_at: Timestamp | null;
+  archive: BuildArchive | null;
+  site_url: string | null;
+  current: boolean;
 }
 
 /** A factory: a miner's hotkey (SS58) with the image it committed (`ghcr.io/…@sha256:<digest>`). */
@@ -190,6 +210,11 @@ export interface Project {
   can_review: boolean;
   /** The latest build of the project. */
   build: Build | null;
+  /** Newest first; empty until the first build's files are stored. */
+  versions: ProjectVersion[];
+  can_change: boolean;
+  /** Null while the project has no build. */
+  private_token: PrivateToken | null;
 }
 
 export interface ProjectChanges {

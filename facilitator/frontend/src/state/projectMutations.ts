@@ -126,6 +126,8 @@ export const useRetryInterview = () => useProjectMutation(facilitatorApi.retryIn
 
 export const useStartBuild = () => useProjectMutation(facilitatorApi.startBuild);
 
+export const useRequestChange = () => useProjectMutation(facilitatorApi.requestChange);
+
 /** Discards the session's project; the wizard then starts again as a blank draft. */
 export function useStartOver(projectId: string) {
   const queryClient = useQueryClient();

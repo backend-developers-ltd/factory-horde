@@ -66,6 +66,10 @@ def archive_downloads(factory: MockFactoryContact) -> int:
     return sum(isinstance(call, ArchiveDownloadCall) for call in factory.calls)
 
 
+def site_url(build_id: Any) -> str:
+    return f"/api/v0/project/builds/{build_id}/site/"
+
+
 def archive_json(size: int, share_token: str) -> dict:
     return {
         "filename": "maple-street-bakery.zip",
@@ -200,6 +204,8 @@ def test_a_build_whose_report_cannot_be_stored_does_not_hold_up_the_others(build
             finished_at="2026-12-03T10:01:00Z",
             archive=archive_json(len(ARCHIVE), ids.second_share_token),
             run_instructions=RUN_INSTRUCTIONS,
+            site_url=site_url(ids.second_build),
+            version=1,
         ),
     ]
 
@@ -217,6 +223,8 @@ def test_a_build_through_the_runner_shows_its_progress_and_deadline_and_delivers
         deadline=DEADLINE_JSON,
         archive=archive_json(len(fake_runner.ARCHIVE), ids.share_token),
         run_instructions=fake_runner.README,
+        site_url=site_url(ids.build),
+        version=1,
     )
 
 
@@ -242,6 +250,8 @@ def test_progress_lines_cut_in_the_middle_of_an_emoji_are_stored_and_shown_reada
         deadline=DEADLINE_JSON,
         archive=archive_json(len(fake_runner.ARCHIVE), ids.share_token),
         run_instructions=fake_runner.README,
+        site_url=site_url(ids.build),
+        version=1,
     )
 
 
@@ -383,6 +393,8 @@ def test_a_completed_build_offers_its_files_and_the_factorys_instructions(buildi
         finished_at="2026-12-03T10:37:00Z",
         archive=archive_json(len(ARCHIVE), ids.share_token),
         run_instructions=RUN_INSTRUCTIONS,
+        site_url=site_url(ids.build),
+        version=1,
     )
     assert finished_builds("completed") == completed_before + 1
 

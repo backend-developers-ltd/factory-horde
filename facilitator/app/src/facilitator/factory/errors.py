@@ -16,6 +16,10 @@ class FactoryNoInterviewError(FactoryRejectedError):
     """The runner's factory image has no interview command, so it cannot hold interviews at all."""
 
 
+class FactoryNoChangesError(FactoryRejectedError):
+    """The factory image has no change command, so it cannot change an existing project."""
+
+
 class FactoryConversationBusyError(FactoryRejectedError):
     """A turn of the conversation is still running, and the runner accepts nothing else for it until it ends."""
 

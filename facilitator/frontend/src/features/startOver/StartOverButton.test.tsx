@@ -8,7 +8,7 @@ import {
   completedBuildFixture,
   PROJECT_ID,
   projectFixture,
-  SHARE_TOKEN,
+  PRIVATE_TOKEN,
 } from "../../test/fixtures";
 import { ok, type FakeReply } from "../../test/fakeApi";
 import { hidePage } from "../../test/pageLifecycle";
@@ -136,16 +136,24 @@ describe("start over", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
-  test("tells the customer that a paid build stays reachable by its link", async ({ api }) => {
-    const paid = briefedProjectFixture({ step: "build", locked: true, build: completedBuildFixture() });
+  test("tells the customer that a paid project stays reachable by its private link", async ({ api }) => {
+    const paid = briefedProjectFixture({
+      step: "build",
+      locked: true,
+      build: completedBuildFixture(),
+      private_token: PRIVATE_TOKEN,
+    });
     api.serveWizard(catalogFixture(), paid);
     const { user } = renderApp();
 
     await user.click(await screen.findByRole("button", { name: "Start over" }));
 
     const dialog = screen.getByRole("dialog", { name: "Start over?" });
-    expect(dialog).toHaveTextContent("Your build stays available at its link, so keep it before you continue:");
-    expect(within(dialog).getByText(`${window.location.origin}/b/${SHARE_TOKEN}`)).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(
+      "The wizard starts again from the first step, and this project is no longer shown here. Your private link brings it back with its conversation, so keep it before you continue:",
+    );
+    expect(within(dialog).getByText(`${window.location.origin}/p/${PRIVATE_TOKEN}`)).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent("will be discarded");
   });
 
   test("shows why the draft could not be discarded", async ({ api }) => {

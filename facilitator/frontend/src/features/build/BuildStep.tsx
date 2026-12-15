@@ -5,6 +5,7 @@ import { WizardLead, type WizardChrome } from "../wizard/StepLayout";
 import { StepUnavailable } from "../wizard/StepUnavailable";
 import { BuildView } from "./BuildView";
 import { ConversationLink } from "./ConversationLink";
+import { VersionedBuildView } from "./VersionedBuildView";
 
 interface BuildStepProps {
   project: Project;
@@ -24,6 +25,20 @@ export function BuildStep({ project, catalog, chrome }: BuildStepProps) {
         subtitle="A build starts once you pay for the plan."
         target="review"
         actionLabel="Back to the plan"
+      />
+    );
+  }
+
+  const [current] = project.versions;
+  if (current !== undefined) {
+    return (
+      <VersionedBuildView
+        project={project}
+        build={project.build}
+        current={current}
+        catalog={catalog}
+        lead={<WizardLead chrome={chrome} />}
+        conversation={<ConversationLink interview={project.interview} plan={project.plan} />}
       />
     );
   }
@@ -54,6 +69,7 @@ export function BuildStep({ project, catalog, chrome }: BuildStepProps) {
       lead={<WizardLead chrome={chrome} />}
       recovery={recovery}
       conversation={<ConversationLink interview={project.interview} plan={project.plan} />}
+      privateToken={project.private_token}
     />
   );
 }

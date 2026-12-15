@@ -48,6 +48,7 @@ def test_paying_with_an_own_key_starts_the_build(proposed, factory, ids):
         interview=response.json()["interview"],
         plan=expected_plan(ids.project, 4, PROPOSAL),
         build=expected_build(status="waiting"),
+        private_token=ids.private_token,
     )
     assert response.json()["interview"]["can_send"] is False
     assert factory.calls[-1] == StartBuildCall(

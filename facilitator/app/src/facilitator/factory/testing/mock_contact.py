@@ -39,6 +39,15 @@ class StartBuildCall:
 
 
 @dataclass(frozen=True)
+class StartChangeCall:
+    build_id: BuildId
+    base_id: BuildId
+    request: str
+    credentials: BuildCredentials
+    factory: Factory | None
+
+
+@dataclass(frozen=True)
 class PrepareFactoryCall:
     image: str
 
@@ -58,6 +67,7 @@ type ContactCall = (
     InterviewTurnCall
     | ForgetConversationCall
     | StartBuildCall
+    | StartChangeCall
     | PrepareFactoryCall
     | BuildStatusCall
     | ArchiveDownloadCall
@@ -76,6 +86,7 @@ class MockFactoryContact(FactoryContact):
     - `interview_replies`: outcomes of the next interview turns, consumed in order.
     - `forget_conversation_errors`: raised by the next calls of `forget_conversation`, consumed in order.
     - `start_build_error`: raised by `start_build`; when unset, the build becomes known and waiting.
+    - `start_change_error`: raised by `start_change`; when unset, the change becomes known and waiting.
     - `build_states`: what the runner reports for each build; builds it does not know raise
       `FactoryBuildNotFoundError`.
     - `archives`: archive contents (or errors) per build.
@@ -86,6 +97,7 @@ class MockFactoryContact(FactoryContact):
     interview_replies: list[FactoryReply | FactoryError] = field(default_factory=list)
     forget_conversation_errors: list[FactoryError] = field(default_factory=list)
     start_build_error: FactoryError | None = None
+    start_change_error: FactoryError | None = None
     build_states: dict[BuildId, BuildStatusReport | FactoryError] = field(default_factory=dict)
     archives: dict[BuildId, bytes | FactoryError] = field(default_factory=dict)
     factory_readiness: dict[str, FactoryReadiness | FactoryError] = field(default_factory=dict)
@@ -123,6 +135,19 @@ class MockFactoryContact(FactoryContact):
         self.calls.append(StartBuildCall(build_id, specification, credentials, factory))
         if self.start_build_error is not None:
             raise self.start_build_error
+        self.build_states.setdefault(build_id, WAITING)
+
+    def start_change(
+        self,
+        build_id: BuildId,
+        base_id: BuildId,
+        request: str,
+        credentials: BuildCredentials,
+        factory: Factory | None,
+    ) -> None:
+        self.calls.append(StartChangeCall(build_id, base_id, request, credentials, factory))
+        if self.start_change_error is not None:
+            raise self.start_change_error
         self.build_states.setdefault(build_id, WAITING)
 
     def prepare_factory(self, image: str) -> FactoryReadiness:

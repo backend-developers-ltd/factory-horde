@@ -26,6 +26,19 @@ describe("delivery page", () => {
     expect(screen.queryByText(/Step \d of 6/)).not.toBeInTheDocument();
   });
 
+  test("offers no website, versions, changes or private link", async ({ api }) => {
+    api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(completedBuildFixture()));
+
+    renderApp(PATH);
+
+    await screen.findByRole("heading", { level: 1, name: "Your app is ready" });
+    expect(screen.getByLabelText("Link to this page")).toHaveValue(`${window.location.origin}${PATH}`);
+    expect(screen.queryByLabelText("Private link")).not.toBeInTheDocument();
+    for (const name of ["Your website", "Change something", "Versions"]) {
+      expect(screen.queryByRole("region", { name })).not.toBeInTheDocument();
+    }
+  });
+
   test("shows the working production line of a running build", async ({ api }) => {
     api.on("GET", "catalog/", ok(catalogFixture())).on("GET", BUILD_PATH, ok(buildFixture({ status: "running" })));
 

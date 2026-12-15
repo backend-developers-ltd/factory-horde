@@ -31,6 +31,18 @@ export function BuildFacts({ build, appTypeLabel, conversation }: BuildFactsProp
           <dt className="label">App type</dt>
           <dd>{appTypeLabel}</dd>
         </div>
+        {build.version !== null && (
+          <div className="build-facts__item">
+            <dt className="label">Version</dt>
+            <dd>{build.version}</dd>
+          </div>
+        )}
+        {build.change_request !== null && (
+          <div className="build-facts__item">
+            <dt className="label">Change</dt>
+            <dd>{build.change_request}</dd>
+          </div>
+        )}
         <div className="build-facts__item">
           <dt className="label">Plan</dt>
           <dd>

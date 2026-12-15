@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 PROXY_IMAGE = "docker.io/library/caddy@sha256:e40b94d0a43b5ff69cb20568d73f10c70703df7b0ffc2298eb3d723cdc9d0bd1"
 INTERVIEW = "/usr/local/bin/factory-horde-interview"
 FACTORY = "/usr/local/bin/factory-horde-factory"
+CHANGE = "/usr/local/bin/factory-horde-change"
 # Every container and network the runner creates carries the label fh-runner=<owner>, so a restart can
 # remove what an earlier run of the same runner left, and nothing of another runner's.
 LABEL = "fh-runner"
@@ -91,10 +92,12 @@ def key_kind(api_key: str) -> KeyKind:
 
 @dataclass(frozen=True)
 class Prepared:
-    """A factory image on the host: its ID, which every container of it runs, and whether it interviews."""
+    """A factory image on the host: its ID, which every container of it runs, and whether it has the optional
+    interview and change commands."""
 
     image_id: str
     interviews: bool
+    changes: bool
 
 
 def stock_variable(provider: str) -> str:
@@ -517,7 +520,7 @@ class Sandbox:
         return False
 
     def prepare(self, image: str) -> Prepared:
-        """Get the image ready: pull it when it is not on the host, then look for its interview command.
+        """Get the image ready: pull it when it is not on the host, then look for its interview and change commands.
 
         Raises:
             DockerError: The image could not be pulled or looked into.
@@ -528,10 +531,11 @@ class Sandbox:
             docker("pull", "--platform", "linux/amd64", image, timeout=1800)
             found = docker("image", "inspect", "--format", "{{.Id}}", image)
         image_id = found.stdout.strip()
-        return Prepared(image_id, self._has_interview(image, image_id))
+        interviews, changes = self._has_commands(image, image_id, INTERVIEW, CHANGE)
+        return Prepared(image_id, interviews, changes)
 
-    def _has_interview(self, image: str, image_id: str) -> bool:
-        """Look for the interview command among the image's files without running anything from it.
+    def _has_commands(self, image: str, image_id: str, *commands: str) -> list[bool]:
+        """Look for each optional command among the image's files without running anything from it.
 
         Raises:
             DockerError: The probe container could not be created or its files read.
@@ -549,20 +553,28 @@ class Sandbox:
             image_id,
         ).stdout.strip()
         try:
-            found = subprocess.run(
-                ["docker", "cp", f"{probe}:{INTERVIEW}", "-"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=120,
-                check=False,
-                env=docker_environment(),
-            )
+            return [self._has_file(image, probe, command) for command in commands]
         finally:
             docker("rm", "--force", probe, check=False)
+
+    def _has_file(self, image: str, probe: str, path: str) -> bool:
+        """Whether the probe container of image holds path.
+
+        Raises:
+            DockerError: Its files could not be read.
+        """
+        found = subprocess.run(
+            ["docker", "cp", f"{probe}:{path}", "-"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=120,
+            check=False,
+            env=docker_environment(),
+        )
         if found.returncode == 0:
             return True
-        # Only a missing file means the factory does not interview; any other error stops here.
+        # Only a missing file means the factory lacks the command; any other error stops here.
         if "Could not find the file" in found.stderr:
             return False
         raise DockerError(f"could not look inside {image}: {found.stderr.strip()[:500]}")

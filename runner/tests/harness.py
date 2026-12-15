@@ -50,7 +50,7 @@ QUESTION = {
 # A workload `docker run` reads its plan (FAKE_TURN or FAKE_BUILD), prints its lines, writes each [piece, times]
 # of `write` as raw output, waits for the file `hold` in FAKE_DOCKER_DIR if the plan names one, prints its
 # `after` lines, writes its files into the mounted folders, then sleeps until its time is up or `docker rm`
-# removes it.
+# removes it. A change runs like a build; the image lacks the change command while FAKE_NO_CHANGE is set.
 # A proxy follows the FAKE_PROXY plan. `docker create --interactive` takes `create_seconds`, then makes the
 # container: the file container-<name>, which `docker rm` deletes and `container inspect` looks for. `docker start`
 # fails without that container; otherwise it keeps its pid in pid-<name>, reads its secrets from stdin, one per line,
@@ -96,8 +96,12 @@ elif args[0] == "create":
 elif args[0] == "cp":
     probe = args[1].split(":")[0]
     image_id = probe.removeprefix("probe-")
+    command = args[1].split(":", 1)[1]
     listed = [image for image in images.values() if image.get("id", default_id) == image_id]
-    if os.environ.get("FAKE_NO_INTERVIEW") or not all(image.get("interviews", True) for image in listed):
+    if command.endswith("change"):
+        if os.environ.get("FAKE_NO_CHANGE"):
+            sys.exit("Error response from daemon: Could not find the file " + command)
+    elif os.environ.get("FAKE_NO_INTERVIEW") or not all(image.get("interviews", True) for image in listed):
         message = "Could not find the file /usr/local/bin/factory-horde-interview in container " + probe
         sys.exit("Error response from daemon: " + message)
 elif args[0] == "rm":
@@ -397,6 +401,13 @@ class RunnerCase(unittest.TestCase):
         body = {"specification": specification} | ({} if api_key is None else {"api_key": api_key})
         status, _ = self.call("PUT", f"/builds/{build_id}", body)
         self.assertEqual(status, 202)
+        return build_id
+
+    def change(self, base: str, request: str) -> str:
+        """Start a change on the build base with this request, and return its ID."""
+        build_id = str(uuid.uuid4())
+        status, view = self.call("PUT", f"/builds/{build_id}", {"change": request, "base": base})
+        self.assertEqual(status, 202, view)
         return build_id
 
     def wait_until_finished(self, build_id: str) -> dict[str, Any]:

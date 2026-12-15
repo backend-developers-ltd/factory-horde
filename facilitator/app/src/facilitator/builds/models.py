@@ -30,7 +30,7 @@ FINISHING = "finishing"
 
 
 class Build(models.Model):
-    """A paid build of a project's plan; its ID is also the runner's build ID."""
+    """A paid build of a project's plan, or of a change to an earlier build; its ID is also the runner's build ID."""
 
     id = models.UUIDField(primary_key=True, editable=False)
     share_token: models.CharField[ShareToken, ShareToken] = models.CharField(max_length=64, unique=True, editable=False)
@@ -45,6 +45,9 @@ class Build(models.Model):
     estimated_cost_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     estimated_cost_currency = models.CharField(max_length=3, blank=True)
     payment_method = models.CharField(max_length=32)
+    # a change: the build it changes, and what the customer asked to change; null and blank for an ordinary build
+    base = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True, related_name="changes")
+    change_request = models.TextField(blank=True)
     # the factory that builds it, named when it was paid; both empty when the build named none
     miner_hotkey = models.CharField(max_length=64, blank=True)
     image = models.CharField(max_length=1024, blank=True)

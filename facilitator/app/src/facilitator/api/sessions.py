@@ -2,6 +2,7 @@
 
 from uuid import UUID
 
+from django.http import HttpRequest
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from rest_framework.request import Request
@@ -38,7 +39,7 @@ def require_session_project_id(request: Request) -> UUID:
     return project_id
 
 
-def attach_project(request: Request, project_id: UUID) -> None:
+def attach_project(request: HttpRequest | Request, project_id: UUID) -> None:
     request.session[PROJECT_SESSION_KEY] = str(project_id)
     request.session[ACTIVE_ON_SESSION_KEY] = _today()
 

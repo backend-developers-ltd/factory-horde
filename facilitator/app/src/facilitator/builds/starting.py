@@ -1,4 +1,4 @@
-"""Paying for a plan and starting its build.
+"""Paying for a plan and starting its build, or for a change of the project's current version.
 
 The build is recorded as `starting` before the runner is asked, and the runner's answer decides what
 happens next: accepted → `waiting`; definitely not started → the record is removed and the user may pay
@@ -15,10 +15,16 @@ from django.utils.text import slugify
 
 from facilitator.chain.selection import factory_to_use
 from facilitator.core import identifiers
-from facilitator.core.errors import UpstreamFailureError
+from facilitator.core.errors import ConflictError, UpstreamFailureError
+from facilitator.core.identifiers import ShareToken
 from facilitator.core.redaction import redact_secrets, redacted_repr
 from facilitator.factory import providers
-from facilitator.factory.errors import FactoryError, FactoryRejectedError, FactoryUnreachableError
+from facilitator.factory.errors import (
+    FactoryError,
+    FactoryNoChangesError,
+    FactoryRejectedError,
+    FactoryUnreachableError,
+)
 from facilitator.factory.values import ApiKey, BuildCredentials, BuildId
 from facilitator.factory.wire import replace_disallowed_characters
 from facilitator.payments.methods import offered_payment_method
@@ -33,6 +39,10 @@ from .models import Build, BuildStatus
 logger = structlog.get_logger(__name__)
 
 BUILD_NOT_STARTED = "We couldn't start the build: {reason}. Nothing was started, so you can try again."
+FACTORY_CANNOT_CHANGE = (
+    "The factory in use right now can't change an existing project, so nothing was started. Check back later."
+)
+OUTDATED_PAGE = "This page is out of date, so nothing was started: reload it and ask again."
 FACTORY_UNREACHABLE_REASON = "the factory could not be reached"
 DEFAULT_ARCHIVE_NAME = "application"
 
@@ -44,13 +54,32 @@ def start_build(project_id: UUID, payment_method: str, api_key: ApiKey | None, *
     nothing, while no factory is available, and `UpstreamFailureError` when the runner certainly did not start the
     build.
     """
-    build, credentials = _record_build(project_id, payment_method, api_key, staff=staff)
+    _ask_runner(*_record_build(project_id, payment_method, api_key, staff=staff))
+
+
+def start_change(
+    project_id: UUID, request: str, base: ShareToken, payment_method: str, api_key: ApiKey | None, *, staff: bool
+) -> None:
+    """Start changing the project's current version as `request` asks, paid like a build; raises as `start_build`
+    does, and `ConflictError` when the project cannot be changed now or `base` is not its current version."""
+    _ask_runner(*_record_change(project_id, request, base, payment_method, api_key, staff=staff))
+
+
+def _ask_runner(build: Build, credentials: BuildCredentials) -> None:
     key_forms = _key_forms(credentials)
+    contact = providers.factory_contact()
     try:
-        providers.factory_contact().start_build(BuildId(build.id), build.specification, credentials, build.factory)
+        if build.base_id is None:
+            contact.start_build(BuildId(build.id), build.specification, credentials, build.factory)
+        else:
+            contact.start_change(
+                BuildId(build.id), BuildId(build.base_id), build.change_request, credentials, build.factory
+            )
     except (FactoryRejectedError, FactoryUnreachableError) as error:
         logger.warning("Factory did not start a build", build_id=str(build.id), error=redacted_repr(error, *key_forms))
         _discard(build)
+        if isinstance(error, FactoryNoChangesError):
+            raise UpstreamFailureError(FACTORY_CANNOT_CHANGE) from error
         raise UpstreamFailureError(BUILD_NOT_STARTED.format(reason=_reason(error, key_forms))) from error
     except FactoryError as error:
         logger.warning(
@@ -101,10 +130,43 @@ def _record_build(
     return build, credentials
 
 
+def _record_change(
+    project_id: UUID, request: str, base_token: ShareToken, payment_method: str, api_key: ApiKey | None, *, staff: bool
+) -> tuple[Build, BuildCredentials]:
+    with transaction.atomic():
+        state = ProjectState.for_update(project_id)
+        base = state.version_to_change()
+        # the form may have been shown for another project, or for an older version of this one
+        if base.share_token != base_token:
+            raise ConflictError(OUTDATED_PAGE)
+        method = offered_payment_method(payment_method, staff=staff)
+        credentials = method.authorize(api_key)
+        factory = factory_to_use()
+        build = Build.objects.create(
+            id=identifiers.new_build_id(),
+            share_token=identifiers.new_share_token(),
+            project=state.project,
+            base=base,
+            change_request=request,
+            project_name=base.project_name,
+            app_type=base.app_type,
+            summary=base.summary,
+            specification=base.specification,
+            payment_method=method.code,
+            miner_hotkey=factory.miner_hotkey if factory else "",
+            image=factory.image if factory else "",
+            archive_filename=base.archive_filename,
+        )
+    return build, credentials
+
+
 def _discard(build: Build) -> None:
     with transaction.atomic():
         Build.objects.filter(pk=build.id, status=BuildStatus.STARTING).delete()
-        Project.objects.filter(pk=build.project_id, step=Step.BUILD).update(step=Step.REVIEW, updated_at=timezone.now())
+        if build.base_id is None:
+            Project.objects.filter(pk=build.project_id, step=Step.BUILD).update(
+                step=Step.REVIEW, updated_at=timezone.now()
+            )
 
 
 def _key_forms(credentials: BuildCredentials) -> tuple[str, str]:

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Build, Timestamp } from "../../api/types";
-import type { BuildPhase } from "../../domain/build";
+import { buildStopped, type BuildPhase } from "../../domain/build";
 import { formatClockTime, formatMinutes, minutesBetween } from "../../domain/time";
 import { StepHeading } from "../../ui/StepHeading";
 
@@ -27,6 +27,14 @@ interface Headline {
 
 function headline(build: Build, phase: BuildPhase, appTypeLabel: string): Headline {
   const about = `${build.project_name} · ${appTypeLabel.toLowerCase()}`;
+  if (build.change_request !== null && phase !== "unknown" && phase !== "completed") {
+    return buildStopped(build)
+      ? { title: "The change was not made", subtitle: about }
+      : {
+          title: "Your change is being made",
+          subtitle: runningSubtitle(about, build.deadline, "The factory is working on your change."),
+        };
+  }
   switch (phase) {
     case "starting":
       return { title: "Starting the build…", subtitle: "Checking with the factory that it has your plan." };
@@ -55,8 +63,8 @@ function headline(build: Build, phase: BuildPhase, appTypeLabel: string): Headli
   }
 }
 
-function runningSubtitle(about: string, deadline: Timestamp | null): ReactNode {
-  const working = `${about} · The factory is working on your plan.`;
+function runningSubtitle(about: string, deadline: Timestamp | null, doing = "The factory is working on your plan."): ReactNode {
+  const working = `${about} · ${doing}`;
   if (deadline === null) {
     return working;
   }

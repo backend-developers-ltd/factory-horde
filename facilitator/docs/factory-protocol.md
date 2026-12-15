@@ -1,8 +1,8 @@
 # Factory runner protocol
 
 The facilitator reaches the winning factory through the FactoryHorde *runner*: an HTTP service that runs the
-factory image's interview command once per interview turn and its build command once per build. Two documents
-define the protocol:
+factory image's interview command once per interview turn, its build command once per build and its change command
+once per change. Two documents define the protocol:
 
 - the runner's API: [`runner/README.md`][runner] in this repository;
 - the factory's side: [The interview contract][interview-contract] in
@@ -56,6 +56,7 @@ read, the times are used as the runner sent them. `runner_clock_offset` in `tran
 | `forget_conversation` | `DELETE /conversations/{project id}` |
 | `prepare_factory` | `POST /factories` with `{"image"}` |
 | `start_build` | `PUT /builds/{build id}` with `{"specification", "api_key", "factory"}` |
+| `start_change` | `PUT /builds/{build id}` with `{"change", "base", "api_key", "factory"}` |
 | `get_build_status` | `GET /builds/{build id}` |
 | `download_build_archive` | `GET /builds/{build id}/artifact` |
 
@@ -347,6 +348,14 @@ The facilitator relies on a 4xx answer meaning that nothing was started, since t
 runner's message, the key the request carried and anything else that looks like a key are replaced by
 `[redacted]`.
 
+### Starting a change
+
+`start_change` sends the customer's request as `change` and the build ID of the project's newest version as `base`,
+with `api_key` and `factory` as for a build; the change is recorded, settled and synced like a build. A 404
+(`this factory does not change projects`) is `FactoryNoChangesError`: nothing was started, the record is removed and
+the user reads "The factory in use right now can't change an existing project, so nothing was started. Check back
+later." Other answers read as for a build.
+
 ### Build status
 
 The build sync, a task on the `celery` queue that runs every `BUILD_SYNC_INTERVAL` seconds, asks
@@ -407,6 +416,7 @@ Every failure tells the facilitator what it may assume about the runner's state.
 | No connection could be established | `FactoryUnreachableError`: the request never arrived |
 | HTTP 4xx with `{"error": "<message>"}` | `FactoryRejectedError`: the request took no effect; the message may be shown to users after redaction |
 | HTTP 404 to a turn's POST | `FactoryNoInterviewError`: the runner's image cannot interview, or `FACTORY_RUNNER_URL` has a wrong path |
+| HTTP 404 to a change's PUT | `FactoryNoChangesError`: the image cannot change projects |
 | HTTP 409 to `DELETE /conversations/{id}` | `FactoryConversationBusyError`: a turn of the conversation still runs |
 | HTTP 404 on `/builds/{id}` or its artifact | `FactoryBuildNotFoundError`: the runner does not know the build |
 | A turn that ended `failed` | `FactoryTurnFailedError`: the runner's `error`; the runner keeps the conversation's state as it was before the turn, so the turn can be sent again |
@@ -485,7 +495,8 @@ contact tests need neither Docker nor an inference key:
   `finish`. Its second question, how the application should look, also carries three options, each with a
   1280 × 800 PNG of a page in its colours, and the suggestion `Show me others`.
 - Builds run from the start, with a deadline, and complete after `--build-seconds`; the archive holds `README.md`
-  and `index.html`, and the artifact is answered with 409 until then. Over the build, the scripted factory prints
+  and `index.html`, and the artifact is answered with 409 until then. A change (`change` and `base` in place of
+  `specification`) runs the same way. Over the build, the scripted factory prints
   five progress lines, from `Writing the specification` at the start to `Finishing the project` near the end,
   which the build status reports with the runner's limits; `progress` is `[]` before the first.
 - Every answer carries a `Date` header with the fake's own time, like the runner's.

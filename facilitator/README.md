@@ -3,8 +3,10 @@
 The FactoryHorde Facilitator is the web app through which customers use the currently winning
 FactoryHorde factory. It interviews a customer about the application they need, agrees a plan with the
 factory, takes payment and hands the plan to the factory to build, then delivers the built application
-and the instructions for running it. There are no user accounts: a visitor's work lives in their browser
-session, and a finished build is reachable through its share link. Its home page is a public dashboard of the
+and the instructions for running it. The owner of a finished build can open the built website and ask the factory
+for changes, each a new version. There are no user accounts: a visitor's work lives in their browser
+session, the owner's private link brings it into another browser, and a finished build is reachable through its
+share link. Its home page is a public dashboard of the
 subnet's factory scores, which validators report to it; the wizard opens from there.
 
 What users can do is described in [USER_STORIES.md](USER_STORIES.md).
@@ -53,7 +55,18 @@ The main flows:
    as a zip archive fails the build at once.
 5. **Delivery.** Each build has an unguessable share token; `/b/<token>` shows its status, plan,
    download and run instructions to anyone holding the link, but never the interview.
-6. **Subnet dashboard.** Validators send each completed round's scores to the facilitator; the home page
+   A build whose archive has `index.html` at its root is a website. Only its owner gets
+   `GET /api/v0/project/builds/<build ID>/site/`, which redirects to `/site/<ticket>/`: a signed address that works
+   for an hour and serves the archive's files sandboxed without `allow-same-origin`, so the site cannot reach the
+   visitor's session, the API or the admin.
+   A project with a build has a `private_token`; `GET /p/<token>` makes the visitor's session the project's owner.
+6. **Changes.** A project's *versions* are its completed builds whose files are stored; once it has one, its design
+   stays locked. `POST /api/v0/project/changes/` (`text`, `base`, `payment_method`, `api_key`) starts a change of the newest
+   version like a build: same payment methods, rate limit and factory in use. The runner runs the factory's change
+   command on that version's files ([Starting a change](docs/factory-protocol.md#starting-a-change)). It answers 409
+   while the project has no version, its latest build is not finished, or `base` is not the newest version's share
+   token.
+7. **Subnet dashboard.** Validators send each completed round's scores to the facilitator; the home page
    shows the rounds of one of them. See [Subnet dashboard](#subnet-dashboard).
 
 **Following the chain.** With `CHAIN` set, a beat task on the `worker` queue reads the subnet through Pylon
@@ -196,7 +209,8 @@ downloading build files, are not limited, so the web client can poll.
   location `/internal-build-archives/`, which clients cannot request directly.
 - **nginx** compresses static files with gzip and brotli and lets browsers cache the web client's
   content-hashed files under `/static/assets/` for a year. Responses of the app stay uncompressed, and
-  request bodies sent to `/api/` are limited to 1 MB.
+  request bodies sent to `/api/` are limited to 1 MB. For built websites under `/site/` it sets the sandbox policy
+  as well, so that the app is not the only line of defence.
 - **Celery queues**: `interview` (factory turns, a thread-pool worker with
   `CELERY_INTERVIEW_CONCURRENCY` threads), `worker` (archive downloads, forgetting discarded
   conversations and chain syncs) and `celery` (build syncs and housekeeping). `celery-beat` schedules the build
@@ -421,8 +435,9 @@ printf '%s:%s\n' <user> "$(openssl passwd -6)" >> nginx/basic_auth/htpasswd
 `deploy.sh` stops before changing anything when `NGINX_BASIC_AUTH` is on and the file is missing. nginx reads the file
 on every request, so adding or removing an account needs no restart; after changing `NGINX_BASIC_AUTH`, run
 `docker compose up -d nginx` or deploy. Everything nginx serves on port 443 asks for the password, share links and
-`/admin/` included, except `/alive/`, which the health checks use, and the validators' score reports
-(`/api/v0/scores/reports/`), which authenticate with their own tokens. nginx never passes the browser's
+`/admin/` included, except `/alive/`, which the health checks use, the validators' score reports
+(`/api/v0/scores/reports/`), which authenticate with their own tokens, and built websites (`/site/`), whose
+address is their proof. nginx never passes the browser's
 `Authorization` header to the app.
 
 # TLS certificates

@@ -2,7 +2,7 @@
 
 What this project's users can do. Only user stories belong here; [AGENTS.md](AGENTS.md#user-stories) says what qualifies and how to write one. Setup, operations and technical reference are in [README.md](README.md).
 
-Anyone can use the facilitator without an account. Their work is kept in their browser, and a paid build can also be reached through its link.
+Anyone can use the facilitator without an account. Their work is kept in their browser; once they have paid, a private link brings their project into another browser, and each build can be shown to others through its link.
 
 ## Subnet
 
@@ -162,8 +162,26 @@ As a user, I can download what the factory built and read how to run it, so that
 
 - The finished application downloads as a single zip file, as often as I like.
 - Next to the download I see the factory's instructions for running it, or a short note when there are none.
-- The page warns me to save both the file and the link to the page, which is shown from the moment the build starts.
-- Anyone who opens the saved link sees the build, its plan, the download and the instructions, but not my conversation.
+- The page warns me to save the file and my links, which are shown from the moment the build starts.
+- Anyone who opens the build's share link sees the build, its plan, the download and the instructions, but not my conversation.
+
+### Opening my built website
+
+As a user, I can open the website the factory built for me in my browser, so that I can see it without unzipping or hosting it.
+
+- When my finished build is a website, my build page offers "Open your website" above the download, and it opens in a new tab.
+- An address of the site works for an hour; after that it tells me so, and I can open the site again from my build page.
+- Only I can open it from my build page; people with the build's link get the page and the download, not the site.
+
+### Changing my finished application
+
+As a user, I can ask the factory to change something in my finished application, so that I get what I want without describing the whole application again.
+
+- On my build page I say in my own words what should change and pay for it the way I paid for the build; a key is asked for every change and never shown again.
+- While the change is made, I follow it like the build, see what I asked for, and can still open and download the previous version.
+- When the change fails or is cancelled, I see why, nothing is lost: the previous version stays my application, and I can ask again with my request still filled in.
+- Every finished version stays listed with what was changed in it, and I can open and download each one.
+- When the factory in use cannot change applications, I am told so.
 
 ## Progress
 
@@ -175,13 +193,15 @@ As a user, I find my progress where I left it after refreshing the page or reope
 - The conversation is restored in full, including a reply that arrived while I was away.
 - This works in the same browser on the same device; unpaid drafts are kept for 30 days of inactivity.
 
-### Returning to my paid build
+### Returning to my paid project
 
-As a user, I come back to my build after leaving the page once I have paid, so that I never lose an application I paid for.
+As a user, I come back to my project after leaving the page once I have paid, also from another browser, so that I never lose an application I paid for.
 
 - After payment, the home page leads me back to my build through "Continue your project", never to an empty wizard.
-- The build continues while I am away, and I see the state it has reached.
-- I am never asked to pay or to give my key again for the same build.
+- From the moment the first build starts, my build page gives me a private link; opening it in another browser shows my project there as it is here, with its conversation, its versions, the site and the way to ask for changes.
+- I am told to keep the private link to myself, because whoever has it can do the same; the share link only shows a build to others.
+- A link that is not known says so.
+- The build continues while I am away, I see the state it has reached, and I am never asked to pay or to give my key again for the same build.
 
 ### Starting over
 
@@ -189,7 +209,7 @@ As a user, I can discard my current work and begin with an empty wizard, so that
 
 - I am asked to confirm and told what will be discarded.
 - Afterwards the wizard starts empty, the earlier conversation is gone, and the factory starts a fresh interview.
-- Starting over after paying keeps the paid build reachable through its link.
+- Starting over after paying keeps the project reachable through its private link, and each build through its share link.
 
 ## Chain and factory
 

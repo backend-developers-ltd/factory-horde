@@ -1,8 +1,8 @@
-import { useState, type SubmitEvent } from "react";
+import { useState, type ReactNode, type SubmitEvent } from "react";
 import { ApiKey } from "../../api/apiKey";
 import { formErrors } from "../../api/errorMessages";
-import type { PaymentMethod } from "../../api/types";
-import { useStartBuild } from "../../state/projectMutations";
+import type { PaymentMethod, ShareToken } from "../../api/types";
+import { useRequestChange, useStartBuild } from "../../state/projectMutations";
 import { Field } from "../../ui/Field";
 import { ArrowRightIcon } from "../../ui/icons";
 import { RadioCard } from "../../ui/RadioCard";
@@ -18,6 +18,9 @@ interface PaymentFormProps {
   methods: readonly PaymentMethod[];
   selected: PaymentMethod | null;
   onSelect: (code: string) => void;
+  /** The change to ask for in the current version `base`, asked for by `children`; leave out to start the build. */
+  change?: { text: string; base: ShareToken };
+  children?: ReactNode;
 }
 
 /**
@@ -25,10 +28,12 @@ interface PaymentFormProps {
  *
  * The API key leaves the form state the moment the order is sent, so it is never shown again.
  */
-export function PaymentForm({ methods, selected, onSelect }: PaymentFormProps) {
+export function PaymentForm({ methods, selected, onSelect, change, children }: PaymentFormProps) {
   const [apiKey, setApiKey] = useState("");
   const [keyMissing, setKeyMissing] = useState(false);
   const startBuild = useStartBuild();
+  const requestChange = useRequestChange();
+  const order = change === undefined ? startBuild : requestChange;
 
   if (methods.length === 0) {
     return (
@@ -50,14 +55,19 @@ export function PaymentForm({ methods, selected, onSelect }: PaymentFormProps) {
       return;
     }
     setApiKey("");
-    startBuild.mutate({ paymentMethod: selected.code, apiKey: key });
+    if (change === undefined) {
+      startBuild.mutate({ paymentMethod: selected.code, apiKey: key });
+    } else {
+      requestChange.mutate({ ...change, paymentMethod: selected.code, apiKey: key });
+    }
   };
 
-  const errors = formErrors(startBuild.error, FIELDS);
+  const errors = formErrors(order.error, FIELDS);
   const keyError = keyMissing ? "Enter your API key." : (errors.fields.api_key ?? null);
 
   return (
     <form className="payment-form" onSubmit={submit} noValidate>
+      {children}
       <fieldset className="payment-form__methods">
         <legend className="label payment-form__legend">Payment method</legend>
         {methods.map((method) => (
@@ -101,18 +111,18 @@ export function PaymentForm({ methods, selected, onSelect }: PaymentFormProps) {
           {errors.general}
         </p>
       )}
-      {startBuild.isError && selected?.requires_api_key && (
+      {order.isError && selected?.requires_api_key && (
         <p className="field__hint">The key field was cleared for your safety. Paste the key again to retry.</p>
       )}
       <button
         type="submit"
         className="button button--primary button--block payment-form__submit"
-        disabled={selected === null || startBuild.isPending}
+        disabled={selected === null || order.isPending || change?.text.trim() === ""}
       >
-        {startBuild.isPending ? "Starting the build…" : "Start the build"}
+        {change === undefined ? (startBuild.isPending ? "Starting the build…" : "Start the build") : "Make the change"}
         <ArrowRightIcon className="button__icon" />
       </button>
-      <p className="payment-form__lock muted">Once the build starts, the plan is locked.</p>
+      {change === undefined && <p className="payment-form__lock muted">Once the build starts, the plan is locked.</p>}
     </form>
   );
 }

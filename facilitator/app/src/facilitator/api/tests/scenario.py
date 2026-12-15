@@ -173,6 +173,9 @@ def expected_project(project_id: UUID, **fields: Any) -> dict[str, Any]:
         "plan": None,
         "can_review": False,
         "build": None,
+        "versions": [],
+        "can_change": False,
+        "private_token": None,
         **fields,
     }
 
@@ -242,5 +245,8 @@ def expected_build(**fields: Any) -> dict[str, Any]:
         "deadline": None,
         "archive": None,
         "run_instructions": None,
+        "site_url": None,
+        "version": None,
+        "change_request": None,
         **fields,
     }

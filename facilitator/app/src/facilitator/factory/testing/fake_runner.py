@@ -275,7 +275,9 @@ class FakeRunner:
         return HTTPStatus.NO_CONTENT, {}
 
     def start_build(self, build_id: str, request: object) -> tuple[HTTPStatus, Document]:
-        specification = request.get("specification") if isinstance(request, dict) else None
+        # a change on the build `base` asks for `change` instead of a specification, and runs like a build
+        field = "change" if isinstance(request, dict) and "base" in request else "specification"
+        specification = request.get(field) if isinstance(request, dict) else None
         if not isinstance(specification, str) or not specification.strip():
             return HTTPStatus.BAD_REQUEST, {"error": "expected an object with a non-empty specification"}
         api_key = request.get("api_key") if isinstance(request, dict) else None

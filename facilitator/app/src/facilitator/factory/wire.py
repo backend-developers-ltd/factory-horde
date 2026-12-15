@@ -94,6 +94,10 @@ def encode_build_request(specification: str, api_key: str, factory: Factory | No
     return _with_factory({"specification": specification, "api_key": api_key}, factory)
 
 
+def encode_change_request(request: str, base_id: str, api_key: str, factory: Factory | None) -> dict[str, Any]:
+    return _with_factory({"change": request, "base": base_id, "api_key": api_key}, factory)
+
+
 def encode_factory_request(image: str) -> dict[str, Any]:
     return {"image": image}
 

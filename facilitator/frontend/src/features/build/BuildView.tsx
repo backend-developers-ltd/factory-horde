@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import type { AppType, Build } from "../../api/types";
+import type { AppType, Build, PrivateToken } from "../../api/types";
 import { buildPhase, buildStopped, isBuildActive } from "../../domain/build";
 import { labelFor } from "../../domain/catalog";
 import { Columns } from "../../ui/Columns";
@@ -21,10 +21,12 @@ interface BuildViewProps {
   recovery?: ReactNode;
   /** A way to read the conversation behind the build; only its owner gets one, never the public build page. */
   conversation?: ReactNode;
+  /** Never on the public build page. */
+  privateToken?: PrivateToken | null;
 }
 
 /** The state of a build and, once it is completed, its download and run instructions. */
-export function BuildView({ build, appTypes, lead, recovery, conversation }: BuildViewProps) {
+export function BuildView({ build, appTypes, lead, recovery, conversation, privateToken }: BuildViewProps) {
   const phase = buildPhase(build);
   const appTypeLabel = labelFor(appTypes, build.app_type);
   const completed = build.status === "completed";
@@ -45,7 +47,7 @@ export function BuildView({ build, appTypes, lead, recovery, conversation }: Bui
       ) : (
         <>
           {completed && build.archive && <ArchiveCard archive={build.archive} />}
-          <ShareLinkCard shareToken={build.share_token} hasDownload={completed} />
+          <ShareLinkCard shareToken={build.share_token} hasDownload={completed} privateToken={privateToken} />
           {completed && <RunInstructions instructions={build.run_instructions} />}
         </>
       )}

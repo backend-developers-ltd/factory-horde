@@ -61,6 +61,7 @@ from facilitator.factory.values import (
 RUNNER_PACKAGE = Path(__file__).resolve().parents[6] / "runner"
 CONVERSATION = ConversationId(UUID("00000000-0000-4000-8000-0000000000c1"))
 BUILD = BuildId(UUID("00000000-0000-4000-8000-0000000000b1"))
+CHANGE = BuildId(UUID("00000000-0000-4000-8000-0000000000b2"))
 CREDENTIALS = BuildCredentials(ApiKey("sk-ant-api03-contract-test-key"))
 BRIEF = CustomerMessage("Application name: Maple Street Bakery\n\nA website for my bakery.")
 ANSWER = CustomerMessage("Check opening hours")
@@ -546,6 +547,27 @@ def test_a_build_reports_its_progress_and_deadline_and_delivers_its_archive(cont
             "index.html": b"<h1>Bakery</h1>",
             "README.md": b"Open index.html",
         }
+
+
+def test_a_change_runs_the_change_command_on_the_project_of_a_completed_build(contact, real_runner, fake_docker):
+    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS, None)
+    wait_for(lambda: contact.get_build_status(BUILD).status == RunnerBuildStatus.COMPLETED)
+    fake_docker.plan_build(files={"/output/index.html": "<h1>Navy bakery</h1>"})
+
+    contact.start_change(CHANGE, BUILD, "Make it navy", CREDENTIALS, None)
+    wait_for(lambda: contact.get_build_status(CHANGE).status == RunnerBuildStatus.COMPLETED)
+    archive = io.BytesIO()
+    contact.download_build_archive(CHANGE, archive, max_bytes=100_000)
+
+    given = real_runner.data / "builds" / str(CHANGE) / "input"
+    change = {"version": 1, "request": "Make it navy", "earlier_requests": []}
+    assert json.loads((given / "change.json").read_text()) == change
+    assert (given / "project" / "index.html").read_text() == "<h1>Bakery</h1>"
+    calls = [json.loads(line) for line in (fake_docker.directory / "calls.jsonl").read_text().splitlines()]
+    run = [call for call in calls if call[0] == "run" and "--entrypoint" in call][-1]
+    assert run[run.index("--entrypoint") + 1] == "/usr/local/bin/factory-horde-change"
+    with zipfile.ZipFile(archive) as files:
+        assert files.read("index.html") == b"<h1>Navy bakery</h1>"
 
 
 def test_a_factory_is_prepared_until_it_is_ready(contact: HttpFactoryContact, fake_docker: FakeDocker) -> None:

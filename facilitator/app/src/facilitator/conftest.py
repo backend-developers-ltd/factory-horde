@@ -30,6 +30,8 @@ class Identifiers:
     second_build: UUID
     share_token: ShareToken
     second_share_token: ShareToken
+    private_token: str
+    second_private_token: str
 
 
 IDS = Identifiers(
@@ -39,6 +41,8 @@ IDS = Identifiers(
     second_build=UUID("00000000-0000-4000-8000-0000000000b2"),
     share_token=ShareToken("share-token-1"),
     second_share_token=ShareToken("share-token-2"),
+    private_token="private-token-1",
+    second_private_token="private-token-2",
 )
 
 
@@ -55,6 +59,8 @@ def predictable_identifiers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(identifiers, "new_project_id", lambda: next(project_ids))
     monkeypatch.setattr(identifiers, "new_build_id", lambda: next(build_ids))
     monkeypatch.setattr(identifiers, "new_share_token", lambda: next(share_tokens))
+    private_tokens = iter([IDS.private_token, IDS.second_private_token])
+    monkeypatch.setattr(identifiers, "new_private_token", lambda: next(private_tokens))
 
 
 @pytest.fixture
