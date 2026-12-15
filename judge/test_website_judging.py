@@ -259,7 +259,7 @@ def test_fixed_routine_audits_and_views_in_the_real_sandbox(visual_session: Sess
     review = json.loads((visual_session.report / "review.json").read_text())
     assert [item["verdict"] for item in review["requirements"]] == ["met"] * 6
     assert review["requirements"][2]["reason"] == "visual-v1 audit: every rule holds"
-    assert [category["score"] for category in review["categories"]] == [1.0] * 5
+    assert [category["score"] for category in review["categories"]] == [1.0, 1.0]
     visual = json.loads((visual_session.report / "visual.json").read_text())
     assert visual["audit"]["defects"] == [] and visual["audit"]["imagery"]["present"] is True
     assert set(visual["outcomes"].values()) == {True}

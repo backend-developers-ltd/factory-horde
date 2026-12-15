@@ -680,8 +680,15 @@ def test_fixture_and_failed_reports_have_no_categories(directories: Directories)
         ({"checks": ["visual-v1", "visual-v1"]}, "Repeated check: visual-v1"),
         ({"checks": "visual-v1"}, "Invalid frozen checks"),
         ({"checks": ["visual-v1"], "category_weights": {"imagry": 2}}, "Unknown category in category_weights: imagry"),
-        ({"category_weights": {"layout": 2}}, "Unknown category in category_weights: layout"),
-        ({"checks": ["visual-v1"], "category_weights": {"render": 0}}, "Invalid category weight: render"),
+        ({"checks": ["visual-v1"], "category_weights": {"render": 2}}, "Unknown category in category_weights: render"),
+        ({"checks": ["visual-v1"], "category_weights": {"layout": 2}}, "Unknown category in category_weights: layout"),
+        ({"checks": ["visual-v1"], "category_weights": {"finish": 2}}, "Unknown category in category_weights: finish"),
+        (
+            {"checks": ["visual-v1"], "category_weights": {"imagery": 2}},
+            "Unknown category in category_weights: imagery",
+        ),
+        ({"category_weights": {"visual-v1": 2}}, "Unknown category in category_weights: visual-v1"),
+        ({"checks": ["visual-v1"], "category_weights": {"visual-v1": 0}}, "Invalid category weight: visual-v1"),
         ({"category_weights": {"functional": 1001}}, "Invalid category weight: functional"),
         ({"category_weights": {"functional": True}}, "Invalid category weight: functional"),
         ({"category_weights": [1]}, "Invalid category weights"),
@@ -696,10 +703,14 @@ def test_invalid_checks_or_category_weights_make_the_review_unavailable(
     assert message in cast(str, load(directories[2] / "report.json")["failure"])
 
 
-def test_checks_sharing_a_category_name_are_refused(directories: Directories) -> None:
-    policy(directories[0], ["Add"], extra={"checks": ["visual-v1", "visual-v2"]})
-    with pytest.raises(ReviewError, match="Category render of visual-v2 is already scored"):
+def test_checks_colliding_with_existing_category_or_repeated_criteria_are_refused(directories: Directories) -> None:
+    policy(directories[0], ["Add"], extra={"checks": ["functional"]})
+    with pytest.raises(ReviewError, match="Category functional is already scored"):
         judge.evaluation_policy(directories[0], b"", lambda _: judge.check_categories("visual-v1"))
+    policy(directories[0], ["Add"], extra={"checks": ["visual-v1"]})
+    repeated = judge.check_categories("visual-v1")[:1] * 2
+    with pytest.raises(ReviewError, match="Criterion render of visual-v1 is repeated"):
+        judge.evaluation_policy(directories[0], b"", lambda _: repeated)
 
 
 @pytest.mark.parametrize("categories", [{}, {"functional": 1.5}, {"functional": "1"}, [0.5]])
@@ -952,17 +963,17 @@ def test_packaged_definition_keeps_the_rubric_interface() -> None:
 
 def test_checked_policy_numbers_check_criteria_after_the_written_ones(directories: Directories) -> None:
     policy(
-        directories[0], ["Shows hours"], weights=[2], extra={"checks": ["visual-v1"], "category_weights": {"layout": 3}}
+        directories[0],
+        ["Shows hours"],
+        weights=[2],
+        extra={"checks": ["visual-v1"], "category_weights": {"visual-v1": 3}},
     )
     frozen = judge.evaluation_policy(directories[0], b"")
     texts = [cast(str, c["criterion"]) for c in judge.check_categories("visual-v1")]
     assert frozen.criteria == ("Shows hours", *texts) and frozen.written == (1,) and frozen.checks == ("visual-v1",)
     assert [(c.name, c.check, c.weight, c.ids) for c in frozen.categories] == [
         ("functional", None, 1, (1,)),
-        ("render", "visual-v1", 1, (2,)),
-        ("layout", "visual-v1", 3, (3,)),
-        ("finish", "visual-v1", 1, (4,)),
-        ("imagery", "visual-v1", 1, (5,)),
+        ("visual-v1", "visual-v1", 3, (2, 3, 4, 5)),
     ]
 
 
@@ -1181,14 +1192,26 @@ def test_categories_score_the_weighted_mean(directories: Directories, capsys: py
     categories = cast(list[dict[str, object]], review["categories"])
     assert [(c["name"], c["check"], c["weight"], c["requirements"], c["score"]) for c in categories] == [
         ("functional", None, 3, [1, 2], 0.5),
-        ("render", "visual-v1", 1, [3], 1.0),
-        ("layout", "visual-v1", 1, [4], 0.5),
-        ("finish", "visual-v1", 1, [5], 1.0),
-        ("imagery", "visual-v1", 1, [6], 1.0),
+        ("visual-v1", "visual-v1", 1, [3, 4, 5, 6], 0.875),
     ]
-    assert review["score"] == (3 * 0.5 + 1 + 0.5 + 1 + 1) / 7
+    assert [item["verdict"] for item in cast(list[dict[str, str]], review["requirements"])] == [
+        "met",
+        "unmet",
+        "met",
+        "partial",
+        "met",
+        "met",
+    ]
+    graded = cast(dict[str, dict[str, str]], load(directories[2] / "visual.json")["verdicts"])
+    assert {name: item["verdict"] for name, item in graded.items()} == {
+        "render": "met",
+        "layout": "partial",
+        "finish": "met",
+        "imagery": "met",
+    }
+    assert review["score"] == (3 * 0.5 + 0.875) / 4
     report = load(directories[2] / "report.json")
-    scores = {"functional": 0.5, "render": 1.0, "layout": 0.5, "finish": 1.0, "imagery": 1.0}
+    scores = {"functional": 0.5, "visual-v1": 0.875}
     assert report["categories"] == scores and report["score"] == review["score"]
     logged = [json.loads(line) for line in capsys.readouterr().out.splitlines() if "judge_reviewed" in line]
     assert [event["categories"] for event in logged] == [scores]
@@ -1207,7 +1230,7 @@ def test_written_weights_apply_within_the_functional_category(directories: Direc
     )
     assert run_judge(directories, model, audit_runner(directories, RENDERED)) == 0
     assert verdicts(directories) == ["met", "unmet", "met", "partial", "met", "met"]
-    assert load(directories[2] / "report.json")["score"] == (0.75 + 1 + 0.5 + 1 + 1) / 5
+    assert load(directories[2] / "report.json")["score"] == (0.75 + 0.875) / 2
 
 
 def test_site_that_does_not_render_is_unmet_without_checklist(directories: Directories) -> None:
@@ -1226,9 +1249,7 @@ def test_audit_time_bound_is_a_site_defect(directories: Directories, exit_code: 
     checked_policy(directories)
     model = FakeModel(decision(), decision("finish", requirements=[assessed(1, "met", "step-2")]))
     assert run_judge(directories, model, audit_runner(directories, {}, exit_code=exit_code)) == 0
-    assert load(directories[2] / "report.json")["categories"] == {
-        "functional": 1.0, "render": 0.0, "layout": 0.0, "finish": 0.0, "imagery": 0.0,
-    }  # fmt: skip
+    assert load(directories[2] / "report.json")["categories"] == {"functional": 1.0, "visual-v1": 0.0}
     review = cast(list[dict[str, str]], load(directories[2] / "review.json")["requirements"])
     assert all("time bound" in item["reason"] for item in review[1:])
 
@@ -1426,14 +1447,14 @@ def test_validate_task_cli_accepts_valid_tasks(tmp_path: Path, capsys: pytest.Ca
                 "requirements": ["Shows hours", "Shows menu"],
                 "weights": [2, 1],
                 "checks": ["visual-v1"],
-                "category_weights": {"functional": 4, "imagery": 2},
+                "category_weights": {"functional": 4, "visual-v1": 2},
             }
         )
     )
     assert judge.main(["--validate-task", str(visual)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["criteria"] == 6
-    assert out["categories"] == {"functional": 4, "render": 1, "layout": 1, "finish": 1, "imagery": 2}
+    assert out["categories"] == {"functional": 4, "visual-v1": 2}
 
 
 @pytest.mark.parametrize(
@@ -1455,11 +1476,20 @@ def test_validate_task_cli_accepts_valid_tasks(tmp_path: Path, capsys: pytest.Ca
         {"specification": "ok", "requirements": ["a"], "checks": ["a" * 65]},
         {"specification": "ok", "requirements": ["a"], "checks": ["unknown-v1"]},
         {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "check_weights": {"visual-v1": 2}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 0}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 1001}},
-        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"Render": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"visual-v1": 0}},
+        {
+            "specification": "ok",
+            "requirements": ["a"],
+            "checks": ["visual-v1"],
+            "category_weights": {"visual-v1": 1001},
+        },
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"Visual-v1": 2}},
         {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"a" * 65: 2}},
-        {"specification": "ok", "requirements": ["a"], "category_weights": {"layout": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"render": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"layout": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"finish": 2}},
+        {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"], "category_weights": {"imagery": 2}},
+        {"specification": "ok", "requirements": ["a"], "category_weights": {"visual-v1": 2}},
         {"specification": "ok", "checks": ["visual-v1"]},
     ],
 )

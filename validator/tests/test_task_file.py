@@ -233,13 +233,13 @@ def test_checks_and_category_weights_are_frozen_as_written(tmp_path: Path) -> No
         "requirements": ["a", "b"],
         "weights": [3, 2],
         "checks": ["visual-v1"],
-        "category_weights": {"functional": 4, "imagery": 2},
+        "category_weights": {"functional": 4, "visual-v1": 2},
     }
     dumped = _admit(tmp_path, task).tasks[0].evaluation.model_dump(mode="json")
     assert dumped["requirements"] == ["a", "b"]
     assert dumped["weights"] == [3, 2]
     assert dumped["checks"] == ["visual-v1"]
-    assert dumped["category_weights"] == {"functional": 4, "imagery": 2}
+    assert dumped["category_weights"] == {"functional": 4, "visual-v1": 2}
 
 
 def test_a_task_without_checks_freezes_no_check_fields(tmp_path: Path) -> None:

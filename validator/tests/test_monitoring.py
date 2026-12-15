@@ -241,11 +241,11 @@ def test_category_scores_are_exported_per_miner_and_category(sampler: HealthSamp
     )
     sampler.round_view = view
     assert "factory_horde_usable_category_score" not in generate_latest(registry).decode()
-    sampler.round_view = replace(view, categories={"5Abc": {"functional": 1.0, "render": 0.5}})
+    sampler.round_view = replace(view, categories={"5Abc": {"functional": 1.0, "visual-v1": 0.5}})
     metrics = generate_latest(registry).decode()
     for line in (
         'factory_horde_usable_category_score{category="functional",factory="example/factory",miner_hotkey="5Abc"} 1.0',
-        'factory_horde_usable_category_score{category="render",factory="example/factory",miner_hotkey="5Abc"} 0.5',
+        'factory_horde_usable_category_score{category="visual-v1",factory="example/factory",miner_hotkey="5Abc"} 0.5',
     ):
         assert line in metrics
     assert "job_id=" not in metrics and "round_id=" not in metrics

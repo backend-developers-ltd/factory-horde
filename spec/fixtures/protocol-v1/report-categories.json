@@ -1,10 +1,7 @@
 {
   "categories": {
     "functional": 0.75,
-    "render": 1.0,
-    "layout": 0.5,
-    "finish": 1.0,
-    "imagery": 1.0
+    "visual-v1": 0.875
   },
   "checked_files": [
     "main.py",
@@ -17,5 +14,5 @@
   "miner_hotkey": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
   "protocol_version": 1,
   "round_id": "33333333-3333-4333-8333-333333333333",
-  "score": 0.85
+  "score": 0.8125
 }

@@ -575,7 +575,7 @@ def check_categories(name: str) -> list[dict[str, object]]:
 
 @dataclass(frozen=True)
 class Category:
-    """One scored category: the written requirements, or one criterion of a check."""
+    """One scored category: the written requirements, or one fixed check."""
 
     name: str
     check: str | None
@@ -674,12 +674,19 @@ def parse_policy(
     chosen = cast(dict[str, int], chosen_map)
     categories = [Category(FUNCTIONAL, None, chosen.get(FUNCTIONAL, 1), tuple(range(1, len(criteria) + 1)))]
     for check in checks:
+        if any(category.name == check for category in categories):
+            raise ReviewError(f"Category {check} is already scored")
+        start_id = len(criteria) + 1
+        seen: set[str] = set()
         for item in definitions(check):
             name = cast(str, item["name"])
-            if any(category.name == name for category in categories):
-                raise ReviewError(f"Category {name} of {check} is already scored")
+            if name in seen:
+                raise ReviewError(f"Criterion {name} of {check} is repeated")
+            seen.add(name)
             criteria.append(cast(str, item["criterion"]))
-            categories.append(Category(name, check, chosen.get(name, 1), (len(criteria),)))
+        if len(criteria) < start_id:
+            raise ReviewError(f"Check {check} has no criteria")
+        categories.append(Category(check, check, chosen.get(check, 1), tuple(range(start_id, len(criteria) + 1))))
     unknown = sorted(set(chosen) - {category.name for category in categories})
     if unknown:
         raise ReviewError(f"Unknown category in category_weights: {', '.join(unknown)}"[:256])
@@ -1439,7 +1446,12 @@ def review(
         resolved: set[str] = set()
         withheld: set[str] = set()
         deadline, exhausted = sandbox.deadline(), False
-        checked = {i: c.name for c in policy.categories if c.check == ROUTINE for i in c.ids}
+        routine = next((c for c in policy.categories if c.check == ROUTINE), None)
+        checked = (
+            dict(zip(routine.ids, (cast(str, item["name"]) for item in check_categories(ROUTINE)), strict=True))
+            if routine is not None
+            else {}
+        )
         agent_ids = list(policy.written) if checked else None
         visual: dict[str, object] | None = None
 
