@@ -67,6 +67,14 @@ WantedBy=multi-user.target
 
 The runner ships with the facilitator: [the facilitator's release follower](../facilitator/README.md#2-follow-the-release-branch) (`--runner /opt/factory-horde-runner/src`) moves the checkout to each commit of `deploy-facilitator-<chain>` and restarts `factory-horde-runner` when `runner/` changed, on the facilitator's host or, run with `--runner` alone, on the runner's own. It refuses a checkout that anything but root owns or can write. The factory needs no restart: each call names its own, which the facilitator picks. Changing `RUNNER_IMAGE` (and its restart) only switches the default for calls that name none. The runner logs to the journal (`journalctl -u factory-horde-runner`). When the facilitator runs on another machine, it reaches the runner over a private network or WireGuard, as the facilitator's README describes in [Reaching the factory runner](../facilitator/README.md#reaching-the-factory-runner).
 
+An Alloy of the runner's own ships its logs to Loki: the runner's journal as `service_name` `runner`, and each build's and turn's `factory.log` as `service_name` `factory`, with the build's `build_id` or the turn's `conversation_id` as structured metadata. It reads `/etc/factory-horde-runner/alloy.env`, readable by root only (600), with `LOKI_USER` and `LOKI_PASSWORD`, the same login as that chain's facilitator, from the company monitoring's `add_loki_target.sh`, and `OTEL_DEPLOYMENT_ENVIRONMENT`; `LOKI_URL` only when it is not `https://loki.reef.pl`. Start it once, as root, on the runner's host:
+
+```sh
+docker compose -f /opt/factory-horde-runner/src/runner/alloy/docker-compose.yml up -d
+```
+
+The release follower moves the checkout but does not restart this Alloy: after a change in `runner/alloy/`, run that command again with `--force-recreate`, since a changed `config.alloy` alone does not make Docker Compose recreate the container.
+
 ## API
 
 The facilitator chooses every conversation and build ID, a canonical UUID. Errors come back as `{"error": "..."}`.
