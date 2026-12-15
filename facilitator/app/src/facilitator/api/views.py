@@ -86,8 +86,11 @@ def project_response(request: Request, project_id: UUID, status_code: int = stat
     project = Project.objects.get(pk=project_id)
     state = ProjectState.of(project)
     if state.latest_build is not None and project.private_token is None:
-        project.private_token = identifiers.new_private_token()
-        project.save(update_fields=["private_token"])
+        # of two first requests at once only one may set it; the other reads it back
+        Project.objects.filter(pk=project_id, private_token__isnull=True).update(
+            private_token=identifiers.new_private_token()
+        )
+        project.refresh_from_db(fields=["private_token"])
     return Response(ProjectSerializer(state, context={"request": request, "state": state}).data, status=status_code)
 
 
@@ -232,6 +235,7 @@ class ProjectChangesView(PublicView):
         starting.start_change(
             project_id,
             serializer.validated_data["text"],
+            ShareToken(serializer.validated_data["base"]),
             serializer.validated_data["payment_method"],
             serializer.api_key_value(),
             staff=request.user.is_staff,

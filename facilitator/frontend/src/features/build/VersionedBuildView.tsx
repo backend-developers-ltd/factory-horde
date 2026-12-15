@@ -57,7 +57,12 @@ export function VersionedBuildView({ project, build, current, catalog, lead, con
       )}
       {current.archive && <ArchiveCard archive={current.archive} siteUrl={current.site_url} />}
       {!changing && project.can_change && catalog.payment_methods.length > 0 && (
-        <ChangeCard key={build.share_token} catalog={catalog} initialText={stopped ? (build.change_request ?? "") : ""} />
+        <ChangeCard
+          key={build.share_token}
+          catalog={catalog}
+          base={current.share_token}
+          initialText={stopped ? (build.change_request ?? "") : ""}
+        />
       )}
       {project.versions.length > 1 && <VersionsCard versions={project.versions} />}
       <ShareLinkCard shareToken={current.share_token} hasDownload privateToken={project.private_token} />

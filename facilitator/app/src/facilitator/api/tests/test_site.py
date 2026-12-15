@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from django.test import Client
 
+from facilitator.builds import archive_store
 from facilitator.builds.tasks import sync_active_builds
 from facilitator.core.testing import SessionApiClient
 from facilitator.factory.testing.mock_contact import MockFactoryContact
@@ -51,6 +52,15 @@ def test_the_owner_opens_the_site_and_nobody_else_does(completed, address, other
     assert body(Client().get(address)) == INDEX.encode()
     assert other_api.get(SITE_URL.format(build_id=ids.build)).status_code == 404
     assert other_api.get("/api/v0/builds/share-token-1/").json()["site_url"] is None
+
+
+def test_a_version_whose_archive_is_gone_has_no_site(completed, ids):
+    archive_store.archive_path(ids.build).unlink()
+
+    response = completed.get("/api/v0/project/")
+
+    assert response.status_code == 200
+    assert response.json()["versions"][0]["site_url"] is None
 
 
 def test_a_file_comes_with_the_sandbox_policy(address):

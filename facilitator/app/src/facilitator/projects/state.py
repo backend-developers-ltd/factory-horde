@@ -62,14 +62,14 @@ class ProjectState:
 
     @classmethod
     def of(cls, project: Project) -> ProjectState:
-        builds = list(
-            project.builds.filter(status=BuildStatus.COMPLETED, archive_size__isnull=False).order_by("-created_at")
-        )
+        # one query, so that the latest build and the versions agree
+        all_builds = list(project.builds.order_by("-created_at"))
+        builds = [build for build in all_builds if build.status == BuildStatus.COMPLETED and build.has_archive]
         return cls(
             project=project,
             # only the current proposal's specification is ever read, and superseded ones can be large
             messages=tuple(project.messages.defer("specification").prefetch_related(options_without_pictures())),
-            latest_build=project.builds.order_by("-created_at").first(),
+            latest_build=all_builds[0] if all_builds else None,
             versions=tuple(
                 Version(number=len(builds) - index, build=build, current=index == 0)
                 for index, build in enumerate(builds)

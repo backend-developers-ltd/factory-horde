@@ -15,7 +15,8 @@ from django.utils.text import slugify
 
 from facilitator.chain.selection import factory_to_use
 from facilitator.core import identifiers
-from facilitator.core.errors import UpstreamFailureError
+from facilitator.core.errors import ConflictError, UpstreamFailureError
+from facilitator.core.identifiers import ShareToken
 from facilitator.core.redaction import redact_secrets, redacted_repr
 from facilitator.factory import providers
 from facilitator.factory.errors import (
@@ -41,6 +42,7 @@ BUILD_NOT_STARTED = "We couldn't start the build: {reason}. Nothing was started,
 FACTORY_CANNOT_CHANGE = (
     "The factory in use right now can't change an existing project, so nothing was started. Check back later."
 )
+OUTDATED_PAGE = "This page is out of date, so nothing was started: reload it and ask again."
 FACTORY_UNREACHABLE_REASON = "the factory could not be reached"
 DEFAULT_ARCHIVE_NAME = "application"
 
@@ -55,10 +57,12 @@ def start_build(project_id: UUID, payment_method: str, api_key: ApiKey | None, *
     _ask_runner(*_record_build(project_id, payment_method, api_key, staff=staff))
 
 
-def start_change(project_id: UUID, request: str, payment_method: str, api_key: ApiKey | None, *, staff: bool) -> None:
+def start_change(
+    project_id: UUID, request: str, base: ShareToken, payment_method: str, api_key: ApiKey | None, *, staff: bool
+) -> None:
     """Start changing the project's current version as `request` asks, paid like a build; raises as `start_build`
-    does, and `ConflictError` when the project cannot be changed now."""
-    _ask_runner(*_record_change(project_id, request, payment_method, api_key, staff=staff))
+    does, and `ConflictError` when the project cannot be changed now or `base` is not its current version."""
+    _ask_runner(*_record_change(project_id, request, base, payment_method, api_key, staff=staff))
 
 
 def _ask_runner(build: Build, credentials: BuildCredentials) -> None:
@@ -127,11 +131,14 @@ def _record_build(
 
 
 def _record_change(
-    project_id: UUID, request: str, payment_method: str, api_key: ApiKey | None, *, staff: bool
+    project_id: UUID, request: str, base_token: ShareToken, payment_method: str, api_key: ApiKey | None, *, staff: bool
 ) -> tuple[Build, BuildCredentials]:
     with transaction.atomic():
         state = ProjectState.for_update(project_id)
         base = state.version_to_change()
+        # the form may have been shown for another project, or for an older version of this one
+        if base.share_token != base_token:
+            raise ConflictError(OUTDATED_PAGE)
         method = offered_payment_method(payment_method, staff=staff)
         credentials = method.authorize(api_key)
         factory = factory_to_use()

@@ -1,7 +1,7 @@
 import { useState, type ReactNode, type SubmitEvent } from "react";
 import { ApiKey } from "../../api/apiKey";
 import { formErrors } from "../../api/errorMessages";
-import type { PaymentMethod } from "../../api/types";
+import type { PaymentMethod, ShareToken } from "../../api/types";
 import { useRequestChange, useStartBuild } from "../../state/projectMutations";
 import { Field } from "../../ui/Field";
 import { ArrowRightIcon } from "../../ui/icons";
@@ -18,8 +18,8 @@ interface PaymentFormProps {
   methods: readonly PaymentMethod[];
   selected: PaymentMethod | null;
   onSelect: (code: string) => void;
-  /** The change to ask for in the current version, asked for by `children`; leave out to start the build. */
-  change?: string;
+  /** The change to ask for in the current version `base`, asked for by `children`; leave out to start the build. */
+  change?: { text: string; base: ShareToken };
   children?: ReactNode;
 }
 
@@ -58,7 +58,7 @@ export function PaymentForm({ methods, selected, onSelect, change, children }: P
     if (change === undefined) {
       startBuild.mutate({ paymentMethod: selected.code, apiKey: key });
     } else {
-      requestChange.mutate({ text: change, paymentMethod: selected.code, apiKey: key });
+      requestChange.mutate({ ...change, paymentMethod: selected.code, apiKey: key });
     }
   };
 
@@ -117,7 +117,7 @@ export function PaymentForm({ methods, selected, onSelect, change, children }: P
       <button
         type="submit"
         className="button button--primary button--block payment-form__submit"
-        disabled={selected === null || order.isPending || change?.trim() === ""}
+        disabled={selected === null || order.isPending || change?.text.trim() === ""}
       >
         {change === undefined ? (startBuild.isPending ? "Starting the build…" : "Start the build") : "Make the change"}
         <ArrowRightIcon className="button__icon" />

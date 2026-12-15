@@ -61,10 +61,11 @@ The main flows:
    visitor's session, the API or the admin.
    A project with a build has a `private_token`; `GET /p/<token>` makes the visitor's session the project's owner.
 6. **Changes.** A project's *versions* are its completed builds whose files are stored; once it has one, its design
-   stays locked. `POST /api/v0/project/changes/` (`text`, `payment_method`, `api_key`) starts a change of the newest
+   stays locked. `POST /api/v0/project/changes/` (`text`, `base`, `payment_method`, `api_key`) starts a change of the newest
    version like a build: same payment methods, rate limit and factory in use. The runner runs the factory's change
    command on that version's files ([Starting a change](docs/factory-protocol.md#starting-a-change)). It answers 409
-   while the project has no version or its latest build is not finished.
+   while the project has no version, its latest build is not finished, or `base` is not the newest version's share
+   token.
 7. **Subnet dashboard.** Validators send each completed round's scores to the facilitator; the home page
    shows the rounds of one of them. See [Subnet dashboard](#subnet-dashboard).
 

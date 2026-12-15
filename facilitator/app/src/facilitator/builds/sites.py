@@ -41,8 +41,11 @@ NOT_FOUND_PAGE = notice_page(
 def has_site(build: Build) -> bool:
     if build.status != BuildStatus.COMPLETED or not build.has_archive:
         return False
-    with zipfile.ZipFile(archive_store.archive_path(build.id)) as files:
-        return INDEX in files.namelist()
+    try:
+        with zipfile.ZipFile(archive_store.archive_path(build.id)) as files:
+            return INDEX in files.namelist()
+    except OSError, zipfile.BadZipFile:
+        return False
 
 
 def owner_site_address(project_id: UUID, build_id: UUID) -> str | None:

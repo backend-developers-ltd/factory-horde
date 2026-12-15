@@ -431,6 +431,9 @@ class Builds:
                 build = self._create(build_id, text, base, factory, paid_with_for(api_key))
             except BaseUnavailable, BuildUnreadable:
                 return 409, {"error": BASE_UNAVAILABLE}
+            except OSError as error:
+                log("build_not_created", build=build_id, error=str(error))
+                return 500, {"error": BUILD_NOT_STARTED}
             build.api_key = api_key
             self._builds[build_id] = build
         try:
@@ -522,37 +525,42 @@ class Builds:
     def _create(self, build_id: str, text: str, base: str | None, factory: Factory, paid_with: str) -> Build:
         """Write the build's input the way the validator does, and its first status. A change's input also holds its
         base's project, the specification the base carries and change.json. Call with _guard held and only for an ID
-        with no folder: an existing build's files are never replaced.
+        with no folder: an existing build's files are never replaced. A folder left half written is removed.
 
         Raises:
-            BaseUnavailable: The change's base is not a completed build.
+            BaseUnavailable: The change's base is not a completed build whose files are still there.
             BuildUnreadable: The base's status cannot be read.
+            OSError: The build's folder could not be written.
         """
         specification, earlier = (text, []) if base is None else self._base(base)
         digest = hashlib.sha256(specification.encode("utf-8")).hexdigest()
         folder = self.folder / build_id
         folder.mkdir(parents=True)
-        for name in ("input", "output"):
-            (folder / name).mkdir()
-        (folder / "input" / "specification.md").write_text(specification, encoding="utf-8")
-        task = {
-            "protocol_version": 1,
-            "round_id": ROUND_ID,
-            "factory_job_id": build_id,
-            "judge_job_id": JUDGE_JOB_ID,
-            "miner_hotkey": factory.miner_hotkey or PLACEHOLDER_HOTKEY,
-            "specification_sha256": digest,
-        }
-        (folder / "input" / "task.json").write_text(json.dumps(task), encoding="utf-8")
-        build = Build(
-            id=build_id, folder=folder, specification_sha256=digest, factory=factory.view(), paid_with=paid_with
-        )
-        if base is not None:
-            shutil.copytree(self.folder / base / "output", folder / "input" / "project", symlinks=True)
-            change = {"version": CHANGE_VERSION, "request": text, "earlier_requests": earlier}
-            (folder / "input" / "change.json").write_text(json.dumps(change), encoding="utf-8")
-            build.base, build.change_sha256 = base, hashlib.sha256(text.encode("utf-8")).hexdigest()
-        build.save()
+        try:
+            for name in ("input", "output"):
+                (folder / name).mkdir()
+            (folder / "input" / "specification.md").write_text(specification, encoding="utf-8")
+            task = {
+                "protocol_version": 1,
+                "round_id": ROUND_ID,
+                "factory_job_id": build_id,
+                "judge_job_id": JUDGE_JOB_ID,
+                "miner_hotkey": factory.miner_hotkey or PLACEHOLDER_HOTKEY,
+                "specification_sha256": digest,
+            }
+            (folder / "input" / "task.json").write_text(json.dumps(task), encoding="utf-8")
+            build = Build(
+                id=build_id, folder=folder, specification_sha256=digest, factory=factory.view(), paid_with=paid_with
+            )
+            if base is not None:
+                shutil.copytree(self.folder / base / "output", folder / "input" / "project", symlinks=True)
+                change = {"version": CHANGE_VERSION, "request": text, "earlier_requests": earlier}
+                (folder / "input" / "change.json").write_text(json.dumps(change), encoding="utf-8")
+                build.base, build.change_sha256 = base, hashlib.sha256(text.encode("utf-8")).hexdigest()
+            build.save()
+        except BaseException:
+            files.remove(folder)
+            raise
         return build
 
     def _base(self, base_id: str) -> tuple[str, list[str]]:
@@ -560,11 +568,11 @@ class Builds:
         with _guard held.
 
         Raises:
-            BaseUnavailable: The base is not a completed build.
+            BaseUnavailable: The base is not a completed build whose files are still there.
             BuildUnreadable: Its status cannot be read.
         """
         base = self._find(base_id)
-        if base is None or base.status != "completed":
+        if base is None or base.status != "completed" or not (base.folder / "output").is_dir():
             raise BaseUnavailable
         given = base.folder / "input"
         specification = (given / "specification.md").read_text(encoding="utf-8")

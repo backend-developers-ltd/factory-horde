@@ -1,6 +1,7 @@
 """Changes: PUT /builds/{id} with a change on an earlier build, which runs the image's change command."""
 
 import json
+import shutil
 import uuid
 
 from .harness import RunnerCase
@@ -33,6 +34,15 @@ class ChangeTests(RunnerCase):
         self.start()
         answer = self.call("PUT", f"/builds/{uuid.uuid4()}", {"change": REQUEST, "base": str(uuid.uuid4())})
         self.assertEqual(answer, (409, {"error": "the base build is not available"}))
+
+    def test_a_change_on_a_base_whose_files_are_gone_is_refused_and_leaves_no_folder(self):
+        self.start()
+        base = self.finished_build()
+        shutil.rmtree(self.root / "data" / "builds" / base / "output")
+        build_id = str(uuid.uuid4())
+        answer = self.call("PUT", f"/builds/{build_id}", {"change": REQUEST, "base": base})
+        self.assertEqual(answer, (409, {"error": "the base build is not available"}))
+        self.assertFalse((self.root / "data" / "builds" / build_id).exists())
 
     def test_a_change_on_an_image_without_the_change_command_answers_404(self):
         self.environment.setenv("FAKE_NO_CHANGE", "1")

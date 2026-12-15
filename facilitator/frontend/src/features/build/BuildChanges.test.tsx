@@ -51,7 +51,11 @@ describe("step 6: changing a finished build", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("The factory is offline.");
     expect(api.changes()).toEqual([
-      { method: "POST", path: "project/changes/", body: { text: REQUEST, payment_method: "byok", api_key: API_KEY } },
+      {
+        method: "POST",
+        path: "project/changes/",
+        body: { text: REQUEST, base: VERSION_2.share_token, payment_method: "byok", api_key: API_KEY },
+      },
     ]);
     expect(screen.getByLabelText("What should change?")).toHaveValue(REQUEST);
     expect(screen.getByLabelText("API key")).toHaveValue("");

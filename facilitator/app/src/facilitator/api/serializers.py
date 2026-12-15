@@ -338,6 +338,8 @@ class ChangeRequestSerializer(BuildRequestSerializer):
             "max_length": f"A change request can be at most {MESSAGE_MAX_LENGTH} characters long.",
         },
     )
+    # the share token of the version the form was shown for
+    base = serializers.CharField(max_length=64)
 
 
 HOTKEY_PATTERN = r"^[1-9A-HJ-NP-Za-km-z]{48}\Z"

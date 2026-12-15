@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from facilitator.builds.starting import OUTDATED_PAGE
 from facilitator.builds.tasks import sync_active_builds
 from facilitator.core.testing import SessionApiClient
 from facilitator.factory.errors import FactoryNoChangesError
@@ -18,8 +19,8 @@ PROJECT = "/api/v0/project/"
 NAVY = "Make the header navy and add an FAQ section"
 
 
-def change(text: str = NAVY) -> dict[str, Any]:
-    return {"text": text, "payment_method": "byok", "api_key": API_KEY}
+def change(base: str, text: str = NAVY) -> dict[str, Any]:
+    return {"text": text, "base": base, "payment_method": "byok", "api_key": API_KEY}
 
 
 def finish(factory: MockFactoryContact, build_id: Any) -> None:
@@ -37,8 +38,8 @@ def finished(building: SessionApiClient, factory: MockFactoryContact, ids, clock
 
 
 def test_the_owner_starts_a_change_of_the_current_version(finished, factory, ids):
-    response = finished.post(CHANGES, change())
-    again = finished.post(CHANGES, change())
+    response = finished.post(CHANGES, change(ids.share_token))
+    again = finished.post(CHANGES, change(ids.share_token))
 
     assert response.status_code == 201
     project = response.json()
@@ -53,10 +54,19 @@ def test_the_owner_starts_a_change_of_the_current_version(finished, factory, ids
     assert (again.status_code, again.json()) == (409, {"detail": "The latest build is not finished yet."})
 
 
+def test_a_change_asked_from_another_build_s_page_starts_nothing(finished, other_building, factory, ids):
+    response = finished.post(CHANGES, change(ids.second_share_token))
+
+    assert (response.status_code, response.json()) == (409, {"detail": OUTDATED_PAGE})
+    assert not [call for call in factory.calls if isinstance(call, StartChangeCall)]
+    project = finished.get(PROJECT).json()
+    assert (project["build"]["share_token"], project["can_change"]) == (ids.share_token, True)
+
+
 def test_a_change_the_runner_refuses_starts_nothing(finished, factory, ids):
     factory.start_change_error = FactoryNoChangesError("this factory does not change projects")
 
-    response = finished.post(CHANGES, change())
+    response = finished.post(CHANGES, change(ids.share_token))
 
     assert response.status_code == 502
     assert "can't change an existing project" in response.json()["detail"]
@@ -65,7 +75,7 @@ def test_a_change_the_runner_refuses_starts_nothing(finished, factory, ids):
 
 
 def test_a_failed_change_leaves_the_version_and_the_lock(finished, factory, ids):
-    finished.post(CHANGES, change())
+    finished.post(CHANGES, change(ids.share_token))
     report = BuildStatusReport(RunnerBuildStatus.FAILED, (), "the change command exited with code 1", None, None)
     factory.set_build_state(BuildId(ids.second_build), report)
     sync_active_builds()

@@ -10,6 +10,8 @@ export interface BuildOrder {
 
 export interface ChangeOrder extends BuildOrder {
   text: string;
+  /** The version the change was asked for; the facilitator refuses the change when it is no longer the current one. */
+  base: ShareToken;
 }
 
 /** Typed calls of the facilitator API; the project is the one that belongs to the browser session. */
@@ -42,7 +44,12 @@ export const facilitatorApi = {
   },
 
   requestChange: (order: ChangeOrder) => {
-    const body = { text: order.text, payment_method: order.paymentMethod, api_key: order.apiKey?.reveal() };
+    const body = {
+      text: order.text,
+      base: order.base,
+      payment_method: order.paymentMethod,
+      api_key: order.apiKey?.reveal(),
+    };
     const response = requestJson<Project>("POST", "project/changes/", body);
     order.apiKey?.discard();
     return response;

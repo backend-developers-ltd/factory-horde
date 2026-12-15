@@ -1,11 +1,20 @@
 import { useId, useState } from "react";
-import type { Catalog } from "../../api/types";
+import type { Catalog, ShareToken } from "../../api/types";
 import { Field } from "../../ui/Field";
 import { PaymentForm } from "../review/PaymentForm";
 import "../review/Review.css";
 
 /** Asks the factory to change the current version, paid for as the build was. */
-export function ChangeCard({ catalog, initialText }: { catalog: Catalog; initialText: string }) {
+export function ChangeCard({
+  catalog,
+  base,
+  initialText,
+}: {
+  catalog: Catalog;
+  /** The current version's share token. */
+  base: ShareToken;
+  initialText: string;
+}) {
   const titleId = useId();
   const methods = catalog.payment_methods;
   const [text, setText] = useState(initialText);
@@ -19,7 +28,7 @@ export function ChangeCard({ catalog, initialText }: { catalog: Catalog; initial
         methods={methods}
         selected={methods.find((method) => method.code === methodCode) ?? null}
         onSelect={setMethodCode}
-        change={text}
+        change={{ text, base }}
       >
         <Field label="What should change?" hint="The factory changes only that and keeps the rest.">
           {(control) => (
