@@ -44,6 +44,17 @@ class ChangeTests(RunnerCase):
         self.assertEqual(answer, (409, {"error": "the base build is not available"}))
         self.assertFalse((self.root / "data" / "builds" / build_id).exists())
 
+    def test_a_change_on_a_base_with_an_unreadable_file_is_refused_and_leaves_no_folder(self):
+        self.start()
+        base = self.finished_build()
+        page = self.root / "data" / "builds" / base / "output" / "index.html"
+        page.chmod(0)
+        self.addCleanup(page.chmod, 0o644)
+        build_id = str(uuid.uuid4())
+        answer = self.call("PUT", f"/builds/{build_id}", {"change": REQUEST, "base": base})
+        self.assertEqual(answer, (409, {"error": "the base build is not available"}))
+        self.assertFalse((self.root / "data" / "builds" / build_id).exists())
+
     def test_a_change_on_an_image_without_the_change_command_answers_404(self):
         self.environment.setenv("FAKE_NO_CHANGE", "1")
         self.start()

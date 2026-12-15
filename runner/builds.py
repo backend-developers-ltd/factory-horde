@@ -433,6 +433,8 @@ class Builds:
                 return 409, {"error": BASE_UNAVAILABLE}
             except OSError as error:
                 log("build_not_created", build=build_id, error=str(error))
+                if base is not None:
+                    return 409, {"error": BASE_UNAVAILABLE}
                 return 500, {"error": BUILD_NOT_STARTED}
             build.api_key = api_key
             self._builds[build_id] = build
