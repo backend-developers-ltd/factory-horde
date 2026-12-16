@@ -142,7 +142,7 @@ def budget(directories: Directories, remaining: timedelta) -> None:
     (channel / "budget.json").write_text(json.dumps({"protocol_version": 1, "sandbox_deadline": deadline}))
 
 
-CHECKED = {"functional": 1, "visual-v1": 1}
+CHECKED = {"task-requirements": 1, "visual-v1": 1}
 
 
 def policy(
@@ -655,13 +655,13 @@ def test_weights_change_the_score(directories: Directories) -> None:
     assert load(directories[2] / "report.json")["score"] == load(directories[2] / "review.json")["score"] == 0.75
 
 
-def test_task_without_checks_scores_one_functional_category(directories: Directories) -> None:
+def test_task_without_checks_scores_one_category(directories: Directories) -> None:
     policy(directories[0], ["Add", "Remove"], weights=[3, 1])
     assert run_judge(directories, FakeModel(decision(), reply("met", "unmet"))) == 0
     report = load(directories[2] / "report.json")
-    assert report["score"] == 0.75 and report["categories"] == {"functional": 0.75}
+    assert report["score"] == 0.75 and report["categories"] == {"task-requirements": 0.75}
     assert load(directories[2] / "review.json")["categories"] == [
-        {"name": "functional", "check": None, "weight": 1, "requirements": [1, 2], "score": 0.75}
+        {"name": "task-requirements", "check": None, "weight": 1, "requirements": [1, 2], "score": 0.75}
     ]
 
 
@@ -679,13 +679,13 @@ def test_fixture_and_failed_reports_have_no_categories(directories: Directories)
 @pytest.mark.parametrize(
     ("extra", "message"),
     [
-        ({"check_weight": {"visual-v1": 1}}, "exactly one key for the requirements, found: none"),
-        ({"check_weight": {}}, "exactly one key for the requirements, found: none"),
-        ({"check_weight": {**CHECKED, "visaul-v1": 1}}, "for the requirements, found: functional, visaul-v1"),
-        ({"check_weight": {**CHECKED, "render": 1}}, "for the requirements, found: functional, render"),
-        ({"check_weight": {"functional": 1, "visual-v1": 0}}, "Invalid check_weight: visual-v1=0"),
-        ({"check_weight": {"functional": 1001}}, "Invalid check_weight: functional=1001"),
-        ({"check_weight": {"functional": True}}, "Invalid check_weight: functional=True"),
+        ({"check_weight": {"visaul-v1": 1}}, "Unknown check_weight entries: visaul-v1"),
+        ({"check_weight": {"visual-v2": 1, "usability": 1}}, "Unknown check_weight entries: usability, visual-v2"),
+        ({"check_weight": {**CHECKED, "render": 1}}, "Unknown check_weight entries: render"),
+        ({"check_weight": {"functional": 1, "visual-v1": 1}}, "Unknown check_weight entries: functional"),
+        ({"check_weight": {"task-requirements": 1, "visual-v1": 0}}, "Invalid check_weight: visual-v1=0"),
+        ({"check_weight": {"task-requirements": 1001}}, "Invalid check_weight: task-requirements=1001"),
+        ({"check_weight": {"task-requirements": True}}, "Invalid check_weight: task-requirements=True"),
         ({"check_weight": ["visual-v1"]}, "Invalid check_weight"),
         ({"checks": ["visual-v1"]}, "Unknown evaluation policy fields: checks"),
         ({"category_weights": CHECKED}, "Unknown evaluation policy fields: category_weights"),
@@ -700,13 +700,20 @@ def test_invalid_check_weight_makes_the_review_unavailable(
     assert message in cast(str, load(directories[2] / "report.json")["failure"])
 
 
-def test_the_key_that_is_no_check_names_the_written_requirements(directories: Directories) -> None:
-    policy(directories[0], ["Add", "List"], extra={"check_weight": {"visual-v1": 1, "usability": 2}})
+@pytest.mark.parametrize(
+    ("check_weight", "expected"),
+    [
+        ({}, [("task-requirements", 1)]),
+        ({"visual-v1": 3}, [("task-requirements", 1), ("visual-v1", 3)]),
+        ({"visual-v1": 1, "task-requirements": 2}, [("task-requirements", 2), ("visual-v1", 1)]),
+    ],
+)
+def test_written_requirements_are_always_scored(
+    directories: Directories, check_weight: dict[str, int], expected: list[tuple[str, int]]
+) -> None:
+    policy(directories[0], ["Add", "List"], extra={"check_weight": check_weight})
     frozen = judge.evaluation_policy(directories[0], b"")
-    assert [(c.name, c.check, c.weight) for c in frozen.categories] == [
-        ("usability", None, 2),
-        ("visual-v1", "visual-v1", 1),
-    ]
+    assert [(c.name, c.weight) for c in frozen.categories] == expected
     assert frozen.written == (1, 2)
 
 
@@ -717,7 +724,7 @@ def test_repeated_check_criteria_are_refused(directories: Directories) -> None:
         judge.evaluation_policy(directories[0], b"", lambda _: repeated)
 
 
-@pytest.mark.parametrize("categories", [{}, {"functional": 1.5}, {"functional": "1"}, [0.5]])
+@pytest.mark.parametrize("categories", [{}, {"task-requirements": 1.5}, {"task-requirements": "1"}, [0.5]])
 def test_existing_report_with_invalid_categories_is_refused(directories: Directories, categories: object) -> None:
     assert run_judge(directories, FakeModel(decision(), reply("met"))) == 0
     report = load(directories[2] / "report.json")
@@ -970,13 +977,13 @@ def test_checked_policy_numbers_check_criteria_after_the_written_ones(directorie
         directories[0],
         ["Shows hours"],
         weights=[2],
-        extra={"check_weight": {"visual-v1": 3, "functional": 1}},
+        extra={"check_weight": {"visual-v1": 3, "task-requirements": 1}},
     )
     frozen = judge.evaluation_policy(directories[0], b"")
     texts = [cast(str, c["criterion"]) for c in judge.check_categories("visual-v1")]
     assert frozen.criteria == ("Shows hours", *texts) and frozen.written == (1,) and frozen.checks == ("visual-v1",)
     assert [(c.name, c.check, c.weight, c.ids) for c in frozen.categories] == [
-        ("functional", None, 1, (1,)),
+        ("task-requirements", None, 1, (1,)),
         ("visual-v1", "visual-v1", 3, (2, 3, 4, 5)),
     ]
 
@@ -1181,7 +1188,7 @@ def test_check_criteria_are_graded_by_the_fixed_routine(directories: Directories
 
 
 def test_categories_score_the_weighted_mean(directories: Directories, capsys: pytest.CaptureFixture[str]) -> None:
-    checked_policy(directories, ["Shows hours", "Shows address"], check_weight={"functional": 3, "visual-v1": 1})
+    checked_policy(directories, ["Shows hours", "Shows address"], check_weight={"task-requirements": 3, "visual-v1": 1})
     model = FakeModel(
         answers(LAYOUT[1]),
         answers(LAYOUT[1]),
@@ -1195,7 +1202,7 @@ def test_categories_score_the_weighted_mean(directories: Directories, capsys: py
     review = load(directories[2] / "review.json")
     categories = cast(list[dict[str, object]], review["categories"])
     assert [(c["name"], c["check"], c["weight"], c["requirements"], c["score"]) for c in categories] == [
-        ("functional", None, 3, [1, 2], 0.5),
+        ("task-requirements", None, 3, [1, 2], 0.5),
         ("visual-v1", "visual-v1", 1, [3, 4, 5, 6], 0.875),
     ]
     assert [item["verdict"] for item in cast(list[dict[str, str]], review["requirements"])] == [
@@ -1215,13 +1222,13 @@ def test_categories_score_the_weighted_mean(directories: Directories, capsys: py
     }
     assert review["score"] == (3 * 0.5 + 0.875) / 4
     report = load(directories[2] / "report.json")
-    scores = {"functional": 0.5, "visual-v1": 0.875}
+    scores = {"task-requirements": 0.5, "visual-v1": 0.875}
     assert report["categories"] == scores and report["score"] == review["score"]
     logged = [json.loads(line) for line in capsys.readouterr().out.splitlines() if "judge_reviewed" in line]
     assert [event["categories"] for event in logged] == [scores]
 
 
-def test_written_weights_apply_within_the_functional_category(directories: Directories) -> None:
+def test_written_weights_apply_within_the_requirements_category(directories: Directories) -> None:
     checked_policy(directories, ["Shows hours", "Shows address"], weights=[3, 1])
     model = FakeModel(
         answers(LAYOUT[1]),
@@ -1253,7 +1260,7 @@ def test_audit_time_bound_is_a_site_defect(directories: Directories, exit_code: 
     checked_policy(directories)
     model = FakeModel(decision(), decision("finish", requirements=[assessed(1, "met", "step-2")]))
     assert run_judge(directories, model, audit_runner(directories, {}, exit_code=exit_code)) == 0
-    assert load(directories[2] / "report.json")["categories"] == {"functional": 1.0, "visual-v1": 0.0}
+    assert load(directories[2] / "report.json")["categories"] == {"task-requirements": 1.0, "visual-v1": 0.0}
     review = cast(list[dict[str, str]], load(directories[2] / "review.json")["requirements"])
     assert all("time bound" in item["reason"] for item in review[1:])
 
@@ -1434,14 +1441,14 @@ def test_policy_without_requirements_falls_back_to_specification(directories: Di
     (directories[0] / "evaluation.json").write_text(json.dumps({"protocol_version": 1, "mode": "review"}))
     parsed = judge.evaluation_policy(directories[0], b"Build a greeting CLI.\n")
     assert parsed.criteria == ("Build a greeting CLI.",)
-    assert [category.name for category in parsed.categories] == ["functional"]
+    assert [category.name for category in parsed.categories] == ["task-requirements"]
 
 
 def test_validate_task_cli_accepts_valid_tasks(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     plain = tmp_path / "plain.json"
     plain.write_text(json.dumps({"specification": "Build a greeting CLI."}))
     assert judge.main(["--validate-task", str(plain)]) == 0
-    assert json.loads(capsys.readouterr().out)["categories"] == {"functional": 1}
+    assert json.loads(capsys.readouterr().out)["categories"] == {"task-requirements": 1}
 
     visual = tmp_path / "visual.json"
     visual.write_text(
@@ -1450,14 +1457,14 @@ def test_validate_task_cli_accepts_valid_tasks(tmp_path: Path, capsys: pytest.Ca
                 "specification": "Build a bakery site.",
                 "requirements": ["Shows hours", "Shows menu"],
                 "weights": [2, 1],
-                "check_weight": {"functional": 4, "visual-v1": 2},
+                "check_weight": {"task-requirements": 4, "visual-v1": 2},
             }
         )
     )
     assert judge.main(["--validate-task", str(visual)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["criteria"] == 6
-    assert out["categories"] == {"functional": 4, "visual-v1": 2}
+    assert out["categories"] == {"task-requirements": 4, "visual-v1": 2}
 
 
 @pytest.mark.parametrize(
@@ -1472,15 +1479,18 @@ def test_validate_task_cli_accepts_valid_tasks(tmp_path: Path, capsys: pytest.Ca
         {"specification": "ok", "weights": [1]},
         {"specification": "ok", "requirements": ["a"], "weights": [0]},
         {"specification": "ok", "requirements": ["a"], "weights": [1001]},
-        {"specification": "ok", "requirements": ["a"], "check_weight": {}},
-        {"specification": "ok", "requirements": ["a"], "check_weight": {"visual-v1": 1}},
+        {"specification": "ok", "requirements": ["a"], "check_weight": {"visaul-v1": 1}},
         {"specification": "ok", "requirements": ["a"], "check_weight": ["visual-v1"]},
-        {"specification": "ok", "requirements": ["a"], "check_weight": {"functional": 1, "visual-v1": 0}},
-        {"specification": "ok", "requirements": ["a"], "check_weight": {"functional": 1, "visual-v1": 1001}},
-        {"specification": "ok", "requirements": ["a"], "check_weight": {"functional": 1, "Visual-v1": 2}},
-        {"specification": "ok", "requirements": ["a"], "check_weight": {"functional": 1, "a" * 65: 2}},
-        {"specification": "ok", "requirements": ["a"], "check_weight": {"functional": 1, "visual-v1": 1, "render": 2}},
-        {"specification": "ok", "requirements": ["a"], "check_weight": {"functional": 1, "unknown-v1": 1}},
+        {"specification": "ok", "requirements": ["a"], "check_weight": {"task-requirements": 1, "visual-v1": 0}},
+        {"specification": "ok", "requirements": ["a"], "check_weight": {"task-requirements": 1, "visual-v1": 1001}},
+        {"specification": "ok", "requirements": ["a"], "check_weight": {"task-requirements": 1, "Visual-v1": 2}},
+        {"specification": "ok", "requirements": ["a"], "check_weight": {"task-requirements": 1, "a" * 65: 2}},
+        {
+            "specification": "ok",
+            "requirements": ["a"],
+            "check_weight": {"task-requirements": 1, "visual-v1": 1, "render": 2},
+        },
+        {"specification": "ok", "requirements": ["a"], "check_weight": {"task-requirements": 1, "unknown-v1": 1}},
         {"specification": "ok", "requirements": ["a"], "checks": ["visual-v1"]},
         {"specification": "ok", "requirements": ["a"], "category_weights": CHECKED},
         {"specification": "ok", "check_weight": CHECKED},

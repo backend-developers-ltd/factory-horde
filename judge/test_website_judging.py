@@ -121,7 +121,7 @@ VISUAL_TASK = {
         "The home page names the bakery.",
         "The home page lists the opening hours.",
     ],
-    "check_weight": {"functional": 1, "visual-v1": 1},
+    "check_weight": {"task-requirements": 1, "visual-v1": 1},
 }
 
 

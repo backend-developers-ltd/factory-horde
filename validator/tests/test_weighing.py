@@ -245,8 +245,8 @@ def _result(miner: Hotkey, score: float, categories: dict[str, float] | None) ->
 
 
 def test_category_scores_average_over_the_tasks_that_have_them() -> None:
-    one = _result(A, 0.9, {"functional": 1.0, "visual-v1": 0.5})
-    two = _result(A, 0.5, {"functional": 0.5})
+    one = _result(A, 0.9, {"task-requirements": 1.0, "visual-v1": 0.5})
+    two = _result(A, 0.5, {"task-requirements": 0.5})
     legacy = _result(B, 0.5, None)
-    assert mean_category_scores([one, two, legacy]) == {A: {"functional": 0.75, "visual-v1": 0.5}}
+    assert mean_category_scores([one, two, legacy]) == {A: {"task-requirements": 0.75, "visual-v1": 0.5}}
     assert mean_category_scores([legacy]) == {}

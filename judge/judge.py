@@ -36,9 +36,9 @@ VISUAL = Path(__file__).with_name("visual")
 ROUTINE = "visual-v1"
 # The judge's checks and their packaged definitions; the validator only passes their names on.
 CHECK_FILES = {ROUTINE: VISUAL / f"{ROUTINE}.json"}
-# Names the category of the written requirements when the task has no check_weight to name it.
-FUNCTIONAL = "functional"
-# Check and category names: lowercase words joined by hyphens, such as visual-v1 or functional.
+# The category of the written requirements, which every task is scored on, and its key in check_weight.
+TASK_REQUIREMENTS = "task-requirements"
+# Check and category names: lowercase words joined by hyphens, such as visual-v1 or task-requirements.
 NAME = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 NAME_LIMIT = 64
 POLICY_KEYS = frozenset({"protocol_version", "mode", "model", "requirements", "weights", "check_weight"})
@@ -612,10 +612,10 @@ def parse_policy(
 ) -> Policy:
     """Validate one frozen evaluation policy and expand the checks its check_weight names from definitions.
 
-    The one check_weight key that is no check names and weighs the written requirements.
+    The written requirements are always scored, with weight 1 when check_weight does not name them.
 
     Raises:
-        ReviewError: The policy has unknown or invalid fields, or not exactly one key for the requirements.
+        ReviewError: The policy has unknown or invalid fields, or check_weight has an unknown key.
     """
     extra = sorted(set(policy) - POLICY_KEYS)
     if extra:
@@ -653,23 +653,22 @@ def parse_policy(
         or not all(valid_weight(w) for w in cast(list[object], weights))
     ):
         raise ReviewError("Invalid frozen weights")
-    chosen_raw = policy.get("check_weight", {FUNCTIONAL: 1})
+    chosen_raw = policy.get("check_weight", {})
     if not isinstance(chosen_raw, dict):
         raise ReviewError("Invalid check_weight")
-    chosen_map = cast(dict[object, object], chosen_raw)
-    invalid = [
-        f"{name}={value!r}" for name, value in chosen_map.items() if not valid_name(name) or not valid_weight(value)
-    ]
+    chosen_map = cast(dict[str, object], chosen_raw)
+    unknown = sorted(set(chosen_map) - {TASK_REQUIREMENTS, *CHECK_FILES})
+    if unknown:
+        raise ReviewError(f"Unknown check_weight entries: {', '.join(unknown)}"[:256])
+    invalid = [f"{name}={value!r}" for name, value in chosen_map.items() if not valid_weight(value)]
     if invalid:
         raise ReviewError(f"Invalid check_weight: {', '.join(invalid)}"[:256])
     chosen = cast(dict[str, int], chosen_map)
     # Sorted like the frozen policy's keys, so validating a task file shows the order of the real evaluation.
-    checks = sorted(name for name in chosen if name in CHECK_FILES)
-    others = sorted(name for name in chosen if name not in CHECK_FILES)
-    if len(others) != 1:
-        found = ", ".join(others) or "none"
-        raise ReviewError(f"check_weight needs exactly one key for the requirements, found: {found}"[:256])
-    categories = [Category(others[0], None, chosen[others[0]], tuple(range(1, len(criteria) + 1)))]
+    checks = sorted(name for name in chosen if name != TASK_REQUIREMENTS)
+    categories = [
+        Category(TASK_REQUIREMENTS, None, chosen.get(TASK_REQUIREMENTS, 1), tuple(range(1, len(criteria) + 1)))
+    ]
     for check in checks:
         start_id = len(criteria) + 1
         seen: set[str] = set()
@@ -710,7 +709,7 @@ def evaluation_policy(
         requirement = specification.decode().strip()
         if not requirement:
             raise ReviewError("No criterion in the legacy specification") from None
-        return Policy("review", (requirement,), MODEL, None, (), (Category(FUNCTIONAL, None, 1, (1,)),))
+        return Policy("review", (requirement,), MODEL, None, (), (Category(TASK_REQUIREMENTS, None, 1, (1,)),))
     return parse_policy(policy, specification, definitions)
 
 

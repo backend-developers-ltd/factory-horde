@@ -151,7 +151,7 @@ def test_latest_usable_round_includes_successful_zero_scores(sampler: HealthSamp
     fixture.coordinator().tick(plan.deadlines.evaluation_start, BEAT)
     judge = request_for(plan, member, "judge")
     fixture.status(judge)
-    report = sampler.repository.rounds.report(judge).model_copy(update={"categories": {"functional": 0.0}})
+    report = sampler.repository.rounds.report(judge).model_copy(update={"categories": {"task-requirements": 0.0}})
     sampler.repository.files.replace(f"{judge.report_dir}/report.json", report)
     completed = plan.deadlines.round_end - timedelta(seconds=1)
     fixture.coordinator().tick(completed, BEAT)
@@ -190,7 +190,7 @@ def test_latest_usable_round_includes_successful_zero_scores(sampler: HealthSamp
         "factory_horde_round_miners 1.0",
         f"factory_horde_usable_round_sequence {float(plan.sequence)}",
         f"factory_horde_usable_score{factory} {score}",
-        f'factory_horde_usable_category_score{{category="functional",{factory[1:]} 0.0',
+        f'factory_horde_usable_category_score{{category="task-requirements",{factory[1:]} 0.0',
         f"factory_horde_calculated_weight{factory} 1.0",
         "factory_horde_chain_validator_permit 1.0",
         "factory_horde_chain_validator_last_update_block 5.0",
@@ -241,10 +241,11 @@ def test_category_scores_are_exported_per_miner_and_category(sampler: HealthSamp
     )
     sampler.round_view = view
     assert "factory_horde_usable_category_score" not in generate_latest(registry).decode()
-    sampler.round_view = replace(view, categories={"5Abc": {"functional": 1.0, "visual-v1": 0.5}})
+    sampler.round_view = replace(view, categories={"5Abc": {"task-requirements": 1.0, "visual-v1": 0.5}})
     metrics = generate_latest(registry).decode()
     for line in (
-        'factory_horde_usable_category_score{category="functional",factory="example/factory",miner_hotkey="5Abc"} 1.0',
+        'factory_horde_usable_category_score{category="task-requirements",factory="example/factory",'
+        'miner_hotkey="5Abc"} 1.0',
         'factory_horde_usable_category_score{category="visual-v1",factory="example/factory",miner_hotkey="5Abc"} 0.5',
     ):
         assert line in metrics
