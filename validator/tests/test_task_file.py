@@ -227,23 +227,21 @@ def _admit(tmp_path: Path, task: dict[str, object]) -> RoundPlan:
     return plan
 
 
-def test_checks_and_category_weights_are_frozen_as_written(tmp_path: Path) -> None:
+def test_check_weight_is_frozen_as_written(tmp_path: Path) -> None:
     task: dict[str, object] = {
         "specification": "bakery",
         "requirements": ["a", "b"],
         "weights": [3, 2],
-        "checks": ["visual-v1"],
-        "category_weights": {"functional": 4, "imagery": 2},
+        "check_weight": {"task-requirements": 4, "visual-v1": 2},
     }
     dumped = _admit(tmp_path, task).tasks[0].evaluation.model_dump(mode="json")
     assert dumped["requirements"] == ["a", "b"]
     assert dumped["weights"] == [3, 2]
-    assert dumped["checks"] == ["visual-v1"]
-    assert dumped["category_weights"] == {"functional": 4, "imagery": 2}
+    assert dumped["check_weight"] == {"task-requirements": 4, "visual-v1": 2}
 
 
 def test_a_task_without_checks_freezes_no_check_fields(tmp_path: Path) -> None:
     dumped = (
         _admit(tmp_path, {"specification": "cli", "requirements": ["a"]}).tasks[0].evaluation.model_dump(mode="json")
     )
-    assert "checks" not in dumped and "category_weights" not in dumped
+    assert "check_weight" not in dumped

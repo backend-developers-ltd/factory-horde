@@ -338,8 +338,7 @@ def test_evaluation_policy_preserves_opaque_judge_fields() -> None:
         "model": "claude-test-1",
         "requirements": ["Add", "Remove"],
         "weights": [3, 1],
-        "checks": ["visual-v1"],
-        "category_weights": {"functional": 2},
+        "check_weight": {"task-requirements": 2, "visual-v1": 1},
         "custom_rubric": {"nested": [1, 2]},
     }
     policy = EvaluationPolicy.model_validate(payload)
@@ -356,7 +355,8 @@ def test_evaluation_policy_preserves_opaque_judge_fields() -> None:
 
 def test_report_categories_fixture_decodes() -> None:
     report = decode_record((FIXTURES / "report-categories.json").read_bytes(), JudgeReport)
-    assert report.categories == {"functional": 0.75, "render": 1.0, "layout": 0.5, "finish": 1.0, "imagery": 1.0}
+    assert report.categories == {"task-requirements": 0.75, "visual-v1": 0.875}
+    assert report.score == 0.78125
     bad_updates: tuple[dict[str, object], ...] = (
         {"score": None, "failure": "Review unavailable: x"},
         {"categories": {}},

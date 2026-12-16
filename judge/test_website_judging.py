@@ -121,7 +121,7 @@ VISUAL_TASK = {
         "The home page names the bakery.",
         "The home page lists the opening hours.",
     ],
-    "checks": ["visual-v1"],
+    "check_weight": {"task-requirements": 1, "visual-v1": 1},
 }
 
 
@@ -147,8 +147,8 @@ def open_session(
     (inputs / "task.json").write_text(json.dumps(manifest))
     (inputs / "specification.md").write_bytes(specification)
     evaluation = {"protocol_version": 1, "mode": "review", "requirements": task["requirements"]}
-    if "checks" in task:
-        evaluation["checks"] = task["checks"]
+    if "check_weight" in task:
+        evaluation["check_weight"] = task["check_weight"]
     (inputs / "evaluation.json").write_text(json.dumps(evaluation))
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://inference-proxy.invalid:8080")
     stop, failures = threading.Event(), list[BaseException]()
@@ -259,7 +259,7 @@ def test_fixed_routine_audits_and_views_in_the_real_sandbox(visual_session: Sess
     review = json.loads((visual_session.report / "review.json").read_text())
     assert [item["verdict"] for item in review["requirements"]] == ["met"] * 6
     assert review["requirements"][2]["reason"] == "visual-v1 audit: every rule holds"
-    assert [category["score"] for category in review["categories"]] == [1.0] * 5
+    assert [category["score"] for category in review["categories"]] == [1.0, 1.0]
     visual = json.loads((visual_session.report / "visual.json").read_text())
     assert visual["audit"]["defects"] == [] and visual["audit"]["imagery"]["present"] is True
     assert set(visual["outcomes"].values()) == {True}

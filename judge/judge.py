@@ -36,12 +36,12 @@ VISUAL = Path(__file__).with_name("visual")
 ROUTINE = "visual-v1"
 # The judge's checks and their packaged definitions; the validator only passes their names on.
 CHECK_FILES = {ROUTINE: VISUAL / f"{ROUTINE}.json"}
-# The category of the task's written requirements, which the agent grades.
-FUNCTIONAL = "functional"
-# Check and category names: lowercase words joined by hyphens, such as visual-v1 or functional.
+# The category of the written requirements, which every task is scored on, and its key in check_weight.
+TASK_REQUIREMENTS = "task-requirements"
+# Check and category names: lowercase words joined by hyphens, such as visual-v1 or task-requirements.
 NAME = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 NAME_LIMIT = 64
-POLICY_KEYS = frozenset({"protocol_version", "mode", "model", "requirements", "weights", "checks", "category_weights"})
+POLICY_KEYS = frozenset({"protocol_version", "mode", "model", "requirements", "weights", "check_weight"})
 VISUAL_INSTRUCTIONS = """You grade the appearance of a website from three screenshots taken by a fixed procedure, \
 in this order: the desktop first screen at 1280x800, the mobile first screen at 390x844, and the desktop view one \
 screen further down. checklist.json holds statements. Answer each one yes or no from what is visible in the \
@@ -54,7 +54,7 @@ or how the site was built. Return exactly one answer per checklist id."""
 AUDIT_ARGV = ["timeout", "-k", "5", "120", "/usr/local/bin/python3", "-I", "/usr/local/bin/site-audit"]
 AUDIT_EXPIRED = (124, 137)
 SHOTS = ("desktop-top", "mobile-top", "desktop-second")
-# Follows the agent's instructions only when the task lists the visual-v1 check.
+# Follows the agent's instructions only when the task names the visual-v1 check.
 VISUAL_NOTE = """Criteria of the task's visual-v1 check are graded by a fixed routine before you start and are absent \
 from criteria.json: never assess appearance for them. Its audit command and screenshots appear as your first steps; \
 you may cite them for your own criteria, but the audit's server has stopped, so start your own to exercise the site.
@@ -569,13 +569,13 @@ def check_definition(name: str) -> dict[str, object]:
 
 
 def check_categories(name: str) -> list[dict[str, object]]:
-    """The categories of one check in their scoring order."""
+    """The internal criteria of one check in their definition order."""
     return cast(list[dict[str, object]], check_definition(name)["categories"])
 
 
 @dataclass(frozen=True)
 class Category:
-    """One scored category: the written requirements, or one criterion of a check."""
+    """One scored category: the written requirements, or one fixed check."""
 
     name: str
     check: str | None
@@ -610,10 +610,12 @@ def parse_policy(
     specification: bytes,
     definitions: Callable[[str], list[dict[str, object]]] = check_categories,
 ) -> Policy:
-    """Validate one frozen evaluation policy and expand its listed checks from definitions.
+    """Validate one frozen evaluation policy and expand the checks its check_weight names from definitions.
+
+    The written requirements are always scored, with weight 1 when check_weight does not name them.
 
     Raises:
-        ReviewError: The policy has unknown or invalid fields, an unknown/repeated check, or an unknown category weight.
+        ReviewError: The policy has unknown or invalid fields, or check_weight has an unknown key.
     """
     extra = sorted(set(policy) - POLICY_KEYS)
     if extra:
@@ -635,8 +637,8 @@ def parse_policy(
                 raise ReviewError("Invalid or repeated frozen criterion")
             criteria.append(item)
     else:
-        if "checks" in policy or "weights" in policy:
-            raise ReviewError("Tasks with checks or weights need written requirements")
+        if "check_weight" in policy or "weights" in policy:
+            raise ReviewError("Tasks with check_weight or weights need written requirements")
         fallback = specification.decode().strip()
         if not fallback:
             raise ReviewError("No frozen criteria")
@@ -651,38 +653,34 @@ def parse_policy(
         or not all(valid_weight(w) for w in cast(list[object], weights))
     ):
         raise ReviewError("Invalid frozen weights")
-    checks_raw = policy.get("checks", [])
-    if (
-        not isinstance(checks_raw, list)
-        or ("checks" in policy and not checks_raw)
-        or not all(valid_name(c) for c in cast(list[object], checks_raw))
-    ):
-        raise ReviewError("Invalid frozen checks")
-    checks = cast(list[str], checks_raw)
-    repeated = sorted({c for c in checks if checks.count(c) > 1})
-    if repeated:
-        raise ReviewError(f"Repeated check: {', '.join(repeated)}")
-    chosen_raw = policy.get("category_weights", {})
+    chosen_raw = policy.get("check_weight", {})
     if not isinstance(chosen_raw, dict):
-        raise ReviewError("Invalid category weights")
-    chosen_map = cast(dict[object, object], chosen_raw)
-    invalid = [
-        f"{name}={value!r}" for name, value in chosen_map.items() if not valid_name(name) or not valid_weight(value)
-    ]
+        raise ReviewError("Invalid check_weight")
+    chosen_map = cast(dict[str, object], chosen_raw)
+    unknown = sorted(set(chosen_map) - {TASK_REQUIREMENTS, *CHECK_FILES})
+    if unknown:
+        raise ReviewError(f"Unknown check_weight entries: {', '.join(unknown)}"[:256])
+    invalid = [f"{name}={chosen_map[name]!r}" for name in sorted(chosen_map) if not valid_weight(chosen_map[name])]
     if invalid:
-        raise ReviewError(f"Invalid category weight: {', '.join(invalid)}"[:256])
+        raise ReviewError(f"Invalid check_weight: {', '.join(invalid)}"[:256])
     chosen = cast(dict[str, int], chosen_map)
-    categories = [Category(FUNCTIONAL, None, chosen.get(FUNCTIONAL, 1), tuple(range(1, len(criteria) + 1)))]
+    # Sorted like the frozen policy's keys, so validating a task file shows the order of the real evaluation.
+    checks = sorted(name for name in chosen if name != TASK_REQUIREMENTS)
+    categories = [
+        Category(TASK_REQUIREMENTS, None, chosen.get(TASK_REQUIREMENTS, 1), tuple(range(1, len(criteria) + 1)))
+    ]
     for check in checks:
+        start_id = len(criteria) + 1
+        seen: set[str] = set()
         for item in definitions(check):
             name = cast(str, item["name"])
-            if any(category.name == name for category in categories):
-                raise ReviewError(f"Category {name} of {check} is already scored")
+            if name in seen:
+                raise ReviewError(f"Criterion {name} of {check} is repeated")
+            seen.add(name)
             criteria.append(cast(str, item["criterion"]))
-            categories.append(Category(name, check, chosen.get(name, 1), (len(criteria),)))
-    unknown = sorted(set(chosen) - {category.name for category in categories})
-    if unknown:
-        raise ReviewError(f"Unknown category in category_weights: {', '.join(unknown)}"[:256])
+        if len(criteria) < start_id:
+            raise ReviewError(f"Check {check} has no criteria")
+        categories.append(Category(check, check, chosen[check], tuple(range(start_id, len(criteria) + 1))))
     return Policy(
         cast(str, mode),
         tuple(criteria),
@@ -698,12 +696,12 @@ def evaluation_policy(
     specification: bytes,
     definitions: Callable[[str], list[dict[str, object]]] = check_categories,
 ) -> Policy:
-    """Read the frozen policy and add the criteria of each check it lists from definitions.
+    """Read the frozen policy and add the criteria of each check it names from definitions.
 
     An older validator supplies one whole-task criterion.
 
     Raises:
-        ReviewError: The policy is invalid, names an unknown or repeated check, or weighs an unknown category.
+        ReviewError: The policy is invalid.
     """
     try:
         policy = read_object(input_dir / "evaluation.json")
@@ -711,7 +709,7 @@ def evaluation_policy(
         requirement = specification.decode().strip()
         if not requirement:
             raise ReviewError("No criterion in the legacy specification") from None
-        return Policy("review", (requirement,), MODEL, None, (), (Category(FUNCTIONAL, None, 1, (1,)),))
+        return Policy("review", (requirement,), MODEL, None, (), (Category(TASK_REQUIREMENTS, None, 1, (1,)),))
     return parse_policy(policy, specification, definitions)
 
 
@@ -983,7 +981,7 @@ def assessed_requirements(
 
 
 def rubric() -> dict[str, list[dict[str, str]]]:
-    """The packaged checklist questions by category."""
+    """The packaged checklist questions by internal criterion."""
     return {
         cast(str, category["name"]): cast(list[dict[str, str]], category["questions"])
         for category in check_categories(ROUTINE)
@@ -1092,7 +1090,7 @@ FINDINGS: dict[str, Callable[[Mapping[str, object]], bool]] = {
 
 
 def entries(category: Mapping[str, object], key: str) -> list[dict[str, object]]:
-    """The rules, requirements or caps of one category; a category without them has none."""
+    """The rules, requirements or caps of one internal criterion; one without them has none."""
     return cast(list[dict[str, object]], category.get(key, []))
 
 
@@ -1439,7 +1437,12 @@ def review(
         resolved: set[str] = set()
         withheld: set[str] = set()
         deadline, exhausted = sandbox.deadline(), False
-        checked = {i: c.name for c in policy.categories if c.check == ROUTINE for i in c.ids}
+        routine = next((c for c in policy.categories if c.check == ROUTINE), None)
+        checked = (
+            dict(zip(routine.ids, (cast(str, item["name"]) for item in check_categories(ROUTINE)), strict=True))
+            if routine is not None
+            else {}
+        )
         agent_ids = list(policy.written) if checked else None
         visual: dict[str, object] | None = None
 

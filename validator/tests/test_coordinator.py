@@ -374,7 +374,7 @@ def test_review_rounds_exclude_only_unevaluated_miners(tmp_path: Path, second_ou
             else:
                 fixture.status(job)
                 if outcome == "categories":
-                    report = repo.rounds.report(job).model_copy(update={"categories": {"functional": 0.0}})
+                    report = repo.rounds.report(job).model_copy(update={"categories": {"task-requirements": 0.0}})
                     repo.files.replace(f"{job.report_dir}/report.json", report)
         assert not coordinator.tick(plan.deadlines.round_end - timedelta(seconds=1), BEAT).errors
     recovered = ResultRepository(RoundRepository(tmp_path), "review", JUDGE)
@@ -384,7 +384,7 @@ def test_review_rounds_exclude_only_unevaluated_miners(tmp_path: Path, second_ou
     outcome = recovered.round_outcome(selected[0])
     if second_outcome == "categories":
         assert not outcome.excluded
-        assert [result.categories for result in selected[1]] == [None, {"functional": 0.0}]
+        assert [result.categories for result in selected[1]] == [None, {"task-requirements": 0.0}]
         return
     assert len(selected[1]) == 1
     assert list(outcome.excluded.values()) == [
