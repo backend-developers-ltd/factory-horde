@@ -251,7 +251,7 @@ def test_fixed_routine_audits_and_views_in_the_real_sandbox(visual_session: Sess
     questions = [item["id"] for items in rubric().values() for item in items]
     yes = {"structured_output": {"answers": [{"id": q, "answer": "yes", "observation": "seen"} for q in questions]}}
     content = [
-        {"id": i, "verdict": "met", "reason": "read", "evidence": "source", "check_ids": ["step-5"]} for i in (1, 2)
+        {"id": i, "verdict": "met", "reason": "read", "evidence": "observed", "check_ids": ["step-5"]} for i in (1, 2)
     ]
     read = command(shell("head -c 2000 /app/index.html"))
     scripted = FakeModel(*[yes] * 5, read, decision("finish", requirements=content))
