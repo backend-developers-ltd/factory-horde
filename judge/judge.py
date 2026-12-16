@@ -569,7 +569,7 @@ def check_definition(name: str) -> dict[str, object]:
 
 
 def check_categories(name: str) -> list[dict[str, object]]:
-    """The categories of one check in their scoring order."""
+    """The internal criteria of one check in their definition order."""
     return cast(list[dict[str, object]], check_definition(name)["categories"])
 
 
@@ -660,7 +660,7 @@ def parse_policy(
     unknown = sorted(set(chosen_map) - {TASK_REQUIREMENTS, *CHECK_FILES})
     if unknown:
         raise ReviewError(f"Unknown check_weight entries: {', '.join(unknown)}"[:256])
-    invalid = [f"{name}={value!r}" for name, value in chosen_map.items() if not valid_weight(value)]
+    invalid = [f"{name}={chosen_map[name]!r}" for name in sorted(chosen_map) if not valid_weight(chosen_map[name])]
     if invalid:
         raise ReviewError(f"Invalid check_weight: {', '.join(invalid)}"[:256])
     chosen = cast(dict[str, int], chosen_map)
@@ -981,7 +981,7 @@ def assessed_requirements(
 
 
 def rubric() -> dict[str, list[dict[str, str]]]:
-    """The packaged checklist questions by category."""
+    """The packaged checklist questions by internal criterion."""
     return {
         cast(str, category["name"]): cast(list[dict[str, str]], category["questions"])
         for category in check_categories(ROUTINE)
@@ -1090,7 +1090,7 @@ FINDINGS: dict[str, Callable[[Mapping[str, object]], bool]] = {
 
 
 def entries(category: Mapping[str, object], key: str) -> list[dict[str, object]]:
-    """The rules, requirements or caps of one category; a category without them has none."""
+    """The rules, requirements or caps of one internal criterion; one without them has none."""
     return cast(list[dict[str, object]], category.get(key, []))
 
 
