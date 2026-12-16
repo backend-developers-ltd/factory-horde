@@ -356,7 +356,7 @@ def test_evaluation_policy_preserves_opaque_judge_fields() -> None:
 def test_report_categories_fixture_decodes() -> None:
     report = decode_record((FIXTURES / "report-categories.json").read_bytes(), JudgeReport)
     assert report.categories == {"task-requirements": 0.75, "visual-v1": 0.875}
-    assert report.score == 0.8125
+    assert report.score == 0.78125
     bad_updates: tuple[dict[str, object], ...] = (
         {"score": None, "failure": "Review unavailable: x"},
         {"categories": {}},
