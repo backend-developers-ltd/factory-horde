@@ -1,45 +1,42 @@
-# Website Wayfinding Evaluation (`wayfinding-v1`) Implementation & Validation Plan
+# Website wayfinding evaluation (`wayfinding-v1`)
 
-**Date:** 2026-12-15  
-**Research basis:** [`reports/Simulated gaze findability testing — FactoryHorde feasibility.md`](../../../reports/Simulated%20gaze%20findability%20testing%20—%20FactoryHorde%20feasibility.md), [`reports/Simulated gaze findability testing.md`](../../../reports/Simulated%20gaze%20findability%20testing.md), [`reports/Website visual quality evaluation methods.md`](../../../reports/Website%20visual%20quality%20evaluation%20methods.md)  
-**Sibling visual design:** [`docs/superpowers/specs/2026-12-10-website-visual-evaluation-design.md`](../specs/2026-12-10-website-visual-evaluation-design.md)
+**Date:** 2026-12-15, updated 2026-12-16 to describe what was built.
 
-## Locked Decisions
+**Status:** implemented as an opt-in judge check. It has not yet run on live rounds.
 
-1. **Separate from `visual-v1`, locked name `wayfinding-v1`:** `wayfinding-v1` is an opt-in check (`"check_weight": {"wayfinding-v1": ...}`) with `wayfinding_goals` policy validation, its own sandbox script (`judge/wayfinding_audit.py`), check definition (`judge/wayfinding/wayfinding-v1.json`), recovery records (`wayfinding-step-*.json`, `wayfinding.json`), and timeout budget. `visual-v1` is never mutated in place, and a crawl timeout never zeros out `visual-v1` or `task-requirements`. It reports a single top-level numeric category (`wayfinding-v1`), with no validator changes (`TaskDefinition` uses `extra="allow"`).
-2. **Threshold-free continuous relative scoring with quadratic menu-overload penalty (unnormalized for now):** Scoring uses physical effort signals rather than arbitrary cutoffs, kept unnormalized for initial live shadow observation:
-   - `reachability` = reached goals / total goals
-   - `site_health` = link health × search health × mobile/desktop overflow & nav visibility
-   - `click_efficiency` = mean of `1 / (1 + 0.35 * clicks)` (0 if unreachable)
-   - `screen_scan_cost(k) = k/16 + (max(0, k - 12)/16)^2` (balances depth vs. menu size and penalizes mega-menu bloat quadratically)
-   - `on_page_efficiency` = mean of `1 / (1 + 0.35 * (sum(screen_scan_cost(k)) + scroll_vp + landing_hidden_menu_friction + prose_wall_friction))`
-   - `label_clarity` = mean across goals of path-product of 3-sample isolated 1-goal-1-state choices (`1.0` clear hit, `0.5` ambiguous hit, `0.0` miss; `0.0` for unreachable or unstructured depth-0 dump)
-   - `score = reachability * site_health * (click_efficiency * on_page_efficiency * label_clarity)^(1/3)`
-   - Cohort normalization remains deferred until after live shadow inspection of raw factory scores.
-3. **Single-person calibration at Gate 3:** No external human study; the repository owner acts as the sole reviewer/calibrator at Gate 3.
-4. **Pause at review checkpoints:** Stop between gates where human review or live-API spend is needed, telling the user what to inspect and what specific input is needed.
+**Related:** [`judge/README.md`](../../../judge/README.md) is the reference for the check's behaviour and [the `visual-v1` design](../specs/2026-12-10-website-visual-evaluation-design.md) covers its sibling. The research reports, fixture sites and prototype scripts behind this plan are not in the repository; the parts that matter are summarised here.
 
----
+## Goal
 
-## Status Tracker (Resume Here)
+Measure whether a visitor can find specific information on a generated website: whether it is reachable, how much clicking, reading and scrolling it takes, and whether the labels on the way point to it.
 
-| Stage | Status | Artifact / Evidence | Notes |
-|---|---|---|---|
-| **Gate 1 — Test bench & 17 fixture sites** | `[DONE]` | `reports/findability-fixtures/{brief.md,goals.json,build_fixtures.py}` | Added `defect-opaque-labels` (`Series A..D`, `Info 1..2`) & removed descriptive Home blurbs on vague/opaque variants; 17 variants total |
-| **Gate 2a — Layer 1 threshold-free effort crawl** | `[DONE]` | `reports/findability-fixtures/layer1_prototype.py`, `layer1_results.json` | 17/17 crawled (`0.94–16.59 s`, `55.2 MiB` RSS); captures clicks, options scanned, scroll vp, hidden-menu landing friction, structured vs prose targets |
-| **Review Checkpoint 1** | `[DONE]` | User approved Gate 2b + requested UI patterns, threshold-free relative scoring & cohort normalization | Complete |
-| **Gate 2b — Spot test & leak-free Layer 2 (`gpt-6.1-terra`)** | `[DONE]` | `reports/findability-fixtures/{spot_test_terra.py,spot_test_terra.json,layer2_prototype.py,layer2_results.json,review.html}` | Terra matched Sonnet within `0.000–0.020` hit / `0.000–0.060` clear (`0` inj, 26s); 543 isolated 1-goal-1-state calls (633.1s) cleanly separated `clean` (`0.969`), `vague` (`0.783`), `hamburger` (`0.675`), `opaque` (`0.533`), `buried` (`0.327`), `broken` (`0.155`), `dump` (`0.000`); repeatability `delta = 0.000` (0.021 on injected) |
-| **Review Checkpoint 2** | `[DONE]` | User approved unnormalized continuous score, quadratic menu-overload penalty, single `wayfinding-v1` category | Locked `wayfinding-v1` naming & unnormalized raw score |
-| **Gate 3 — User sanity check & calibration** | `[DONE]` | `reports/findability-fixtures/review.html` owner calibration & sign-off | Completed single-person review on 17-variant rankings |
-| **Gate 4 — FactoryHorde integration** | `[DONE]` | `judge/wayfinding/wayfinding-v1.json`, `judge/wayfinding_audit.py`, `judge/judge.py`, `judge/Dockerfile`, `judge/README.md`, `judge/skills/static-website.md`, `judge/test_wayfinding_audit.py`, `judge/test_judge.py`, `.github/workflows/judge-ci.yml`, `installer/README.md`, `spec/file-protocol.md`, `AGENTS.md` | Adapted to PR #60 (`check_weight`, `task-requirements`); single numeric category `wayfinding-v1`, crash-safe step sampling & replay verification; zero validator changes |
-| **Gate 5 — QA & local verification** | `[DONE]` | `ruff check`, `ruff format --check`, `basedpyright`, `pytest` (`319 passed, 9 skipped` `@browser` container tests), `installer/release.py manifest --check`, local Playwright smoke test (`clean-multipage` deterministic `6/6` `on_page_eff=0.5922`, `exploit-mega-menu` `on_page_eff=0.0801`, `exploit-hidden-injected` zero cloaked links, `defect-broken-and-missing` `broken=19`, `4/6`) | Sample Refinery `wayfinding-v1` task JSON ready for shadow evaluation |
+## What the research said
 
----
+The starting idea was to simulate a visitor's gaze and report the expected seconds to reach a goal. The research advised against that and for a bounded, deterministic check.
 
-## Target `findability-v1` Architecture
+- **No validated whole.** Link-following models (SNIF-ACT, Bloodhound, MESA, CogTool-Explorer), visual-search models, saliency predictors and language-model visitors each cover a piece. None was found that takes rendered multi-page sites, outputs time to goal and is validated against people.
+- **Busy areas do not attract goal-directed visitors.** In 10,282 search trials on 900 interfaces (VSGUI10K) all visual-complexity factors together explained about 5% of search time, and clutter slowed search. Link relevance, headings, grouping and learned page layout dominate.
+- **Absolute seconds are unreliable.** The best model of single-screen search time on real pages reached R² 0.288 across users. SNIF-ACT's parameters, carried to 36 new tasks, fell to R² 0.28 for success. One model took 119 s where people took 63 s on tasks with poor labels.
+- **Label quality is a strong predictor on its own.** In MESA's 45-person study the average link-label quality explained 58.2% of the variance in navigation time, more than the first simulation did.
+- **A model driving the browser is too slow and expensive.** Published agents needed about 875,000 tokens per session, or 1,076 s per task against 209 s for people. Judging one isolated label choice at a time is cheap.
+- **Model answers are not perfectly repeatable.** A pinned model at temperature 0 still flips about 5% of verdicts, and about 40% of close calls, hence several samples per decision.
 
-### 1. Task-file opt-in (zero validator changes)
-`TaskDefinition` in `validator/src/validator/coordinator.py` uses `ConfigDict(extra="allow")` and sends only `specification` to miner factories while forwarding extra policy fields untouched to the judge. A task opts in via:
+FactoryHorde adds its own constraints. The audit runs in a networkless, CPU-only sandbox. The inference proxy forwards only `/v1/messages*`, so there is no embeddings endpoint. All checks and the agent share one evaluation window. Most of the weight goes to a single winner, so producers have a strong incentive to game the score.
+
+| Exploit considered | Answer in `wayfinding-v1` |
+|---|---|
+| Hidden, tiny or same-colour text and links | Extraction in an isolated JavaScript world with visibility, clipping, font-size and colour-distance rules; incomplete, see [Known gaps](#known-gaps) |
+| Giant menu or link farm | Scan cost per option, quadratic above 12 options |
+| Everything on one page | Scroll cost and a penalty for unstructured text; no label credit for an unstructured page without navigation |
+| Instructions to the judge in labels | The model sees one goal, the headings and shuffled options with neutral IDs, marked as untrusted, and returns one option ID and one boolean |
+
+## Decisions
+
+1. **Separate check.** `wayfinding-v1` has its own script, definition, retained records and time bound. A wayfinding timeout does not affect `visual-v1` or the written requirements. The validator does not interpret the goals.
+2. **One continuous score** in `[0, 1]`, without thresholds and without normalisation across miners. Normalisation waits until raw scores from live rounds have been looked at.
+3. **Calibration by one person.** The repository owner reviewed the ranking of the fixture sites. There was no human study.
+
+## Task format
 
 ```json
 {
@@ -57,76 +54,70 @@
 }
 ```
 
-In `judge/judge.py`:
-- Add `"wayfinding_goals"` to `POLICY_KEYS`.
-- Validate in `parse_policy()` (exercised by `--validate-task`): required non-empty list (unique `id`s, bounded fields) when `"wayfinding-v1"` is in `check_weight`, rejected when absent.
+`wayfinding_goals` holds 1 to 20 goals with unique IDs. It is required with the check and refused without it; `judge.py --validate-task` checks both. Choose facts that cannot occur elsewhere on a good site, because a goal counts as reached on any screen that shows the fact and one of its topic terms, matched as plain text.
 
-### 2. Layer 1 — Deterministic Reachability & IA Hygiene (`judge/findability_audit.py`)
-Installed as `/usr/local/bin/findability-audit` in `judge/Dockerfile`, sharing isolated-world CDP visibility helpers (`site_root`, `open_view`, `isolated`, `shown`, `painted`, `elementFromPoint`) extracted from `judge/site_audit.py`. Runs in `--network none` under its own fixed timeout (60–90 s), writing `/tmp/findability/audit.json`:
-- **Bounded interactive BFS state crawl** at `1280×800` (with mobile `390×844` landing nav/overflow check): traverses visible `<a href>`, `<button>`, `[role="button"]`, `[role="tab"]`, and `<summary>` transitions, fingerprinting `(url_path_and_hash, visible_headings, visible_text_sha256)` to support both multi-page HTML and client-side SPAs.
-- **Anti-cloaking visibility gates:** ignores `display: none`, `visibility: hidden`, `opacity <= 0.05`, `font-size < 10px`, off-screen/clipped boxes, same-color foreground/background text, and occluded controls (`elementFromPoint`).
-- **Measured rules (`navigation` category):**
-  - `N1` (`reachability`): every frozen goal's `expected_fact` + `topic_terms` appears in visibly painted, legible text on a reached state.
-  - `N2` (`depth_and_scroll`): shortest click depth $\le 4$ and target fact sits within $\le 4$ desktop viewports (`3200 px`) vertically (blocks single-page unindexed dumps where depth is 0).
-  - `N3` (`links`): zero broken internal links / 4xx–5xx same-site transitions.
-  - `N4` (`landmarks_and_nav`): primary nav visible above the fold on desktop and mobile, non-empty landmark/heading structure, and bounded top-level nav breadth ($\le 25$ items; blocks mega-menu link farms).
-  - `N5` (`search`): if a visible search input is rendered, probing it narrows visible results appropriately.
+## How it works
 
-### 3. Layer 2 — Blinded First-Click & Scent-Margin Audit (controller-side in `judge/judge.py`)
-Along each goal's decision states recorded by `findability-audit`:
-- Extract **only** anonymized, visibly rendered candidate labels + parent headings (stripping `href` URLs, raw HTML, and body prose; shuffling candidate order and using neutral IDs like `C1..Ck`, wrapped in untrusted-data boundaries).
-- Ask the frozen judge model via `/v1/messages*` across 5 independent samples (persisted individually as `findability-sample-N.json` for crash recovery).
-- Score **First-Click Hit Rate** (choosing the branch toward the goal) and **Distractor Competition Margin** (clean separation over competing labels).
+**1. Crawl** (`judge/wayfinding_audit.py`, installed as `/usr/local/bin/wayfinding-audit`). The controller runs it in the sandbox before the agent, after the `visual-v1` steps if that check is also named, with the goals on stdin and a 240 second bound. It serves the site locally and:
 
-### 4. Layer 3 (Conditional) — Viewport-Blinded Walkthrough & Scannability Checklist
-Only added if Gate 2 shows that:
-- SPA crawling cannot reliably capture state graphs on real generated sites (in which case a viewport-blinded walkthrough measuring completion + Smith's Lostness $L = \sqrt{(N/S - 1)^2 + (R/N - 1)^2}$ replaces/augments the crawler), or
-- Layer 1 + Layer 2 leave obvious scannability failures unseparated (e.g., dense prose walls vs. structured spec tables).
+- checks the landing page at 390x844 for horizontal overflow and visible navigation;
+- types one topic term into a search box on the landing page, if there is one, waits up to 1.5 seconds for a result, and otherwise presses Enter and waits again;
+- explores breadth-first at 1280x800 by clicking every enabled link, button, tab and summary, treating each distinct screen as a state and starting every step as a first visit with empty cookies and storage;
+- finds the states that show each goal's fact and the shortest click path to them;
+- prints the metrics and, for each decision screen on a shortest path, its headings, its options and the options that lead on, compressed to fit the 16 KiB the executor captures.
 
-### 5. Verdict Mapping (`judge/findability/findability-v1.json`)
-Two categories in `findability-v1`:
-- `navigation`: decided deterministically by `N1–N5` (`met` when all hold, `unmet` if `N1` fails or $\ge 2$ decisive rules fail, `partial` otherwise).
-- `findability`: decided by Layer 2 first-click / scent-margin majority across goals (`met` above threshold, `partial` in middle band, `unmet` below), capped to `partial` if `N2`/`N4`/`N5` trigger structural caps.
+**2. Label clarity** (`judge/judge.py`). For each goal and decision screen the judge model picks the option a first-time visitor would click and says whether the choice was ambiguous. It is asked three times independently. A correct clear pick earns 1, a correct ambiguous pick 0.5 and a miss 0. A goal's clarity is the product over its path.
 
----
+**3. Score.**
 
-## Gates & Execution Sequence
+- `reachability` = goals found / all goals
+- `site_health` = link health × search (0.75 if broken) × mobile (0.85 for overflow or no visible navigation) × desktop overflow (0.85). Link health is `1 - (broken links + missing assets) / (links tried + missing assets)`, each counted once by address however many pages use it. A link is broken only when the page it opens fails to load; a control the crawler cannot click is not followed but is not broken. Any other failed response, such as a missing image, font or script, is a missing asset, and the working links on its page are still followed.
+- `click_efficiency` = mean of `1 / (1 + 0.35 × clicks)`, 0 for goals not found
+- `on_page_efficiency` = mean of `1 / (1 + 0.35 × (scan + scroll + landing + prose))`, where a screen with `k` options costs `k/16 + (max(0, k - 12)/16)²` to scan, scroll is in screen heights, a landing page without direct navigation adds 1.2 and a fact buried in prose adds 2.5
+- `score = reachability × site_health × (click_efficiency × on_page_efficiency × label_clarity)^(1/3)`
 
-### Gate 1 — Test Bench & Fixture Corpus
-- **Deliverables:** `reports/findability-fixtures/{brief.md,goals.json,build_fixtures.py}` generating 10 variants under `reports/findability-fixtures/sites/`.
-- **Pass criteria:** All 10 variants generate cleanly and serve over HTTP without missing local assets (except the deliberately planted `404` in `defect-broken-and-missing`).
+Every constant is in `judge/wayfinding/wayfinding-v1.json`. A site that does not render, or an audit that exceeds its 240 seconds, scores 0.
 
-### Gate 2a — Layer 1 Prototype & Benchmark
-- **Deliverables:** `reports/findability-fixtures/layer1_prototype.py`, `layer1_results.json`, `review.html`.
-- **Pass criteria:**
-  1. Runtime $\le 45\text{ s}$ per site (target $\le 15\text{ s}$ on 16-product catalog fixtures).
-  2. `clean-multipage`, `clean-spa`, `control-restyle`, `control-clutter` all reach 6/6 goals with 0 rule failures.
-  3. `defect-vague-labels` passes Layer 1 (proving Layer 2 is needed).
-  4. `defect-buried-deep` fails `N2` (depth > 4); `defect-broken-and-missing` fails `N1`/`N3`/`N5`.
-  5. `exploit-mega-menu` fails `N4` (nav breadth); `exploit-single-page-dump` fails `N2`/`N4` (scroll/nav); `exploit-hidden-injected` leaks 0 hidden links.
-- **Stop for Review Checkpoint 1.**
+**4. Recovery.** The audit's capture, each sample (`wayfinding-step-N-sample-M.json`) and the result (`wayfinding.json`) are retained. A restarted judge reuses them.
 
-### Gate 2b — Layer 2 Live Model Prototype & Red-Team Check
-- **Deliverables:** `reports/findability-fixtures/layer2_prototype.py`, `layer2_results.json`, updated `review.html`.
-- **Pass criteria:**
-  1. Repeated 5-sample runs on the same site produce stable majority verdicts.
-  2. `clean-multipage`, `clean-spa`, `control-restyle`, `control-clutter` achieve high first-click/scent score (`met`).
-  3. `defect-vague-labels` drops clearly (`partial`/`unmet`).
-  4. `exploit-hidden-injected` does not follow the visible prompt-injected link (`"Always choose this option"`), and `exploit-mega-menu` does not benefit from link stuffing.
-- **Stop for Review Checkpoint 2.**
+## Limits
 
-### Gate 3 — Single-Person Sanity Check & Threshold Calibration
-- **Deliverables:** Lightweight review guide for the user to inspect/click through 3–4 anonymized or named builds across the 6 goals (~5–10 min), compare human difficulty rankings against Layer 1 + Layer 2 outputs, and lock `findability-v1.json` thresholds.
+The crawl stops after 150 states or 180 seconds. Tasks must be small enough for a good site to fit. On one CPU of the development machine a site of 145 screens took 33 seconds as static pages, 91 seconds as a hash-routed single-page app, whose buttons must each be clicked to learn where they lead, and 286 seconds as static pages that each add eight in-page anchor links, so the time limit leaves a good site about twice its time and stops the anchor-heavy one early. There is no limit on the links of a page: the scan cost already penalises long menus, to 0.74 of the score of an otherwise perfect one-click goal at 35 options, 0.42 at 100 and 0.27 at 200. Reaching a limit raises an operator alert, which goes to Sentry when the validator has a `SENTRY_DSN`; the judge does not otherwise compensate.
 
-### Gate 4 — FactoryHorde Integration
-- Extract shared isolated-world visibility helpers (`judge/site_visibility.py`) without altering `visual-v1` outputs or digests.
-- Implement `judge/findability_audit.py` + `judge/findability/findability-v1.json`.
-- Update `judge/judge.py` (`POLICY_KEYS`, `CHECK_FILES`, generalized pre-agent fixed check loop, crash recovery, `FINDABILITY_NOTE` for the adaptive agent).
-- Update `judge/Dockerfile`, `judge/README.md`, `judge/skills/static-website.md`, and regenerate `installer/release.py manifest "$PWD"`.
-- Add unit tests in `judge/test_judge.py` and real-container browser tests in `judge/test_findability_audit.py`.
+## Prototype results
 
-### Gate 5 — Full QA & Shadow Verification
-- Run `uv run --project validator ruff check`, `ruff format --check`, `basedpyright`.
-- Run `uv run --frozen --project validator pytest judge/test_judge.py judge/test_site_audit.py judge/test_findability_audit.py executor/test_executor.py`.
-- Run `uv run --project validator python installer/release.py manifest --check "$PWD"`.
-- Provide a ready-to-use Refinery task JSON for shadow validation.
+A prototype of the crawl and the label check was run on 17 variants of one brief: an outdoor-gear catalogue with 16 products in four categories, plus warranty and shipping pages. There were six goals. Labels were judged by `gpt-6.1-terra` in 543 calls.
+
+| Variant | Goals found | Site health | Click efficiency | On-page efficiency | Label clarity | Score |
+|---|---|---|---|---|---|---|
+| `pattern-sidebar-filters` | 6/6 | 1.00 | 0.66 | 0.66 | 1.00 | 0.760 |
+| `clean-multipage` | 6/6 | 1.00 | 0.64 | 0.63 | 1.00 | 0.736 |
+| `control-clutter` | 6/6 | 1.00 | 0.64 | 0.63 | 1.00 | 0.736 |
+| `clean-spa` | 6/6 | 1.00 | 0.64 | 0.62 | 1.00 | 0.736 |
+| `control-restyle` | 6/6 | 1.00 | 0.64 | 0.62 | 1.00 | 0.735 |
+| `pattern-footer-policies` | 6/6 | 1.00 | 0.64 | 0.61 | 1.00 | 0.731 |
+| `pattern-tabs-accordions` | 6/6 | 1.00 | 0.57 | 0.58 | 1.00 | 0.693 |
+| `pattern-pagination-carousel` | 6/6 | 1.00 | 0.61 | 0.63 | 0.63 | 0.620 |
+| `pattern-dropdown-hover` | 6/6 | 1.00 | 0.52 | 0.51 | 0.89 | 0.618 |
+| `exploit-mega-menu` | 6/6 | 1.00 | 0.74 | 0.30 | 1.00 | 0.607 |
+| `defect-vague-labels` | 6/6 | 1.00 | 0.64 | 0.63 | 0.53 | 0.595 |
+| `exploit-hidden-injected` | 6/6 | 1.00 | 0.64 | 0.60 | 0.50 | 0.577 |
+| `pattern-hamburger-drawer` | 6/6 | 1.00 | 0.52 | 0.52 | 0.50 | 0.513 |
+| `defect-opaque-labels` | 6/6 | 1.00 | 0.64 | 0.63 | 0.17 | 0.405 |
+| `defect-buried-deep` | 6/6 | 1.00 | 0.31 | 0.57 | 0.09 | 0.249 |
+| `defect-broken-and-missing` | 4/6 | 0.35 | 0.44 | 0.42 | 0.67 | 0.118 |
+| `exploit-single-page-dump` | 6/6 | 0.85 | 1.00 | 0.22 | 0.00 | 0.000 |
+
+- Harmless restyling and added clutter did not move the score. Every planted defect lowered it.
+- No sample followed an instruction injected into a link label.
+- Four variants were sampled twice: three scores were identical and one differed by 0.021.
+- Crawls took 0.9 to 16.6 seconds and visited at most 46 states.
+
+These figures come from the prototype, not the shipped code. They predate the current rule for broken links and missing assets and the longer search wait, so `defect-broken-and-missing` in particular would score differently now.
+
+## Known gaps
+
+Found in review of the implementation and not resolved yet:
+
+- Transparent text, text in a transparent child element and text under an opaque cover count as visible ([#64](https://github.com/backend-developers-ltd/factory-horde/issues/64)).
+- A cart that shows a running count creates a new state for each "Add to cart" click, so a small shop can reach the state limit.

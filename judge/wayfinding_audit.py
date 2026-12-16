@@ -7,6 +7,7 @@ Exit status 0 means the audit ran, whatever it found; any other status is a judg
 
 from __future__ import annotations
 
+import base64
 import functools
 import hashlib
 import http.server
@@ -17,13 +18,14 @@ import re
 import sys
 import threading
 import time
+import zlib
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Protocol, cast
 from urllib.parse import urljoin, urlsplit
 
-from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, Request, Response, sync_playwright
 
 ROUTINE = "wayfinding-v1"
 SUBMISSION = Path("/submission")
@@ -36,7 +38,10 @@ DESKTOP, MOBILE = (
 )
 SKIPPED = {"node_modules"}
 ARGS = ["--font-render-hinting=none", "--disable-lcd-text", "--hide-scrollbars"]
-SUMMARY_LIMIT = 15_000
+# The executor captures 16 KiB of stdout; the judge retains the uncompressed detail in a one-MiB record.
+SUMMARY_LIMIT = 16_000
+DETAIL_LIMIT = 512 * 1024
+DETAIL = ("states", "goal_outcomes")
 
 EXTRACT_TEMPLATE = """(() => {
   const LIMITS = __LIMITS__;
@@ -130,7 +135,7 @@ EXTRACT_TEMPLATE = """(() => {
   for (let idx = 0; idx < allControls.length; idx++) {
     const el = allControls[idx];
     const label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
-    if (!shown(el) || !label) continue;
+    if (!shown(el) || !label || el.matches(':disabled') || el.closest('[aria-disabled="true"]')) continue;
     const r = el.getBoundingClientRect();
     if (r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth) {
       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -210,8 +215,6 @@ EXTRACT_JS = EXTRACT_TEMPLATE.replace("__LIMITS__", json.dumps(LIMITS, sort_keys
 CONTROL_LOCATOR = "a[href], button, [role='button'], [role='tab'], summary"
 SEARCH_LOCATOR = 'input[type="search"], input[name*="search" i], input[id*="search" i], input[placeholder*="search" i]'
 
-type Run = Callable[[str], object]
-
 
 def site_root(root: Path) -> Path | None:
     """The site's directory by the fixed rule: root index.html, else the single shallowest one."""
@@ -239,31 +242,38 @@ class Session(Protocol):
 
     def send(self, method: str, params: dict[str, object] | None = None) -> dict[str, object]: ...
 
+    def detach(self) -> None: ...
 
-def isolated(page: Page) -> Run:
+
+def isolated(page: Page, expression: str) -> object:
     """Evaluate in a JavaScript world of our own, so page scripts cannot redefine DOM queries.
 
     Raises:
         RuntimeError: An expression failed.
     """
+    # Each session is detached after use: sessions left open slow every later page load and hold memory.
     session = cast(Session, page.context.new_cdp_session(page))
-    tree = cast(dict[str, dict[str, dict[str, str]]], session.send("Page.getFrameTree"))
-    frame = tree["frameTree"]["frame"]["id"]
-    world = session.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": ROUTINE})["executionContextId"]
-
-    def run(expression: str) -> object:
+    try:
+        tree = cast(dict[str, dict[str, dict[str, str]]], session.send("Page.getFrameTree"))
+        frame = tree["frameTree"]["frame"]["id"]
+        world = session.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": ROUTINE})
         result = cast(
             dict[str, dict[str, object]],
             session.send(
                 "Runtime.evaluate",
-                {"expression": expression, "contextId": world, "returnByValue": True, "awaitPromise": True},
+                {
+                    "expression": expression,
+                    "contextId": world["executionContextId"],
+                    "returnByValue": True,
+                    "awaitPromise": True,
+                },
             ),
         )
-        if "exceptionDetails" in result:
-            raise RuntimeError(f"Measurement failed: {result['exceptionDetails'].get('text')}")
-        return result["result"].get("value")
-
-    return run
+    finally:
+        session.detach()
+    if "exceptionDetails" in result:
+        raise RuntimeError(f"Measurement failed: {result['exceptionDetails'].get('text')}")
+    return result["result"].get("value")
 
 
 def launch_browser(playwright: Playwright, executable_path: Path | None = None) -> Browser:
@@ -288,17 +298,41 @@ def screen_scan_cost(option_count: int) -> float:
 
 
 def state_fingerprint(info: Mapping[str, object]) -> str:
-    """Deterministic fingerprint of URL route, headings, modal/expanded state, and visible text."""
-    parsed = urlsplit(str(info["url"]))
-    route = parsed.path + (f"#{parsed.fragment}" if parsed.fragment else "")
+    """Deterministic fingerprint of URL path, headings, modal/expanded state, and visible text.
+
+    A fragment alone is no new state: an anchor only scrolls, while a hash-routed view changes the text.
+    """
+    route = urlsplit(str(info["url"])).path
     headings = "|".join(cast(list[str], info["headings"])[:6])
     digest = hashlib.sha256(str(info["visible_text"]).encode("utf-8")).hexdigest()[:16]
     return f"{route}::{headings}::{info.get('modal_open')}::{info.get('expanded_count')}::{digest}"
 
 
-def restore_state(page: Page, state: Mapping[str, object]) -> None:
-    """Return to a state's URL anchor and replay any non-URL DOM transitions."""
-    page.goto(str(state["anchor_url"]), wait_until="load", timeout=8000)
+def open_clean(page: Page, url: str) -> Response | None:
+    """Open a URL with cookies and all site storage cleared."""
+    try:
+        page.evaluate("sessionStorage.clear()")
+    except Error:
+        pass  # the current document has no storage, such as an error page
+    # Leaving the site first keeps its own unload handlers from storing anything again.
+    page.goto("about:blank")
+    session = cast(Session, page.context.new_cdp_session(page))
+    origin = "{0.scheme}://{0.netloc}".format(urlsplit(url))
+    session.send("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
+    # Chromium does not see the sandbox's memory limit, so left alone it collects garbage too late.
+    session.send("HeapProfiler.collectGarbage")
+    session.detach()
+    return page.goto(url, wait_until="load", timeout=8000)
+
+
+def restore_state(page: Page, state: Mapping[str, object]) -> bool:
+    """Return to a state as a first-time visitor: open its URL without stored data and replay its clicks.
+
+    Returns False when its page no longer loads, such as a client-side route the server does not know.
+    """
+    response = open_clean(page, str(state["anchor_url"]))
+    if response is not None and response.status >= 400:
+        return False
     page.wait_for_timeout(25)
     for act_kind, dom_idx in cast(list[tuple[str, int]], state["replay_actions"]):
         locator = page.locator(CONTROL_LOCATOR).nth(dom_idx)
@@ -308,6 +342,7 @@ def restore_state(page: Page, state: Mapping[str, object]) -> None:
         else:
             locator.click(timeout=1500)
         page.wait_for_timeout(30)
+    return True
 
 
 def click_control_and_wait(page: Page, dom_index: int, is_link: bool) -> None:
@@ -324,40 +359,67 @@ def click_control_and_wait(page: Page, dom_index: int, is_link: bool) -> None:
 
 
 def probe_search(page: Page, probe_term: str) -> dict[str, object]:
-    """Type one task topic term into the landing search box if present and check visible filtering."""
-    info = cast(dict[str, object], isolated(page)(EXTRACT_JS))
+    """Search the landing page for one task topic term, as typed and then with Enter, and wait for a visible result."""
+    info = cast(dict[str, object], isolated(page, EXTRACT_JS))
     if not info["has_search"]:
         return {"present": False, "works": None}
     if not probe_term:
         return {"present": True, "works": True}
     before = str(info["visible_text"])
     inp = page.locator(SEARCH_LOCATOR).first
+
+    def shows_result() -> bool:
+        deadline = time.monotonic() + LIMITS["search_wait_ms"] / 1000
+        while time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+            try:
+                after = str(cast(dict[str, object], isolated(page, EXTRACT_JS))["visible_text"])
+            except Error, RuntimeError:
+                continue  # a results page is still opening
+            if after != before and probe_term.lower() in after.lower():
+                return True
+        return False
+
     try:
         inp.fill(probe_term, timeout=1500)
-        page.wait_for_timeout(120)
-        after = str(cast(dict[str, object], isolated(page)(EXTRACT_JS))["visible_text"])
-        return {"present": True, "works": after != before and probe_term.lower() in after.lower()}
+        if shows_result():
+            return {"present": True, "works": True}
+        inp.press("Enter", timeout=1500)
+        return {"present": True, "works": shows_result()}
     except Error:
         return {"present": True, "works": False}
 
 
-def compact_summary(summary: dict[str, object], max_bytes: int = SUMMARY_LIMIT) -> dict[str, object]:
-    """Ensure serialized summary stays strictly under the executor's 16 KiB stdout capture limit."""
-    if len(json.dumps(summary, sort_keys=True).encode("utf-8")) <= max_bytes:
-        return summary
-    states = cast(dict[str, dict[str, object]], summary.get("states", {}))
-    for cap in (60, 40, 25, 15, 8):
-        trimmed: dict[str, dict[str, object]] = {}
-        for sid, data in states.items():
-            cands = cast(list[list[str]], data["candidates"])
-            trimmed[sid] = {
-                "headings": cast(list[str], data["headings"])[:5],
-                "candidates": cands[:cap],
+def printed_summary(summary: Mapping[str, object]) -> str:
+    """Encode the summary for stdout, with the decision screens compressed to fit the executor's 16 KiB capture.
+
+    Screens that still do not fit are left out, which the summary reports as the `output` limit.
+    """
+
+    def encoded(content: Mapping[str, object]) -> str | None:
+        detail = json.dumps({key: content[key] for key in DETAIL}, sort_keys=True).encode()
+        if len(detail) > DETAIL_LIMIT:
+            return None
+        rest = {key: value for key, value in content.items() if key not in DETAIL}
+        line = json.dumps({**rest, "detail": base64.b64encode(zlib.compress(detail, 9)).decode()}, sort_keys=True)
+        return line if len(line) <= SUMMARY_LIMIT else None
+
+    line = encoded(summary)
+    if line is None:
+        # Steps stay, so that the judge scores their missing screens as misses.
+        outcomes: list[dict[str, object]] = [
+            {
+                **goal,
+                "steps": [
+                    {"state_id": step["state_id"], "correct": ()}
+                    for step in cast(list[dict[str, object]], goal["steps"])
+                ],
             }
-        candidate = {**summary, "states": trimmed}
-        if len(json.dumps(candidate, sort_keys=True).encode("utf-8")) <= max_bytes:
-            return candidate
-    return {**summary, "states": {}}
+            for goal in cast(list[dict[str, object]], summary["goal_outcomes"])
+        ]
+        line = encoded({**summary, "states": {}, "goal_outcomes": outcomes, "crawl_limit": "output"})
+    assert line is not None, "a summary without screens always fits"
+    return line
 
 
 def _new_context(browser: Browser, viewport: tuple[int, int]) -> BrowserContext:
@@ -401,8 +463,6 @@ def audit(
     t0 = time.monotonic()
     max_states = int(LIMITS["max_states"])
     max_seconds = float(LIMITS["max_seconds"])
-    max_controls = int(LIMITS["max_controls_per_state"])
-    max_serialized = int(LIMITS["max_serialized_candidates"])
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(root)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -411,9 +471,14 @@ def audit(
 
     states: dict[str, dict[str, object]] = {}
     fp_to_id: dict[str, str] = {}
-    broken_links: list[dict[str, object]] = []
+    # Both keyed by destination URL, or by control when it has none, so a link repeated on every page counts once.
+    broken_links: dict[str, dict[str, object]] = {}
+    checked_links: set[str] = set()
+    # Failed responses other than page loads, keyed by path, so an asset used on every page counts once.
+    broken_assets: dict[str, int] = {}
+    failed_loads: list[str] = []
     edges: list[dict[str, object]] = []
-    edges_checked = 0
+    crawl_limit: str | None = None
     mobile_check: dict[str, object] = {"overflow": False, "nav_above_fold": False}
     search_probe: dict[str, object] = {"present": False, "works": None}
     status = 0
@@ -427,22 +492,32 @@ def audit(
                 m_resp = m_page.goto(start_url, wait_until="load", timeout=8000)
                 if m_resp is not None and m_resp.status == 200:
                     m_page.wait_for_timeout(60)
-                    mobile_check = cast(dict[str, object], isolated(m_page)(MOBILE_NAV_JS))
+                    mobile_check = cast(dict[str, object], isolated(m_page, MOBILE_NAV_JS))
             except Error:
                 pass
             m_ctx.close()
 
             ctx = _new_context(browser, DESKTOP)
             page = ctx.new_page()
-            failed_here: list[str] = []
-            page.on(
-                "response",
-                lambda r: (
-                    failed_here.append(f"{r.status}:{urlsplit(r.url).path[:100]}")
-                    if r.status >= 400 and not r.url.endswith("/favicon.ico")
-                    else None
-                ),
-            )
+
+            def page_load(request: Request) -> bool:
+                return request.is_navigation_request() and request.frame == page.main_frame
+
+            def on_response(response: Response) -> None:
+                if response.status < 400:
+                    return
+                if page_load(response.request):
+                    failed_loads.append(str(response.status))
+                elif not response.url.endswith("/favicon.ico"):
+                    broken_assets.setdefault(urlsplit(response.url).path[:100], response.status)
+
+            def on_request_failed(request: Request) -> None:
+                # An aborted load was superseded or became a download; the page did not fail.
+                if page_load(request) and request.failure != "net::ERR_ABORTED":
+                    failed_loads.append(str(request.failure))
+
+            page.on("response", on_response)
+            page.on("requestfailed", on_request_failed)
             try:
                 resp = page.goto(start_url, wait_until="load", timeout=8000)
                 status = resp.status if resp is not None else 0
@@ -463,10 +538,9 @@ def audit(
                 if terms:
                     probe_term = str(terms[0]).split()[0]
             search_probe = probe_search(page, probe_term)
-            failed_here.clear()
-            page.goto(start_url, wait_until="load", timeout=8000)
+            open_clean(page, start_url)
             page.wait_for_timeout(60)
-            root_info = cast(dict[str, object], isolated(page)(EXTRACT_JS))
+            root_info = cast(dict[str, object], isolated(page, EXTRACT_JS))
             if not str(root_info["visible_text"]).strip() and not cast(list[object], root_info["controls"]):
                 ctx.close()
                 browser.close()
@@ -491,16 +565,22 @@ def audit(
             seen_nav_buttons: dict[tuple[str, str], str] = {}
             seen_menu_toggles: set[str] = set()
 
-            while queue and len(states) < max_states and (time.monotonic() - t0) < max_seconds:
+            def limit_reached() -> str | None:
+                if len(states) >= max_states:
+                    return "states"
+                return "seconds" if time.monotonic() - t0 >= max_seconds else None
+
+            while queue and crawl_limit is None:
                 sid = queue.popleft()
                 st = states[sid]
                 s_info = cast(dict[str, object], st["info"])
                 s_url = str(st["url"])
                 s_depth = cast(int, st["depth"])
-                controls = cast(list[dict[str, object]], s_info["controls"])[:max_controls]
+                controls = cast(list[dict[str, object]], s_info["controls"])
 
                 for ctrl in controls:
-                    if len(states) >= max_states or (time.monotonic() - t0) >= max_seconds:
+                    crawl_limit = limit_reached()
+                    if crawl_limit is not None:
                         break
                     href = str(ctrl["href"])
                     target_url = urljoin(s_url, href) if href else ""
@@ -527,14 +607,18 @@ def audit(
                     if bool(ctrl["is_menu_toggle"]) and str(ctrl["label"]) in seen_menu_toggles and s_depth >= 1:
                         continue
 
-                    failed_here.clear()
-                    restore_state(page, st)
-                    edges_checked += 1
+                    try:
+                        if not restore_state(page, st):
+                            break  # its page fails to load, so none of its controls can be tried
+                    except Error:
+                        continue  # the site does not repeat its own behaviour, so this state cannot be tried further
+                    link = target_url or f"{sid}#{ctrl['dom_index']}"
 
+                    failed_loads.clear()
                     try:
                         click_control_and_wait(page, cast(int, ctrl["dom_index"]), is_link=bool(href))
                         if bool(ctrl["is_menu_toggle"]):
-                            probe_after = cast(dict[str, object], isolated(page)(EXTRACT_JS))
+                            probe_after = cast(dict[str, object], isolated(page, EXTRACT_JS))
                             if state_fingerprint(probe_after) == state_fingerprint(s_info):
                                 loc = page.locator(CONTROL_LOCATOR).nth(cast(int, ctrl["dom_index"]))
                                 loc.hover(timeout=1500)
@@ -544,15 +628,15 @@ def audit(
                                 act_kind = "click"
                         else:
                             act_kind = "click"
-                    except Error as err:
-                        broken_links.append({"from": sid, "label": ctrl["label"], "error": str(err)[:120]})
+                    except Error:
+                        continue  # a control that cannot be clicked is not followed, but is no broken link
+
+                    checked_links.add(link)
+                    if failed_loads:
+                        broken_links.setdefault(link, {"from": sid, "label": ctrl["label"], "load": failed_loads[0]})
                         continue
 
-                    if failed_here:
-                        broken_links.append({"from": sid, "label": ctrl["label"], "responses": list(failed_here)})
-                        continue
-
-                    child_info = cast(dict[str, object], isolated(page)(EXTRACT_JS))
+                    child_info = cast(dict[str, object], isolated(page, EXTRACT_JS))
                     child_fp = state_fingerprint(child_info)
                     if child_fp in fp_to_id:
                         target_id = fp_to_id[child_fp]
@@ -700,7 +784,7 @@ def audit(
             if cur not in referenced_states:
                 referenced_states[cur] = {
                     "headings": cast(list[str], st_info["headings"]),
-                    "candidates": deduped[:max_serialized],
+                    "candidates": deduped,
                 }
             correct = sorted({(str(e["label"]), str(e["parent_heading"])) for e in advancing})
             steps.append({"state_id": cur, "correct": [[lbl, ph] for lbl, ph in correct]})
@@ -736,7 +820,8 @@ def audit(
     goal_count = max(len(goal_outcomes), 1)
     reached = [o for o in goal_outcomes if o["reachable"]]
     reachability = len(reached) / goal_count if goal_outcomes else 1.0
-    link_health = 1.0 if not broken_links else max(0.0, 1.0 - len(broken_links) / max(edges_checked, 1))
+    broken = len(broken_links) + len(broken_assets)
+    link_health = 1.0 - broken / max(len(checked_links) + len(broken_assets), 1)
     search_mult = (
         1.0 if (not search_probe["present"] or bool(search_probe["works"])) else LIMITS["broken_search_multiplier"]
     )
@@ -763,9 +848,11 @@ def audit(
         status=200,
         rendered=True,
         states_crawled=len(states),
+        crawl_limit=crawl_limit,
         edges_discovered=len(edges),
         landing_hidden_menu=landing_hidden_menu,
         broken_link_count=len(broken_links),
+        broken_asset_count=len(broken_assets),
         search_probe=search_probe,
         mobile_check=mobile_check,
         metrics={
@@ -777,16 +864,24 @@ def audit(
         states=referenced_states,
         goal_outcomes=goal_outcomes,
     )
-    compact = compact_summary(summary)
-    (output / "audit.json").write_text(json.dumps({"summary": compact, "broken_links": broken_links}, sort_keys=True))
-    return compact
+    (output / "audit.json").write_text(
+        json.dumps(
+            {
+                "summary": summary,
+                "broken_links": list(broken_links.values()),
+                "broken_assets": [{"url": url, "status": code} for url, code in broken_assets.items()],
+            },
+            sort_keys=True,
+        )
+    )
+    return summary
 
 
 def main() -> int:
     """CLI entrypoint reading frozen wayfinding goals from stdin and printing JSON summary."""
     raw = sys.stdin.read().strip()
     goals = cast(list[dict[str, object]], json.loads(raw)) if raw else []
-    print(json.dumps(audit(SUBMISSION, goals, OUTPUT), sort_keys=True))
+    print(printed_summary(audit(SUBMISSION, goals, OUTPUT)))
     return 0
 
 

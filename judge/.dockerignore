@@ -1,7 +1,6 @@
-*
-!judge.py
-!Dockerfile
-!skills/
-!skills/*.md
-!site_audit.py
-!visual/
+# The Dockerfile names what it copies; this only keeps caches, tests and documentation out of the build context.
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+test_*.py
+README.md

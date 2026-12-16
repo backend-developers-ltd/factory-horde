@@ -16,7 +16,7 @@ from typing import cast
 import pytest
 from testpath import MockCommand
 
-from . import judge
+from . import judge, wayfinding_audit
 from .judge import ReviewError, RunnerChannel, Screenshot, call_model, evaluate
 
 FIXTURES = Path(__file__).resolve().parents[1] / "spec/fixtures/protocol-v1"
@@ -1576,7 +1576,11 @@ def wayfinding_runner(directories: Directories, wf_audit: dict[str, object], exi
 
     def run(command: dict[str, object]) -> dict[str, object]:
         if command.get("argv") == judge.WAYFINDING_ARGV:
-            return {**capture(command["id"]), "exit_code": exit_code, "stdout": json.dumps(wf_audit)}
+            return {
+                **capture(command["id"]),
+                "exit_code": exit_code,
+                "stdout": wayfinding_audit.printed_summary(wf_audit),
+            }
         return base.respond(command)
 
     return FakeRunner(directories[2].parent / "runner", run)
@@ -1752,6 +1756,7 @@ def test_wayfinding_check_grades_with_visual_and_recovers_cleanly(directories: D
     report = load(directories[2] / "report.json")
     cats = cast(dict[str, float], report["categories"])
     assert cats == {"task-requirements": 1.0, "visual-v1": 1.0, "wayfinding-v1": wf_record["score"]}
+    assert "alert" not in report
     assert report["score"] == pytest.approx((1.0 + 1.0 + 2.0 * cast(float, wf_record["score"])) / 4.0)
     # Replay without report.json re-verifies retained wayfinding.json with zero model/sandbox calls
     (directories[2] / "report.json").unlink()
@@ -1760,6 +1765,30 @@ def test_wayfinding_check_grades_with_visual_and_recovers_cleanly(directories: D
     assert run_judge(directories, again_model, again_sandbox) == 0
     assert again_model.calls == [] and again_sandbox.requests == []
     assert load(directories[2] / "report.json") == report
+
+
+def test_wayfinding_crawl_limit_raises_an_operator_alert(directories: Directories) -> None:
+    policy(
+        directories[0],
+        ["Shows specs"],
+        extra={"check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": WF_GOALS},
+    )
+    picks = {str(goal["goal"]): label for goal, label in zip(WF_GOALS, ("Lighting", "Warranty"), strict=True)}
+    sandbox = wayfinding_runner(directories, {**WF_AUDIT, "states_crawled": 150, "crawl_limit": "states"})
+    model = wayfinding_model(
+        picks, False, decision(), decision("finish", requirements=[{**HOURS, "check_ids": ["step-2"]}])
+    )
+    assert run_judge(directories, model, sandbox) == 0
+    report = load(directories[2] / "report.json")
+    assert report["alert"] == (
+        "wayfinding-v1 crawl reached its states limit after 150 states; goals it could not cover score 0"
+    )
+    assert report["score"] is not None
+    # A report rebuilt from retained evidence keeps the alert, and a rerun accepts the report that carries it.
+    (directories[2] / "report.json").unlink()
+    assert run_judge(directories, FakeModel(), sandbox) == 0
+    assert load(directories[2] / "report.json") == report
+    assert run_judge(directories, FakeModel(), sandbox) == 0
 
 
 def test_wayfinding_only_recovers_mid_sampling_without_repeating_audit(directories: Directories) -> None:

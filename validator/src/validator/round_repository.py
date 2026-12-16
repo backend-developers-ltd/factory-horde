@@ -6,7 +6,6 @@ from pathlib import Path
 
 from validator.record_files import RecordConflictError, RecordFiles, RecordFormatError, decode_record
 from validator.records import (
-    EvaluationPolicy,
     InputManifest,
     JobIdentity,
     JobRequest,
@@ -74,11 +73,8 @@ class RoundRepository:
                 request = request_for(plan, member, "factory")
                 task = plan.task_for(member)
                 task_content = task.specification.encode() if task else content
-                policy = task.evaluation if task else plan.evaluation
                 self.files.write_bytes(f"{request.input_dir}/specification.md", task_content, immutable=True)
                 self.files.publish(f"{request.input_dir}/task.json", self._manifest(plan, request))
-                if policy is not None:
-                    self.files.publish(f"{request.input_dir}/evaluation.json", policy)
                 self.files.mkdir(request.output_dir)
                 self.files.mkdir(str(request_for(plan, member, "judge").report_dir))
             for control in ("requests", "stops", "statuses"):
@@ -163,14 +159,13 @@ class RoundRepository:
             manifest = self.files.read(f"{request.input_dir}/task.json", InputManifest)
             if manifest != self._manifest(plan, request):
                 raise RecordConflictError("task manifest differs from its frozen cohort")
-            if (
-                policy is not None
-                and self.files.read(f"{request.input_dir}/evaluation.json", EvaluationPolicy) != policy
-            ):
-                raise RecordConflictError("evaluation criteria differ from the frozen round")
             self.files.list_names(request.output_dir)
             if request.report_dir is not None:
                 self.files.list_names(request.report_dir)
+            # The factory mounts the same input directory, so how it is scored appears there only for the judge,
+            # whose request the coordinator publishes once the factory is confirmed stopped.
+            if request.kind == "judge" and policy is not None:
+                self.files.publish(f"{request.input_dir}/evaluation.json", policy)
             self.files.publish(f"control/requests/{request.job_id}.json", request)
 
     def requests(self) -> tuple[JobRequest, ...]:

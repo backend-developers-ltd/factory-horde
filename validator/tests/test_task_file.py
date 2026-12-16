@@ -1,7 +1,7 @@
 """Admission freezes operator task files before discovery and survives replacement."""
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -10,7 +10,7 @@ import structlog.testing
 from nexus.v1 import Hotkey
 
 from validator.coordinator import RoundCoordinator, Schedule
-from validator.records import EvaluationPolicy, RoundPlan, request_for
+from validator.records import EvaluationPolicy, JobRequest, RoundPlan, request_for
 from validator.result_repository import ResultRepository
 from validator.result_store import FileTaskResultStore
 from validator.round_repository import RoundRepository
@@ -87,10 +87,39 @@ def test_scoring_fields_are_frozen_verbatim(tmp_path: Path) -> None:
     for member in plan.cohort:
         task = plan.task_for(member)
         assert task is not None
-        evaluation = json.loads(
-            fixture.repository.files.read_bytes(f"{request_for(plan, member, 'factory').input_dir}/evaluation.json")
-        )
-        assert evaluation.get("weights") == ([3, 1] if task.filename == "weighted.json" else None)
+        assert task.evaluation.model_dump().get("weights") == ([3, 1] if task.filename == "weighted.json" else None)
+
+
+def test_factories_never_see_how_they_are_scored(tmp_path: Path) -> None:
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    (tmp_path / "data").mkdir()
+    goal = {"id": "runtime", "goal": "Find it.", "expected_fact": "14 hours", "topic_terms": ["TrailPro"]}
+    scoring = {"requirements": ["Shows specs"], "check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": [goal]}
+    (tasks / "shop.json").write_text(json.dumps({"specification": "Build a shop.", **scoring}))
+    fixture = Fixture(ResultRepository(RoundRepository(tmp_path / "data"), "review", JUDGE), count=1)
+    files = fixture.repository.files
+
+    def tick(now: datetime) -> None:
+        # A fresh coordinator each time, as after a restart.
+        coordinator = RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery, task_directory=tasks)
+        assert not coordinator.tick(now, BEAT).errors
+
+    tick(START)
+    plan = fixture.repository.rounds.rounds()[0].plan
+    factory, judge = (request_for(plan, plan.cohort[0], kind) for kind in ("factory", "judge"))
+    mounted = files.root / factory.input_dir
+    assert files.read(f"control/requests/{factory.job_id}.json", JobRequest) == factory
+    assert sorted(path.name for path in mounted.iterdir()) == ["specification.md", "task.json"]
+    assert b"14 hours" not in b"".join(path.read_bytes() for path in mounted.iterdir())
+    # Still hidden while the factory has not confirmed its stop, even once evaluation may start.
+    tick(plan.deadlines.evaluation_start)
+    assert not (mounted / "evaluation.json").exists()
+    fixture.status(factory)
+    tick(plan.deadlines.evaluation_start + timedelta(seconds=1))
+    assert files.read(f"control/requests/{judge.job_id}.json", JobRequest) == judge
+    policy = files.read(f"{judge.input_dir}/evaluation.json", EvaluationPolicy)
+    assert policy == plan.tasks[0].evaluation and policy.model_dump()["wayfinding_goals"] == [goal]
 
 
 def test_task_replacement_changes_only_next_round(tmp_path: Path) -> None:
@@ -220,10 +249,6 @@ def _admit(tmp_path: Path, task: dict[str, object]) -> RoundPlan:
     fixture = Fixture(ResultRepository(RoundRepository(tmp_path / "data")))
     RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery, task_directory=tasks).tick(START, BEAT)
     plan = fixture.repository.rounds.rounds()[0].plan
-    evaluation = fixture.repository.files.read_bytes(
-        f"{request_for(plan, plan.cohort[0], 'factory').input_dir}/evaluation.json"
-    )
-    assert plan.tasks[0].evaluation == EvaluationPolicy.model_validate_json(evaluation)
     return plan
 
 

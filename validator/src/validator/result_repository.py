@@ -228,7 +228,16 @@ class ResultRepository:
                 failure=failure,
                 submission_rejected=submission_rejected,
             )
+            alert = self.rounds.report(request).alert if accepted is not None else None
             self.files.publish(self.result_path(request), result)
+            if alert is not None:
+                _logger.error(
+                    "judge_alert",
+                    job_id=str(request.job_id),
+                    round_id=str(request.round_id),
+                    miner_hotkey=request.miner_hotkey,
+                    alert=alert,
+                )
             if request.kind == "judge" and accepted is None and not submission_rejected:
                 _logger.error(
                     "judge_evaluation_unavailable",
