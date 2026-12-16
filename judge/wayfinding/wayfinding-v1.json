@@ -1,0 +1,36 @@
+{
+  "check": "wayfinding-v1",
+  "scoring": "numeric",
+  "samples": 3,
+  "viewports": {
+    "desktop": [1280, 800],
+    "mobile": [390, 844]
+  },
+  "limits": {
+    "max_states": 65,
+    "max_seconds": 45,
+    "max_controls_per_state": 35,
+    "max_serialized_candidates": 100,
+    "max_label_chars": 100,
+    "max_heading_chars": 60,
+    "min_font_px": 10,
+    "min_color_distance": 35,
+    "structured_max_chars": 280,
+    "click_slope": 0.35,
+    "on_page_slope": 0.35,
+    "scan_divisor": 16,
+    "scan_overload_start": 12,
+    "landing_hidden_menu_friction": 1.2,
+    "prose_wall_friction": 2.5,
+    "broken_search_multiplier": 0.75,
+    "overflow_multiplier": 0.85,
+    "ambiguous_hit_points": 0.5
+  },
+  "categories": [
+    {
+      "name": "wayfinding-v1",
+      "criterion": "Visitors can reach every target fact with low click, scan and scroll effort and clear navigation labels.",
+      "decided_by": "wayfinding"
+    }
+  ]
+}

@@ -1514,3 +1514,336 @@ def test_report_exit_code_rejects_invalid_category_names(directories: Directorie
     }
     with pytest.raises(ValueError, match="Invalid existing report categories"):
         judge.report_exit_code(report, identity)
+
+
+WF_GOALS: list[dict[str, object]] = [
+    {
+        "id": "headlamp-runtime",
+        "goal": "Find the medium-mode runtime of the TrailPro 600.",
+        "expected_fact": "14 hours",
+        "topic_terms": ["TrailPro 600"],
+    },
+    {
+        "id": "warranty-duration",
+        "goal": "Check how long manufacturing defects are covered.",
+        "expected_fact": "5 years",
+        "topic_terms": ["warranty"],
+    },
+]
+
+WF_AUDIT: dict[str, object] = {
+    "routine": "wayfinding-v1",
+    "site": "index.html",
+    "rendered": True,
+    "metrics": {"reachability": 1.0, "site_health": 1.0, "click_efficiency": 0.68, "on_page_efficiency": 0.65},
+    "states": {
+        "S0": {"headings": ["Northwind Trail Co."], "candidates": [["Lighting", ""], ["Warranty", ""], ["Packs", ""]]},
+        "S1": {"headings": ["Lighting"], "candidates": [["TrailPro 600", "TrailPro 600"], ["LumaBeam", "LumaBeam"]]},
+    },
+    "goal_outcomes": [
+        {
+            "id": "headlamp-runtime",
+            "reachable": True,
+            "min_depth": 2,
+            "scroll_vp": 0.4,
+            "options_scanned": 5,
+            "structured": True,
+            "click_efficiency": 0.5882,
+            "on_page_efficiency": 0.62,
+            "steps": [
+                {"state_id": "S0", "correct": [["Lighting", ""]]},
+                {"state_id": "S1", "correct": [["TrailPro 600", "TrailPro 600"]]},
+            ],
+        },
+        {
+            "id": "warranty-duration",
+            "reachable": True,
+            "min_depth": 1,
+            "scroll_vp": 0.25,
+            "options_scanned": 3,
+            "structured": True,
+            "click_efficiency": 0.7407,
+            "on_page_efficiency": 0.68,
+            "steps": [{"state_id": "S0", "correct": [["Warranty", ""]]}],
+        },
+    ],
+}
+
+
+def wayfinding_runner(directories: Directories, wf_audit: dict[str, object], exit_code: int = 0) -> FakeRunner:
+    """Answer both visual-v1 and wayfinding-v1 fixed steps."""
+    base = audit_runner(directories, RENDERED)
+
+    def run(command: dict[str, object]) -> dict[str, object]:
+        if command.get("argv") == judge.WAYFINDING_ARGV:
+            return {**capture(command["id"]), "exit_code": exit_code, "stdout": json.dumps(wf_audit)}
+        return base.respond(command)
+
+    return FakeRunner(directories[2].parent / "runner", run)
+
+
+def wayfinding_model(picks: dict[str, str], ambiguous: bool = False, *tail: object) -> Callable[..., object]:
+    """Respond to 1-goal-1-state wayfinding prompts by matching the chosen option label, then delegate to tail."""
+    rest = list(tail)
+
+    def call(instructions: str, data: str, model: str = "sonnet", shots: object = (), schema: object = None) -> object:
+        if schema == judge.WAYFINDING_STEP_SCHEMA:
+            body = data.split("\n", 2)[1]
+            payload = cast(dict[str, object], json.loads(body))
+            goal_text = str(payload["visitor_goal"])
+            opts = cast(list[dict[str, object]], payload["options"])
+            labels = {str(o["label"]): str(o["option_id"]) for o in opts}
+            chosen = labels["TrailPro 600"] if "TrailPro 600" in labels else labels[picks[goal_text]]
+            return {
+                "structured_output": {"first_choice": chosen, "ambiguous": ambiguous},
+                "modelUsage": {"claude-test-1": {}},
+            }
+        item = rest.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    return call
+
+
+def test_validate_task_cli_supports_wayfinding_v1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    task_file = tmp_path / "wf.json"
+    task_file.write_text(
+        json.dumps(
+            {
+                "specification": "Build a catalog site.",
+                "requirements": ["Shows specs"],
+                "check_weight": {"task-requirements": 2, "visual-v1": 1, "wayfinding-v1": 3},
+                "wayfinding_goals": WF_GOALS,
+            }
+        )
+    )
+    assert judge.main(["--validate-task", str(task_file)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["categories"] == {"task-requirements": 2, "visual-v1": 1, "wayfinding-v1": 3}
+
+
+def test_multi_check_policy_orders_criteria_and_categories(directories: Directories) -> None:
+    policy(
+        directories[0],
+        ["Shows specs"],
+        extra={"check_weight": {"wayfinding-v1": 3, "visual-v1": 2}, "wayfinding_goals": WF_GOALS},
+    )
+    frozen = judge.evaluation_policy(directories[0], b"")
+    assert frozen.checks == ("visual-v1", "wayfinding-v1")
+    assert [(c.name, c.check, c.weight, c.ids) for c in frozen.categories] == [
+        ("task-requirements", None, 1, (1,)),
+        ("visual-v1", "visual-v1", 2, (2, 3, 4, 5)),
+        ("wayfinding-v1", "wayfinding-v1", 3, (6,)),
+    ]
+
+
+INVALID_WAYFINDING_TASKS: list[dict[str, object]] = [
+    {"specification": "ok", "requirements": ["a"], "check_weight": {"wayfinding-v1": 1}},
+    {"specification": "ok", "requirements": ["a"], "wayfinding_goals": WF_GOALS},
+    {"specification": "ok", "requirements": ["a"], "check_weight": {"visual-v1": 1}, "wayfinding_goals": WF_GOALS},
+    {"specification": "ok", "requirements": ["a"], "check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": []},
+    {
+        "specification": "ok",
+        "requirements": ["a"],
+        "check_weight": {"wayfinding-v1": 1},
+        "wayfinding_goals": [{**WF_GOALS[0], "id": "Bad_Id"}],
+    },
+    {
+        "specification": "ok",
+        "requirements": ["a"],
+        "check_weight": {"wayfinding-v1": 1},
+        "wayfinding_goals": [WF_GOALS[0], WF_GOALS[0]],
+    },
+    {
+        "specification": "ok",
+        "requirements": ["a"],
+        "check_weight": {"wayfinding-v1": 1},
+        "wayfinding_goals": [{**WF_GOALS[0], "topic_terms": []}],
+    },
+]
+
+
+@pytest.mark.parametrize("task", INVALID_WAYFINDING_TASKS)
+def test_validate_task_cli_rejects_invalid_wayfinding_tasks(tmp_path: Path, task: dict[str, object]) -> None:
+    path = tmp_path / "bad_wf.json"
+    path.write_text(json.dumps(task))
+    assert judge.main(["--validate-task", str(path)]) == 1
+
+
+def test_compute_wayfinding_score_handles_clear_ambiguous_misses_and_unrendered() -> None:
+    goals = judge.parse_wayfinding_goals(WF_GOALS)
+    k0 = judge.wayfinding_step_key(
+        goals[0].goal, ["Northwind Trail Co."], [["Lighting", ""], ["Warranty", ""], ["Packs", ""]]
+    )
+    k1 = judge.wayfinding_step_key(
+        goals[0].goal, ["Lighting"], [["TrailPro 600", "TrailPro 600"], ["LumaBeam", "LumaBeam"]]
+    )
+    k2 = judge.wayfinding_step_key(
+        goals[1].goal, ["Northwind Trail Co."], [["Lighting", ""], ["Warranty", ""], ["Packs", ""]]
+    )
+
+    clear_samples = {
+        k0: [{"first": ["Lighting", ""], "ambiguous": False}] * 3,
+        k1: [{"first": ["TrailPro 600", "TrailPro 600"], "ambiguous": False}] * 3,
+        k2: [{"first": ["Warranty", ""], "ambiguous": False}] * 3,
+    }
+    clear = judge.compute_wayfinding_score(WF_AUDIT, goals, clear_samples)
+    assert clear["label_clarity"] == 1.0
+    assert clear["verdict"] == "met"
+    assert cast(float, clear["score"]) > 0.7
+
+    ambig_samples = {
+        k0: [{"first": ["Lighting", ""], "ambiguous": True}] * 3,
+        k1: [{"first": ["TrailPro 600", "TrailPro 600"], "ambiguous": False}] * 3,
+        k2: [{"first": ["Warranty", ""], "ambiguous": True}] * 3,
+    }
+    ambig = judge.compute_wayfinding_score(WF_AUDIT, goals, ambig_samples)
+    assert ambig["label_clarity"] == 0.5
+    assert cast(float, ambig["score"]) < cast(float, clear["score"])
+
+    miss_samples = {
+        k0: [{"first": ["Packs", ""], "ambiguous": True}] * 3,
+        k1: [{"first": ["LumaBeam", "LumaBeam"], "ambiguous": True}] * 3,
+        k2: [{"first": ["Packs", ""], "ambiguous": True}] * 3,
+    }
+    miss = judge.compute_wayfinding_score(WF_AUDIT, goals, miss_samples)
+    assert miss["label_clarity"] == 0.0 and miss["score"] == 0.0 and miss["verdict"] == "unmet"
+
+    absent = judge.compute_wayfinding_score(
+        {
+            "routine": "wayfinding-v1",
+            "rendered": False,
+            "metrics": WF_AUDIT["metrics"],
+            "states": {},
+            "goal_outcomes": [],
+        },
+        goals,
+        {},
+    )
+    assert absent["score"] == 0.0 and absent["verdict"] == "unmet"
+
+
+def test_wayfinding_check_grades_with_visual_and_recovers_cleanly(directories: Directories) -> None:
+    policy(
+        directories[0],
+        ["Shows specs"],
+        extra={
+            "check_weight": {"task-requirements": 1, "visual-v1": 1, "wayfinding-v1": 2},
+            "wayfinding_goals": WF_GOALS,
+        },
+    )
+    picks = {
+        "Find the medium-mode runtime of the TrailPro 600.": "Lighting",
+        "Check how long manufacturing defects are covered.": "Warranty",
+    }
+    sandbox = wayfinding_runner(directories, WF_AUDIT)
+    model = wayfinding_model(
+        picks,
+        False,
+        *[answers()] * 5,
+        decision(),
+        decision("finish", requirements=[{**HOURS, "check_ids": ["step-6"]}]),
+    )
+    assert run_judge(directories, model, sandbox) == 0
+    wf_record = load(directories[2] / "wayfinding.json")
+    assert wf_record["label_clarity"] == 1.0
+    assert (directories[2] / "wayfinding-step-1-sample-1.json").exists()
+    report = load(directories[2] / "report.json")
+    cats = cast(dict[str, float], report["categories"])
+    assert cats == {"task-requirements": 1.0, "visual-v1": 1.0, "wayfinding-v1": wf_record["score"]}
+    assert report["score"] == pytest.approx((1.0 + 1.0 + 2.0 * cast(float, wf_record["score"])) / 4.0)
+    # Replay without report.json re-verifies retained wayfinding.json with zero model/sandbox calls
+    (directories[2] / "report.json").unlink()
+    again_model = FakeModel()
+    again_sandbox = wayfinding_runner(directories, WF_AUDIT)
+    assert run_judge(directories, again_model, again_sandbox) == 0
+    assert again_model.calls == [] and again_sandbox.requests == []
+    assert load(directories[2] / "report.json") == report
+
+
+def test_wayfinding_only_recovers_mid_sampling_without_repeating_audit(directories: Directories) -> None:
+    policy(
+        directories[0],
+        ["Shows specs"],
+        extra={"check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": WF_GOALS},
+    )
+    picks = {
+        "Find the medium-mode runtime of the TrailPro 600.": "Lighting",
+        "Check how long manufacturing defects are covered.": "Warranty",
+    }
+    sandbox = wayfinding_runner(directories, WF_AUDIT)
+    calls_before_crash = 0
+
+    def flaky_call(
+        instructions: str, data: str, model: str = "sonnet", shots: object = (), schema: object = None
+    ) -> object:
+        nonlocal calls_before_crash
+        calls_before_crash += 1
+        if calls_before_crash == 4:
+            raise OSError("interrupted mid-sampling")
+        return wayfinding_model(picks)(instructions, data, model, shots, schema)
+
+    with pytest.raises(OSError, match="interrupted"):
+        run_judge(directories, flaky_call, sandbox)
+    assert (directories[2] / "wayfinding-step-1-sample-3.json").exists()
+    assert not (directories[2] / "wayfinding.json").exists()
+
+    resumed_model = wayfinding_model(
+        picks,
+        False,
+        decision(),
+        decision("finish", requirements=[{**HOURS, "check_ids": ["step-2"]}]),
+    )
+    assert run_judge(directories, resumed_model, sandbox) == 0
+    # Step 1 (wayfinding-audit) was not re-run; only step-2 (the agent's command) executed on resume.
+    assert [index for _, index in sandbox.requests] == [1, 2]
+    wf_record = load(directories[2] / "wayfinding.json")
+    assert wf_record["label_clarity"] == 1.0
+    assert load(directories[2] / "report.json")["categories"] == {
+        "task-requirements": 1.0,
+        "wayfinding-v1": wf_record["score"],
+    }
+
+
+def test_wayfinding_audit_timeout_zeros_wayfinding_without_failing_visual(directories: Directories) -> None:
+    policy(
+        directories[0],
+        ["Shows specs"],
+        extra={
+            "check_weight": {"task-requirements": 1, "visual-v1": 1, "wayfinding-v1": 2},
+            "wayfinding_goals": WF_GOALS,
+        },
+    )
+    sandbox = wayfinding_runner(directories, WF_AUDIT, exit_code=124)
+    model = FakeModel(
+        *[answers()] * 5,
+        decision(),
+        decision("finish", requirements=[{**HOURS, "check_ids": ["step-6"]}]),
+    )
+    assert run_judge(directories, model, sandbox) == 0
+    report = load(directories[2] / "report.json")
+    assert report["categories"] == {"task-requirements": 1.0, "visual-v1": 1.0, "wayfinding-v1": 0.0}
+    assert report["score"] == pytest.approx(0.5)
+
+
+def test_wayfinding_fixture_mode_validates_goals(directories: Directories, tmp_path: Path) -> None:
+    out_ok = tmp_path / "ok"
+    out_ok.mkdir()
+    dirs_ok: Directories = (directories[0], directories[1], out_ok)
+    policy(
+        dirs_ok[0],
+        ["Shows specs"],
+        "fixture",
+        extra={"check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": WF_GOALS},
+    )
+    assert run_judge(dirs_ok, FakeModel()) == 0
+    ok_report = load(out_ok / "report.json")
+    assert ok_report.get("failure") is None and "categories" not in ok_report
+
+    out_bad = tmp_path / "bad"
+    out_bad.mkdir()
+    dirs_bad: Directories = (directories[0], directories[1], out_bad)
+    policy(dirs_bad[0], ["Shows specs"], "fixture", extra={"check_weight": {"wayfinding-v1": 1}})
+    assert run_judge(dirs_bad, FakeModel()) == 75
+    assert "wayfinding-v1 check requires wayfinding_goals" in cast(str, load(out_bad / "report.json")["failure"])
