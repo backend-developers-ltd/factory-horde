@@ -79,6 +79,10 @@ WAYFINDING_NOTE = """Criteria of the task's wayfinding-v1 check are graded by a 
 absent from criteria.json: never assess wayfinding for them. Its audit step appears in your earlier history; the \
 audit's server has stopped, so start your own to exercise the site.
 """
+SITE_CHECK_NOTE = """Use Playwright to exercise each requested behavioral case, including distinct input sizes. \
+Reading code alone cannot establish whether an interaction works or fails. If a verdict relies on source, \
+the controller may ask you to check again. Keep source evidence only for requirements about source or documentation.
+"""
 MANIFEST_FIELDS = {
     "protocol_version",
     "round_id",
@@ -186,7 +190,9 @@ incomplete functionality, unmet=demonstrated missing/broken functionality. Cite 
 and explain the observed results. Source/documentation criteria may use evidence=source, but cite the command \
 that read the relevant files. Behavioral criteria require evidence=observed. Behavior that fails, crashes \
 or hangs in your tests is unmet; a hang counts as a defect once you reproduced it with a bounded command. \
-Before giving up on coverage, attempt useful further checks.
+Exercise each requested case before finishing. If a finish returns missing_evidence, check the listed \
+criteria, retrieve earlier observations as needed and resubmit the complete assessment. Cite only actual \
+supporting checks. Feedback itself is never evidence. A skipped check is not a harness failure.
 
 If the project cannot be started or exercised AT ALL in this sandbox (unsupported language or toolchain, \
 required dependencies that are not bundled, no runnable entry point), return kind reject with the concrete \
@@ -244,6 +250,7 @@ NOT_SENT: dict[str, object] = {
     "stderr_truncated": False,
 }
 NOT_SENT_LIMIT = 3
+FINISH_ATTEMPTS = 3
 # Decision kinds that run through the executor's sandbox and receive a capture.
 SANDBOX = ("command", "install", "view")
 IMAGE_FIELDS = {"sha256", "bytes", "width", "height", "media_type"}
@@ -550,16 +557,24 @@ def as_object(value: object) -> dict[str, object]:
     return cast(dict[str, object], value)
 
 
-def parse_requirements(items: object, criteria: Sequence[str], ids: Sequence[int] | None = None) -> list[Requirement]:
-    """Validate the reply instead of trusting the requested schema; ids names the criteria it must cover.
+def validate_requirements(
+    items: object,
+    criteria: Sequence[str],
+    ids: Sequence[int] | None = None,
+    *,
+    allow_unassessed: bool = False,
+    require_evidence: bool = False,
+) -> list[dict[str, object]]:
+    """Validate frozen requirement verdicts structurally; ids names the criteria they must cover.
 
     Raises:
-        ReviewError: The reply has no usable requirement list.
+        ReviewError: The requirement list is missing, incomplete, or malformed.
     """
     expected = list(range(1, len(criteria) + 1)) if ids is None else list(ids)
     if not isinstance(items, list) or len(cast(list[object], items)) != len(expected):
         raise ReviewError("Expected exactly one verdict per frozen criterion")
-    requirements: dict[int, Requirement] = {}
+    allowed = (*VERDICT_POINTS, "unassessed") if allow_unassessed else tuple(VERDICT_POINTS)
+    by_id: dict[int, dict[str, object]] = {}
     for item in cast(list[object], items):
         fields = as_object(item)
         index, verdict, reason = (
@@ -567,16 +582,42 @@ def parse_requirements(items: object, criteria: Sequence[str], ids: Sequence[int
             fields.get("verdict"),
             fields.get("reason"),
         )
-        if type(index) is not int or index not in expected or index in requirements:
+        if type(index) is not int or index not in expected or index in by_id:
             raise ReviewError("Unknown or repeated criterion id")
         if not isinstance(reason, str) or not reason.strip():
             raise ReviewError("Missing verdict reason")
         if len(reason) > REASON_LIMIT:
             raise ReviewError(f"Verdict reason exceeds {REASON_LIMIT} characters")
-        if not isinstance(verdict, str) or verdict not in VERDICT_POINTS:
+        if not isinstance(verdict, str) or verdict not in allowed:
             raise ReviewError("Unknown verdict")
-        requirements[index] = Requirement(index, criteria[index - 1], cast(Verdict, verdict), reason.strip())
-    return [requirements[index] for index in expected]
+        if require_evidence:
+            evidence, references = fields.get("evidence"), fields.get("check_ids")
+            if evidence not in ("observed", "source", "insufficient"):
+                raise ReviewError("Invalid verdict evidence")
+            if not isinstance(references, list) or any(
+                not isinstance(ref, str) for ref in cast(list[object], references)
+            ):
+                raise ReviewError("Invalid verdict check_ids")
+        by_id[index] = fields
+    return [by_id[index] for index in expected]
+
+
+def parse_requirements(items: object, criteria: Sequence[str], ids: Sequence[int] | None = None) -> list[Requirement]:
+    """Validate the reply instead of trusting the requested schema; ids names the criteria it must cover.
+
+    Raises:
+        ReviewError: The reply has no usable requirement list.
+    """
+    ordered = validate_requirements(items, criteria, ids)
+    return [
+        Requirement(
+            cast(int, fields["id"]),
+            criteria[cast(int, fields["id"]) - 1],
+            cast(Verdict, fields["verdict"]),
+            str(fields["reason"]).strip(),
+        )
+        for fields in ordered
+    ]
 
 
 def check_definition(name: str) -> dict[str, object]:
@@ -1036,37 +1077,33 @@ def screenshots(
     return shown
 
 
-def assessed_requirements(
-    items: object,
-    criteria: Sequence[str],
+def evidence_gaps(
+    items: Sequence[Mapping[str, object]],
     observed: set[str],
-    exhausted: bool = False,
-    ids: Sequence[int] | None = None,
-) -> list[Requirement]:
-    """Reject missing evidence without assigning a miner penalty; ids names the criteria the agent grades.
-
-    Once the sandbox budget is spent, an undemonstrated requirement is unmet without references.
-
-    Raises:
-        ReviewError: A criterion lacks sufficient evidence or references an unobserved command.
-    """
-    if not isinstance(items, list):
-        raise ReviewError("Missing assessment requirements")
-    for raw in cast(list[object], items):
-        item = as_object(raw)
-        if item.get("verdict") == "unassessed" or item.get("evidence") == "insufficient":
-            raise ReviewError(f"Insufficient evidence for criterion {item.get('id')}: {str(item.get('reason'))[:256]}")
-        references = item.get("check_ids")
+    exhausted: bool,
+    revisit_source: bool = False,
+) -> list[int]:
+    """Identify structurally validated verdicts that need additional evidence."""
+    gaps: list[int] = []
+    for item in items:
+        index = cast(int, item["id"])
+        if (
+            item.get("verdict") == "unassessed"
+            or item.get("evidence") == "insufficient"
+            or (revisit_source and item.get("evidence") == "source")
+        ):
+            gaps.append(index)
+            continue
+        references = cast(list[str], item["check_ids"])
         if exhausted and item.get("verdict") == "unmet" and references == []:
             continue
         if (
             item.get("evidence") not in ("observed", "source")
-            or not isinstance(references, list)
             or not references
-            or any(not isinstance(ref, str) or ref not in observed for ref in cast(list[object], references))
+            or any(ref not in observed for ref in references)
         ):
-            raise ReviewError("Assessment lacks valid evidence references")
-    return parse_requirements(cast(list[object], items), criteria, ids)
+            gaps.append(index)
+    return gaps
 
 
 def rubric() -> dict[str, list[dict[str, str]]]:
@@ -1836,7 +1873,7 @@ def review(
         }
         history: list[dict[str, object]] = []
         observed: set[str] = set()
-        command_count = not_sent = 0
+        command_count = not_sent = finishes = 0
         resolved: set[str] = set()
         withheld: set[str] = set()
         deadline, exhausted = sandbox.deadline(), False
@@ -1887,7 +1924,11 @@ def review(
 
                     def prompt(boundary: str, note: str = "") -> tuple[str, str]:
                         data = agent_input(specification, inventory, criteria, history, boundary, budget(), agent_ids)
-                        notes = (VISUAL_NOTE if has_visual else "") + (WAYFINDING_NOTE if has_wayfinding else "")
+                        notes = (
+                            (VISUAL_NOTE if has_visual else "")
+                            + (WAYFINDING_NOTE if has_wayfinding else "")
+                            + (SITE_CHECK_NOTE if has_visual or has_wayfinding else "")
+                        )
                         rules = INSTRUCTIONS.format(boundary=boundary) + notes
                         return rules + "\n\n" + skills, data + note
 
@@ -1928,14 +1969,52 @@ def review(
                     raise ReviewError("A rejection must follow an observed command") from None
                 publish_json(review_path.with_name("assessment.json"), {**attribution, "assessment": decision})
                 raise InvalidSubmission(f"Project cannot run: {str(decision['purpose']).strip()}") from None
+            observation_path = review_path.with_name(f"step-{index}.observation.json")
             if decision["kind"] == "finish":
+                finishes += 1
+                # Replay retained feedback even if the sandbox deadline has since passed.
+                spent = not observation_path.exists() and bool(budget()["budget_exhausted"])
+                try:
+                    validated = validate_requirements(
+                        decision["requirements"],
+                        criteria,
+                        agent_ids,
+                        allow_unassessed=True,
+                        require_evidence=True,
+                    )
+                except ReviewError:
+                    publish_json(
+                        review_path.with_name("assessment.json"),
+                        {**attribution, "assessment": decision},
+                    )
+                    raise
+                site_rendered = (visual is not None and bool(as_object(visual["audit"])["rendered"])) or (
+                    wayfinding is not None and bool(as_object(wayfinding["audit"])["rendered"])
+                )
+                # Revisit source-only verdicts once, even if other cases were exercised.
+                revisit_source = finishes == 1 and not spent and site_rendered
+                gaps = evidence_gaps(validated, observed, spent, revisit_source)
+                if gaps and not spent and finishes < FINISH_ATTEMPTS:
+                    feedback = {"missing_evidence": gaps}
+                    record = {**attribution, "decision": decision, "outcome": feedback}
+                    if publish_json(observation_path, record) != record:
+                        raise ReviewError("Retained evidence feedback mismatch") from None
+                    history.append({"id": f"step-{index}", "decision": decision, "outcome": feedback})
+                    continue
                 publish_json(
                     review_path.with_name("assessment.json"),
                     {**attribution, "assessment": decision},
                 )
-                items = assessed_requirements(
-                    decision["requirements"], criteria, observed, bool(budget()["budget_exhausted"]), agent_ids
-                )
+                if gaps:
+                    for item in validated:
+                        if item.get("verdict") == "unassessed" or item.get("evidence") == "insufficient":
+                            raise ReviewError(
+                                f"Insufficient evidence for criterion {item['id']}: {str(item['reason'])[:256]}"
+                            ) from None
+                    raise ReviewError(
+                        f"Insufficient evidence: assessment lacks valid evidence references for criteria {gaps}"
+                    ) from None
+                items = parse_requirements(validated, criteria, agent_ids)
                 if visual is not None:
                     graded = cast(dict[str, dict[str, str]], visual["verdicts"])
                     items += [
@@ -1981,7 +2060,6 @@ def review(
                 target = cast(int, decision["step"])
                 if not 1 <= target < index or as_object(history[target - 1]["decision"])["kind"] not in SANDBOX:
                     raise ReviewError("Evidence lookup must name an earlier command") from None
-            observation_path = review_path.with_name(f"step-{index}.observation.json")
             try:
                 captured: dict[str, object] | None = read_object(observation_path)
             except FileNotFoundError:

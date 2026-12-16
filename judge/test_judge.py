@@ -494,13 +494,15 @@ def test_missing_evidence_never_becomes_score(directories: Directories, verdict:
             "check_ids": [],
         }
     ]
-    assert run_judge(directories, FakeModel(decision("finish", requirements=items))) == 75
+    model = FakeModel(*[decision("finish", requirements=items)] * judge.FINISH_ATTEMPTS)
+    assert run_judge(directories, model) == 75
+    assert not model.replies
     assert "Insufficient evidence" in str(load(directories[2] / "report.json")["failure"])
     assert (directories[2] / "assessment.json").exists()
 
 
 def test_unobserved_reference_cannot_support_verdict(directories: Directories) -> None:
-    assert run_judge(directories, FakeModel(reply("met"))) == 75
+    assert run_judge(directories, FakeModel(*[reply("met")] * judge.FINISH_ATTEMPTS)) == 75
     assert load(directories[2] / "report.json")["score"] is None
 
 
@@ -575,10 +577,125 @@ def test_undemonstrated_requirement_is_unmet_without_references_once_the_budget_
     assert load(directories[2] / "report.json")["score"] == 0.5
 
 
+def test_incomplete_finish_requests_missing_checks_and_recovers(directories: Directories) -> None:
+    policy(directories[0], ["13 pages", "22 pages", "Print"])
+    sandbox = runner(directories)
+    items = assessment("met", "unmet", "unassessed")
+    items[1].update(evidence="insufficient", check_ids=[])
+    first = FakeModel(decision(), decision("finish", requirements=items), OSError("interrupted"))
+    with pytest.raises(OSError, match="interrupted"):
+        run_judge(directories, first, sandbox)
+    report = directories[2]
+    assert not (report / "assessment.json").exists()
+    assert '"missing_evidence": [2, 3]' in first.calls[-1][1]
+
+    final = assessment("met", "met", "unmet")
+    for item in final[1:]:
+        item["check_ids"] = ["step-3"]
+    resumed = FakeModel(decision(), decision("finish", requirements=final))
+    assert run_judge(directories, resumed, sandbox) == 0
+    assert '"missing_evidence": [2, 3]' in resumed.calls[0][1]
+    assert [(cmd["id"], i) for cmd, i in sandbox.requests] == [("step-1", 1), ("step-3", 2)]
+    assert judge.as_object(load(report / "assessment.json")["assessment"])["requirements"] == final
+    assert load(report / "report.json")["score"] == pytest.approx(2 / 3)
+
+
+def test_insufficient_evidence_at_deadline_is_unavailable(directories: Directories) -> None:
+    budget(directories, timedelta(seconds=-1))
+    items = assessment("unmet")
+    items[0].update(evidence="insufficient", check_ids=[])
+    assert run_judge(directories, FakeModel(decision("finish", requirements=items))) == 75
+    assert load(directories[2] / "report.json")["score"] is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["omitted-id", "check-id", "duplicate-id", "invalid-evidence", "invalid-check-ids"],
+)
+def test_structural_finish_errors_fail_immediately_without_feedback_loop(directories: Directories, case: str) -> None:
+    if case == "check-id":
+        checked_policy(directories)
+        sandbox = audit_runner(directories, RENDERED)
+        items: list[dict[str, object]] = [
+            {**HOURS, "id": 1, "verdict": "unassessed", "evidence": "insufficient", "check_ids": []},
+            {**HOURS, "id": 2, "verdict": "met", "check_ids": ["step-5"]},
+        ]
+        model = FakeModel(*[answers()] * 5, decision(), decision("finish", requirements=items), decision())
+        obs_step = 7
+    else:
+        policy(directories[0], ["Add", "Remove"])
+        sandbox = runner(directories)
+        insufficient: dict[str, object] = {
+            "id": 1,
+            "verdict": "unassessed",
+            "reason": "missing",
+            "evidence": "insufficient",
+            "check_ids": [],
+        }
+        if case == "omitted-id":
+            items = [insufficient]
+        elif case == "duplicate-id":
+            items = [insufficient, {**insufficient}]
+        elif case == "invalid-evidence":
+            items = [insufficient, {**assessed(2, "met", "step-1"), "evidence": "guessed"}]
+        else:
+            items = [insufficient, {**assessed(2, "met", "step-1"), "check_ids": [1]}]
+        model = FakeModel(decision(), decision("finish", requirements=items), decision())
+        obs_step = 2
+
+    assert run_judge(directories, model, sandbox) == 75
+    assert len(model.replies) == 1
+    assert (directories[2] / "assessment.json").exists()
+    assert not (directories[2] / f"step-{obs_step}.observation.json").exists()
+
+
+def test_crash_recovery_replays_feedback_after_deadline_expires(directories: Directories) -> None:
+    policy(directories[0], ["Add", "Remove"])
+    budget(directories, timedelta(seconds=600))
+    sandbox = runner(directories)
+    gap_item: dict[str, object] = {**UNREFERENCED, "verdict": "unassessed", "evidence": "insufficient"}
+    first = FakeModel(decision(), decision("finish", requirements=[assessment("met")[0], gap_item]), OSError("crash"))
+    with pytest.raises(OSError, match="crash"):
+        run_judge(directories, first, sandbox)
+    assert (directories[2] / "step-2.observation.json").exists()
+
+    budget(directories, timedelta(seconds=-1))
+    resumed = FakeModel(decision("finish", requirements=[assessment("met")[0], UNREFERENCED]))
+    assert run_judge(directories, resumed, sandbox) == 0
+    assert '"missing_evidence": [2]' in resumed.calls[0][1]
+    assert '"budget_exhausted": true' in resumed.calls[0][1]
+    assert load(directories[2] / "report.json")["score"] == 0.5
+
+
+def test_feedback_step_cannot_be_cited_or_retrieved_as_evidence(directories: Directories) -> None:
+    policy(directories[0], ["Add", "Remove"])
+    gap_item: dict[str, object] = {**UNREFERENCED, "verdict": "unassessed", "evidence": "insufficient"}
+    cite_feedback = FakeModel(
+        decision(),
+        decision("finish", requirements=[assessment("met")[0], gap_item]),
+        decision("finish", requirements=[assessment("met")[0], assessed(2, "met", "step-2")]),
+        decision("finish", requirements=[assessment("met")[0], assessed(2, "met", "step-2")]),
+    )
+    assert run_judge(directories, cite_feedback) == 75
+    assert '"missing_evidence": [2]' in cite_feedback.calls[2][1]
+    assert "Insufficient evidence" in str(load(directories[2] / "report.json")["failure"])
+
+    shutil.rmtree(directories[2])
+    directories[2].mkdir()
+    retrieve_feedback = FakeModel(
+        decision(),
+        decision("finish", requirements=[assessment("met")[0], gap_item]),
+        decision("evidence", step=2),
+    )
+    assert run_judge(directories, retrieve_feedback) == 75
+    assert "earlier command" in str(load(directories[2] / "report.json")["failure"])
+
+
 def test_unmet_without_references_stays_unavailable_while_budget_remains(directories: Directories) -> None:
     policy(directories[0], ["Add", "Remove"])
     budget(directories, timedelta(seconds=600))
-    model = FakeModel(decision(), decision("finish", requirements=[*assessment("met"), UNREFERENCED]))
+    incomplete = decision("finish", requirements=[*assessment("met"), UNREFERENCED])
+    model = FakeModel(decision(), *[incomplete] * judge.FINISH_ATTEMPTS)
     assert run_judge(directories, model) == 75
 
 
@@ -1151,6 +1268,20 @@ def verdicts(directories: Directories) -> list[str]:
     return [item["verdict"] for item in review]
 
 
+def test_source_only_site_verdict_gets_a_browser_check_prompt(directories: Directories) -> None:
+    checked_policy(directories, ["13 pages", "22 pages"])
+    model = FakeModel(
+        *[answers() for _ in range(5)],
+        decision(),
+        decision("finish", requirements=[HOURS, {**HOURS, "id": 2, "evidence": "source"}]),
+        decision(),
+        decision("finish", requirements=[HOURS, assessed(2, "unmet", "step-7")]),
+    )
+    assert run_judge(directories, model, audit_runner(directories, RENDERED)) == 0
+    assert '"missing_evidence": [2]' in model.calls[-2][1]
+    assert verdicts(directories) == ["met", "unmet", "met", "met", "met", "met"]
+
+
 def test_check_criteria_are_graded_by_the_fixed_routine(directories: Directories) -> None:
     checked_policy(directories)
     model = FakeModel(
@@ -1434,7 +1565,11 @@ def test_tasks_without_checks_run_without_the_routine(directories: Directories) 
     model = FakeModel(decision(), reply("met", "met"))
     assert run_judge(directories, model, sandbox) == 0
     assert [command["argv"] for command, _ in sandbox.requests] == [["python", "-"]]
-    assert judge.VISUAL_NOTE not in model.calls[0][0] and not (directories[2] / "visual.json").exists()
+    assert (
+        judge.VISUAL_NOTE not in model.calls[0][0]
+        and judge.SITE_CHECK_NOTE not in model.calls[0][0]
+        and not (directories[2] / "visual.json").exists()
+    )
     assert load(directories[2] / "step-1.decision.json")["decision"] == decision()["structured_output"]
 
 
@@ -1936,3 +2071,85 @@ def test_wayfinding_fixture_mode_validates_goals(directories: Directories, tmp_p
     policy(dirs_bad[0], ["Shows specs"], "fixture", extra={"check_weight": {"wayfinding-v1": 1}})
     assert run_judge(dirs_bad, FakeModel()) == 75
     assert "wayfinding-v1 check requires wayfinding_goals" in cast(str, load(out_bad / "report.json")["failure"])
+
+
+def test_wayfinding_only_rendered_site_revisits_source_verdict_once(directories: Directories) -> None:
+    policy(
+        directories[0],
+        ["Shows specs", "Documents usage"],
+        extra={"check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": WF_GOALS},
+    )
+    picks = {
+        "Find the medium-mode runtime of the TrailPro 600.": "Lighting",
+        "Check how long manufacturing defects are covered.": "Warranty",
+    }
+    sandbox = wayfinding_runner(directories, WF_AUDIT)
+    delegate = wayfinding_model(
+        picks,
+        False,
+        decision(),
+        decision(
+            "finish",
+            requirements=[
+                assessed(1, "met", "step-2"),
+                {**HOURS, "id": 2, "evidence": "source", "check_ids": ["step-2"]},
+            ],
+        ),
+        decision(),
+        decision(
+            "finish",
+            requirements=[
+                assessed(1, "met", "step-2"),
+                {**HOURS, "id": 2, "verdict": "met", "evidence": "source", "check_ids": ["step-4"]},
+            ],
+        ),
+    )
+    seen_calls: list[tuple[str, str]] = []
+
+    def recording_call(
+        instructions: str, data: str, model: str = "sonnet", shown: object = (), schema: object = None
+    ) -> object:
+        seen_calls.append((instructions, data))
+        return delegate(instructions, data, model, shown, schema)
+
+    assert run_judge(directories, recording_call, sandbox) == 0
+    assert load(directories[2] / "step-3.observation.json")["outcome"] == {"missing_evidence": [2]}
+    assert '"missing_evidence": [2]' in seen_calls[-2][1]
+    assert judge.SITE_CHECK_NOTE in seen_calls[-1][0]
+    assert verdicts(directories) == ["met", "met", "met"]
+    assert load(directories[2] / "report.json")["score"] is not None
+
+
+def test_shared_site_check_note_appears_once_when_both_checks_enabled(directories: Directories) -> None:
+    policy(
+        directories[0],
+        ["Shows specs"],
+        extra={
+            "check_weight": {"task-requirements": 1, "visual-v1": 1, "wayfinding-v1": 1},
+            "wayfinding_goals": WF_GOALS,
+        },
+    )
+    picks = {
+        "Find the medium-mode runtime of the TrailPro 600.": "Lighting",
+        "Check how long manufacturing defects are covered.": "Warranty",
+    }
+    delegate = wayfinding_model(
+        picks,
+        False,
+        *[answers()] * 5,
+        decision(),
+        decision("finish", requirements=[{**HOURS, "check_ids": ["step-6"]}]),
+    )
+    seen_instructions: list[str] = []
+
+    def recording_call(
+        instructions: str, data: str, model: str = "sonnet", shown: object = (), schema: object = None
+    ) -> object:
+        if schema is None:
+            seen_instructions.append(instructions)
+        return delegate(instructions, data, model, shown, schema)
+
+    assert run_judge(directories, recording_call, wayfinding_runner(directories, WF_AUDIT)) == 0
+    assert seen_instructions
+    assert judge.VISUAL_NOTE in seen_instructions[0] and judge.WAYFINDING_NOTE in seen_instructions[0]
+    assert seen_instructions[0].count(judge.SITE_CHECK_NOTE) == 1
