@@ -1595,6 +1595,7 @@ def compute_wayfinding_score(
     goals_by_id = {g.id: g for g in goals}
     outcomes = cast(list[dict[str, object]], audit["goal_outcomes"])
     has_hidden_menu = bool(audit.get("landing_hidden_menu"))
+    single_page_dump = has_hidden_menu and cast(int, audit.get("states_crawled", 1)) <= 1
 
     goal_scores: list[dict[str, object]] = []
     for out in outcomes:
@@ -1604,7 +1605,7 @@ def compute_wayfinding_score(
             continue
         steps = cast(list[dict[str, object]], out.get("steps", []))
         if not steps:
-            clarity = 0.0 if (has_hidden_menu or not out.get("structured", True)) else 1.0
+            clarity = 0.0 if (single_page_dump or not out.get("structured", True)) else 1.0
             goal_scores.append({"id": gid, "clarity": clarity})
             continue
         goal_text = goals_by_id[gid].goal if gid in goals_by_id else gid
@@ -1921,7 +1922,7 @@ def review(
             resolved.update(cast(list[str], models))
             decision = parse_step(retained.get("decision"))
             if fixed is not None and decision != fixed:
-                raise ReviewError("Retained decision differs from the fixed visual step") from None
+                raise ReviewError("Retained decision differs from the fixed check step") from None
             if decision["kind"] == "reject":
                 if not observed:
                     raise ReviewError("A rejection must follow an observed command") from None

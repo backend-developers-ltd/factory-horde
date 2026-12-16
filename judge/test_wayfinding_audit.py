@@ -208,6 +208,166 @@ def test_printed_summary_reports_options_that_do_not_fit(
     assert judge.compute_wayfinding_score({**summary, "goal_outcomes": outcomes}, goals, {})["label_clarity"] == 0.0
 
 
+def test_printed_summary_raises_runtime_error_when_screenless_summary_exceeds_limit() -> None:
+    oversized: dict[str, object] = {
+        "routine": "wayfinding-v1",
+        "site": "x" * 17_000,
+        "rendered": True,
+        "crawl_limit": None,
+        "metrics": {"reachability": 1.0, "site_health": 1.0, "click_efficiency": 1.0, "on_page_efficiency": 1.0},
+        "states": {},
+        "goal_outcomes": [],
+    }
+    with pytest.raises(RuntimeError, match="Wayfinding summary exceeds output bound"):
+        wayfinding_audit.printed_summary(oversized)
+
+
+def test_classify_href_distinguishes_interactive_fragment_and_static_urls() -> None:
+    base = "http://127.0.0.1:8000/docs/index.html"
+    for interactive in ("", "   ", "#", " #! ", "javascript:void(0)", "  JavaScript:openModal()"):
+        assert wayfinding_audit.classify_href(base, interactive) == wayfinding_audit.LinkTarget("", False, False)
+    assert wayfinding_audit.classify_href(base, "#/pricing") == wayfinding_audit.LinkTarget(
+        "http://127.0.0.1:8000/docs/index.html#/pricing", False, True
+    )
+    assert wayfinding_audit.classify_href(base, "#tab-2") == wayfinding_audit.LinkTarget(
+        "http://127.0.0.1:8000/docs/index.html#tab-2", False, True
+    )
+    assert wayfinding_audit.classify_href(base, "../lighting.html") == wayfinding_audit.LinkTarget(
+        "http://127.0.0.1:8000/lighting.html", True, False
+    )
+    assert wayfinding_audit.classify_href(base, "lighting.html#specs") == wayfinding_audit.LinkTarget(
+        "http://127.0.0.1:8000/docs/lighting.html#specs", True, False
+    )
+
+
+def crawl_state(
+    state_id: str,
+    depth: int,
+    *,
+    controls: list[dict[str, object]] | None = None,
+    blocks: list[dict[str, object]] | None = None,
+    visible_text: str = "",
+    headings: list[str] | None = None,
+    visible_direct_nav: int = 1,
+) -> dict[str, object]:
+    """Build one synthetic crawl state dictionary for testing score_crawl."""
+    return {
+        "state_id": state_id,
+        "depth": depth,
+        "info": {
+            "url": f"http://127.0.0.1:8000/{state_id}.html",
+            "overflow": False,
+            "visible_direct_nav": visible_direct_nav,
+            "headings": headings or [state_id],
+            "blocks": blocks or [],
+            "visible_text": visible_text,
+            "controls": controls or [],
+        },
+    }
+
+
+def crawl_ctrl(label: str, *, parent_heading: str = "", y: int = 100, in_nav: bool = False) -> dict[str, object]:
+    """Build one synthetic control entry for testing score_crawl."""
+    return {
+        "dom_index": 0,
+        "tag": "A",
+        "label": label,
+        "href": f"{label.lower()}.html",
+        "in_nav": in_nav,
+        "is_menu_toggle": False,
+        "above_fold": True,
+        "y": y,
+        "parent_heading": parent_heading,
+    }
+
+
+@pytest.mark.parametrize(
+    ("s1_controls", "s2_controls", "edge1_nav", "edge2_nav", "edge1_y", "edge2_y"),
+    [
+        (1, 4, False, True, 40, 400),
+        (5, 2, True, True, 40, 300),
+        (2, 2, True, True, 300, 80),
+    ],
+    ids=["prefer-in-nav", "prefer-fewer-target-controls", "prefer-smaller-y"],
+)
+def test_score_crawl_tie_breaking_picks_best_shortest_path_branch(
+    s1_controls: int,
+    s2_controls: int,
+    edge1_nav: bool,
+    edge2_nav: bool,
+    edge1_y: int,
+    edge2_y: int,
+) -> None:
+    states = {
+        "S0": crawl_state("S0", 0, controls=[crawl_ctrl("Card link"), crawl_ctrl("Nav link", in_nav=True)]),
+        "S1": crawl_state("S1", 1, controls=[crawl_ctrl(f"Opt {i}") for i in range(s1_controls)]),
+        "S2": crawl_state("S2", 1, controls=[crawl_ctrl(f"Alt {i}") for i in range(s2_controls)]),
+        "S3": crawl_state(
+            "S3",
+            2,
+            visible_text="TrailPro 600 medium runtime 14 hours",
+            blocks=[{"text": "TrailPro 600: 14 hours", "y": 120, "structured": True}],
+        ),
+    }
+    edges = [
+        {"from": "S0", "to": "S1", "label": "Card link", "parent_heading": "", "y": edge1_y, "in_nav": edge1_nav},
+        {"from": "S0", "to": "S2", "label": "Nav link", "parent_heading": "", "y": edge2_y, "in_nav": edge2_nav},
+        {"from": "S1", "to": "S3", "label": "S1 Details", "parent_heading": "", "y": 100, "in_nav": False},
+        {"from": "S2", "to": "S3", "label": "S2 Details", "parent_heading": "", "y": 100, "in_nav": False},
+    ]
+    result = wayfinding_audit.score_crawl(
+        states=states,
+        edges=edges,
+        goals=[GOALS[0]],
+        broken_links={},
+        checked_links={"http://127.0.0.1:8000/s1.html"},
+        broken_assets={},
+        mobile_check={"overflow": False, "nav_above_fold": True},
+        search_probe={"present": False, "works": None},
+    )
+    outcomes = cast(list[dict[str, object]], result["goal_outcomes"])
+    steps = cast(list[dict[str, object]], outcomes[0]["steps"])
+    assert steps == [
+        {"state_id": "S0", "correct": [["Card link", ""], ["Nav link", ""]]},
+        {"state_id": "S2", "correct": [["S2 Details", ""]]},
+    ]
+
+
+def test_score_crawl_min_depth_zero_deduplicates_landing_controls() -> None:
+    states = {
+        "S0": crawl_state(
+            "S0",
+            0,
+            visible_text="TrailPro 600 medium runtime 14 hours",
+            blocks=[{"text": "TrailPro 600: 14 hours", "y": 100, "structured": True}],
+            controls=[
+                crawl_ctrl("Shop"),
+                crawl_ctrl("Shop"),
+                crawl_ctrl("Specs", parent_heading="TrailPro"),
+                crawl_ctrl("Specs", parent_heading="TrailPro"),
+                crawl_ctrl("Warranty"),
+            ],
+        )
+    }
+    result = wayfinding_audit.score_crawl(
+        states=states,
+        edges=[],
+        goals=[GOALS[0]],
+        broken_links={},
+        checked_links=set(),
+        broken_assets={},
+        mobile_check={"overflow": False, "nav_above_fold": True},
+        search_probe={"present": False, "works": None},
+    )
+    out = cast(list[dict[str, object]], result["goal_outcomes"])[0]
+    assert out["min_depth"] == 0 and out["steps"] == []
+    assert out["options_scanned"] == 3
+    expected_scroll = round(100 / wayfinding_audit.DESKTOP[1], 2)
+    expected_friction = wayfinding_audit.screen_scan_cost(3) + expected_scroll
+    expected_eff = round(1.0 / (1.0 + wayfinding_audit.LIMITS["on_page_slope"] * expected_friction), 4)
+    assert out["on_page_efficiency"] == expected_eff
+
+
 @browser
 def test_wayfinding_audit_repeats_cleanly_and_ignores_hidden_links(tmp_path: Path) -> None:
     project = build_clean_site(tmp_path / "project", hidden_links=True)
@@ -393,3 +553,101 @@ def test_crawl_reports_when_it_stops_at_the_state_limit(tmp_path: Path) -> None:
             (large / f"extra-{page}-{i}.html").write_text(f"<!doctype html><h1>Item {page} {i}</h1>")
     summary = capture(IMAGE, large, tmp_path / "out_large")
     assert summary["crawl_limit"] == "states" and summary["states_crawled"] == 150
+
+
+@browser
+def test_placeholder_href_and_javascript_links_are_clicked_and_explored(tmp_path: Path) -> None:
+    site = tmp_path / "project"
+    site.mkdir()
+    (site / "index.html").write_text(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'></head><body>"
+        "<nav><a href='#'>Home</a></nav>"
+        "<main><h1>Trail Gear</h1>"
+        "<a href='#' id='spec'>TrailPro Specs</a> "
+        "<a href='#!' id='war'>Warranty Info</a> "
+        "<a href='javascript:void(0)' id='faq'>FAQ</a>"
+        "<div id='out'></div></main>"
+        "<script>"
+        "spec.onclick = e => { e.preventDefault(); out.innerHTML = '<h2>TrailPro 600</h2>"
+        "<table><tr><td>14 hours</td></tr></table>'; };"
+        "war.onclick = e => { e.preventDefault(); out.innerHTML = '<h2>Warranty</h2>"
+        "<p>Covered for 5 years.</p>'; };"
+        "faq.onclick = () => { out.innerHTML = '<h2>FAQ</h2><p>Ships daily.</p>'; };"
+        "</script></body></html>"
+    )
+    summary = capture(IMAGE, site, tmp_path / "out")
+    metrics = cast(dict[str, float], summary["metrics"])
+    assert metrics["reachability"] == 1.0 and metrics["site_health"] == 1.0
+    assert summary["broken_link_count"] == 0
+    assert cast(int, summary["states_crawled"]) >= 4
+
+
+@browser
+def test_hash_routed_spa_and_fragment_tabs_are_explored(tmp_path: Path) -> None:
+    site = tmp_path / "project"
+    site.mkdir()
+    (site / "index.html").write_text(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'></head><body>"
+        "<nav><a href='#/home'>Home</a> <a href='#/lighting'>Lighting</a> <a href='#/warranty'>Warranty</a></nav>"
+        "<main id='app'><h1>Trail Gear</h1><p>Welcome.</p></main>"
+        "<script>"
+        "function render() {"
+        "  const h = location.hash || '#/home';"
+        "  if (h === '#/lighting') {"
+        "    app.innerHTML = '<h1>Lighting</h1>"
+        '<a href="#tab-specs" id="ts">Specs Tab</a> <a href="#tab-care" id="tc">Care Tab</a>'
+        "';"
+        "    ts.onclick = e => { e.preventDefault(); location.hash = '#tab-specs'; };"
+        "    tc.onclick = e => { e.preventDefault(); location.hash = '#tab-care'; };"
+        "  } else if (h === '#tab-specs') {"
+        "    app.innerHTML = '<h1>TrailPro 600</h1><table><tr><td>14 hours</td></tr></table>';"
+        "  } else if (h === '#tab-care') {"
+        "    app.innerHTML = '<h1>Care</h1><p>Keep dry.</p>';"
+        "  } else if (h === '#/warranty') {"
+        "    app.innerHTML = '<h1>Warranty</h1><p>Manufacturing defects covered for 5 years.</p>';"
+        "  } else {"
+        "    app.innerHTML = '<h1>Trail Gear</h1><p>Welcome.</p>';"
+        "  }"
+        "}"
+        "window.addEventListener('hashchange', render); render();"
+        "</script></body></html>"
+    )
+    summary = capture(IMAGE, site, tmp_path / "out")
+    metrics = cast(dict[str, float], summary["metrics"])
+    assert metrics["reachability"] == 1.0 and metrics["site_health"] == 1.0
+    assert summary["broken_link_count"] == 0
+    assert cast(int, summary["states_crawled"]) >= 5
+
+
+@browser
+def test_probe_search_skips_hidden_mobile_input_before_visible_input(tmp_path: Path) -> None:
+    search = (
+        "<div style='display:none'><input type='search' id='mobile-q' placeholder='Search'></div>"
+        "<input type='search' id='desktop-q' placeholder='Search'><ul id='r'></ul>"
+        "<script>document.getElementById('desktop-q').oninput = () => {"
+        " r.innerHTML = '<li>Result: TrailPro 600 Headlamp</li>'; };</script>"
+    )
+    summary = capture(IMAGE, build_clean_site(tmp_path / "project", home=search), tmp_path / "out")
+    assert summary["search_probe"] == {"present": True, "works": True}
+
+
+@browser
+def test_pushstate_query_view_that_does_not_reload_is_not_explored(tmp_path: Path) -> None:
+    site = tmp_path / "project"
+    site.mkdir()
+    (site / "index.html").write_text(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'></head><body>"
+        "<nav><a href='index.html'>Home</a></nav>"
+        "<main><h1>Home</h1><button id='team'>Our team</button></main>"
+        "<script>team.onclick = () => {"
+        " history.pushState({}, '', '?view=team');"
+        " document.querySelector('main').innerHTML = '<h1>Team</h1><button>Founders</button>'; };</script>"
+        "</body></html>"
+    )
+    summary = capture(IMAGE, site, tmp_path / "out")
+    assert summary["broken_link_count"] == 0 and summary["broken_asset_count"] == 0
+    assert cast(dict[str, float], summary["metrics"])["site_health"] == 1.0
+    assert summary["states_crawled"] == 2 and summary["edges_discovered"] == 3

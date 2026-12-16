@@ -1406,7 +1406,8 @@ def test_altered_routine_records_are_unavailable(directories: Directories, damag
     (directories[2] / name).write_text(json.dumps(record))
     model = FakeModel()
     assert run_judge(directories, model, sandbox) == 75
-    assert "isual" in str(load(directories[2] / "report.json")["failure"]) and model.calls == []
+    expected = "fixed check step" if damage == "decision" else "isual"
+    assert expected in str(load(directories[2] / "report.json")["failure"]) and model.calls == []
 
 
 def test_spent_budget_before_the_audit_is_unavailable(directories: Directories) -> None:
@@ -1726,6 +1727,65 @@ def test_compute_wayfinding_score_handles_clear_ambiguous_misses_and_unrendered(
         {},
     )
     assert absent["score"] == 0.0 and absent["verdict"] == "unmet"
+
+
+@pytest.mark.parametrize(
+    ("hidden_menu", "states_crawled", "structured", "expected_clarity"),
+    [
+        (True, 4, True, 1.0),
+        (True, 1, True, 0.0),
+        (False, 4, False, 0.0),
+        (False, 1, True, 1.0),
+    ],
+    ids=["multi-page-hamburger", "single-page-dump", "unstructured", "visible-nav-landing"],
+)
+def test_compute_wayfinding_score_zero_click_landing_goals(
+    hidden_menu: bool, states_crawled: int, structured: bool, expected_clarity: float
+) -> None:
+    goals = judge.parse_wayfinding_goals([WF_GOALS[0]])
+    audit: dict[str, object] = {
+        "routine": "wayfinding-v1",
+        "rendered": True,
+        "landing_hidden_menu": hidden_menu,
+        "states_crawled": states_crawled,
+        "metrics": {"reachability": 1.0, "site_health": 1.0, "click_efficiency": 1.0, "on_page_efficiency": 0.9},
+        "states": {},
+        "goal_outcomes": [
+            {
+                "id": "headlamp-runtime",
+                "reachable": True,
+                "min_depth": 0,
+                "scroll_vp": 0.1,
+                "options_scanned": 3,
+                "structured": structured,
+                "click_efficiency": 1.0,
+                "on_page_efficiency": 0.9,
+                "steps": [],
+            }
+        ],
+    }
+    scored = judge.compute_wayfinding_score(audit, goals, {})
+    assert scored["goal_scores"] == [{"id": "headlamp-runtime", "clarity": expected_clarity}]
+    assert scored["label_clarity"] == expected_clarity
+
+
+def test_altered_wayfinding_fixed_decision_reports_fixed_check_step(directories: Directories) -> None:
+    policy(
+        directories[0],
+        ["Shows specs"],
+        extra={"check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": WF_GOALS},
+    )
+    sandbox = wayfinding_runner(directories, WF_AUDIT)
+    with pytest.raises(OSError, match="interrupted"):
+        run_judge(directories, FakeModel(OSError("interrupted")), sandbox)
+    decision_path = directories[2] / "step-1.decision.json"
+    record = load(decision_path)
+    judge.as_object(record["decision"])["argv"] = ["/bin/false"]
+    decision_path.write_text(json.dumps(record))
+    model = FakeModel()
+    assert run_judge(directories, model, sandbox) == 75
+    assert "Retained decision differs from the fixed check step" in str(load(directories[2] / "report.json")["failure"])
+    assert model.calls == []
 
 
 def test_wayfinding_check_grades_with_visual_and_recovers_cleanly(directories: Directories) -> None:

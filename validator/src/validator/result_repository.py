@@ -136,7 +136,7 @@ class ResultRepository:
 
     def _accept(
         self, request: JobRequest, plan: RoundPlan, status: JobStatus, block: CompletionBlock
-    ) -> AcceptedResult:
+    ) -> tuple[AcceptedResult, str | None]:
         member = next(m for m in plan.cohort if m.factory_job_id == request.factory_job_id)
         factory = request_for(plan, member, "factory")
         self.authorize(factory)
@@ -160,21 +160,24 @@ class ResultRepository:
             raise ResultRejected(f"Judge report rejected: {type(error).__name__}") from error
         if report.score is None:
             raise ResultRejected("Judge reported failure: " + (report.failure or "missing score"))
-        return AcceptedResult(
-            round_id=request.round_id,
-            job_id=request.job_id,
-            miner_hotkey=request.miner_hotkey,
-            kind="judge",
-            factory_job_id=request.factory_job_id,
-            score=report.score,
-            categories=report.categories,
-            accepted_at=datetime.now(UTC),
-            report_sha256=sha256(encode_record(report)).hexdigest(),
-            result_id=request.projection_id,
-            processing_started=status.started_at,
-            processing_finished=status.finished_at,
-            completion_block=block.number,
-            completion_block_hash=block.hash,
+        return (
+            AcceptedResult(
+                round_id=request.round_id,
+                job_id=request.job_id,
+                miner_hotkey=request.miner_hotkey,
+                kind="judge",
+                factory_job_id=request.factory_job_id,
+                score=report.score,
+                categories=report.categories,
+                accepted_at=datetime.now(UTC),
+                report_sha256=sha256(encode_record(report)).hexdigest(),
+                result_id=request.projection_id,
+                processing_started=status.started_at,
+                processing_finished=status.finished_at,
+                completion_block=block.number,
+                completion_block_hash=block.hash,
+            ),
+            report.alert,
         )
 
     def finalize(self, request: JobRequest, beat: BlockBeat) -> JobResult:
@@ -193,11 +196,12 @@ class ResultRepository:
             status = self._terminal(request)
             completion = CompletionBlock.from_beat(beat)
             accepted = None
+            alert: str | None = None
             submission_rejected = False
             failure = None if status.application_succeeded else status.reason or "Execution failed"
             if failure is None and request.kind == "judge":
                 try:
-                    accepted = self._accept(request, plan, status, completion)
+                    accepted, alert = self._accept(request, plan, status, completion)
                 except ResultRejected as error:
                     failure = str(error)
             elif (
@@ -228,7 +232,6 @@ class ResultRepository:
                 failure=failure,
                 submission_rejected=submission_rejected,
             )
-            alert = self.rounds.report(request).alert if accepted is not None else None
             self.files.publish(self.result_path(request), result)
             if alert is not None:
                 _logger.error(

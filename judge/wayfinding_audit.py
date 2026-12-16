@@ -20,9 +20,9 @@ import threading
 import time
 import zlib
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
-from typing import Protocol, cast
+from typing import NamedTuple, Protocol, cast
 from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import Browser, BrowserContext, Error, Page, Playwright, Request, Response, sync_playwright
@@ -175,7 +175,14 @@ EXTRACT_TEMPLATE = """(() => {
 
   const searchSelector = 'input[type="search"], input[name*="search" i], input[id*="search" i], '
     + 'input[placeholder*="search" i]';
-  const searchInputs = [...document.querySelectorAll(searchSelector)].filter(shown);
+  const allSearch = [...document.querySelectorAll(searchSelector)];
+  let searchDomIndex = null;
+  for (let i = 0; i < allSearch.length; i++) {
+    if (shown(allSearch[i])) {
+      searchDomIndex = i;
+      break;
+    }
+  }
 
   return {
     url: location.href,
@@ -186,7 +193,8 @@ EXTRACT_TEMPLATE = """(() => {
     blocks,
     visible_text: visibleText,
     controls,
-    has_search: searchInputs.length > 0,
+    has_search: searchDomIndex !== null,
+    search_dom_index: searchDomIndex,
     modal_open: [...document.querySelectorAll('[role="dialog"], dialog[open]')].some(shown),
     expanded_count: [...document.querySelectorAll('[aria-expanded="true"], details[open]')].length,
   };
@@ -297,6 +305,36 @@ def screen_scan_cost(option_count: int) -> float:
     return option_count / divisor + (overload / divisor) ** 2
 
 
+class LinkTarget(NamedTuple):
+    """Classified destination of a control's href attribute."""
+
+    url: str
+    is_static: bool
+    is_fragment: bool
+
+
+def classify_href(base_url: str, href: str) -> LinkTarget:
+    """Resolve a control href against base_url, treating empty/#/#! /javascript: as interactive."""
+    raw = href.strip()
+    if raw in ("", "#", "#!") or raw.lower().startswith("javascript:"):
+        return LinkTarget("", False, False)
+    resolved = urljoin(base_url, raw)
+    is_fragment = raw.startswith("#")
+    return LinkTarget(resolved, not is_fragment, is_fragment)
+
+
+def unique_candidates(info: Mapping[str, object]) -> list[list[str]]:
+    """Return deduplicated [label, parent_heading] candidate pairs for a screen."""
+    seen: set[tuple[str, str]] = set()
+    deduped: list[list[str]] = []
+    for ctrl in cast(list[dict[str, object]], info["controls"]):
+        key = (str(ctrl["label"]), str(ctrl["parent_heading"]))
+        if key not in seen:
+            seen.add(key)
+            deduped.append([key[0], key[1]])
+    return deduped
+
+
 def state_fingerprint(info: Mapping[str, object]) -> str:
     """Deterministic fingerprint of URL path, headings, modal/expanded state, and visible text.
 
@@ -328,7 +366,7 @@ def open_clean(page: Page, url: str) -> Response | None:
 def restore_state(page: Page, state: Mapping[str, object]) -> bool:
     """Return to a state as a first-time visitor: open its URL without stored data and replay its clicks.
 
-    Returns False when its page no longer loads, such as a client-side route the server does not know.
+    Returns False when its page no longer loads or replays to a different state.
     """
     response = open_clean(page, str(state["anchor_url"]))
     if response is not None and response.status >= 400:
@@ -342,7 +380,7 @@ def restore_state(page: Page, state: Mapping[str, object]) -> bool:
         else:
             locator.click(timeout=1500)
         page.wait_for_timeout(30)
-    return True
+    return state_fingerprint(cast(dict[str, object], isolated(page, EXTRACT_JS))) == str(state["fingerprint"])
 
 
 def click_control_and_wait(page: Page, dom_index: int, is_link: bool) -> None:
@@ -361,12 +399,12 @@ def click_control_and_wait(page: Page, dom_index: int, is_link: bool) -> None:
 def probe_search(page: Page, probe_term: str) -> dict[str, object]:
     """Search the landing page for one task topic term, as typed and then with Enter, and wait for a visible result."""
     info = cast(dict[str, object], isolated(page, EXTRACT_JS))
-    if not info["has_search"]:
+    if info["search_dom_index"] is None:
         return {"present": False, "works": None}
     if not probe_term:
         return {"present": True, "works": True}
     before = str(info["visible_text"])
-    inp = page.locator(SEARCH_LOCATOR).first
+    inp = page.locator(SEARCH_LOCATOR).nth(cast(int, info["search_dom_index"]))
 
     def shows_result() -> bool:
         deadline = time.monotonic() + LIMITS["search_wait_ms"] / 1000
@@ -394,6 +432,9 @@ def printed_summary(summary: Mapping[str, object]) -> str:
     """Encode the summary for stdout, with the decision screens compressed to fit the executor's 16 KiB capture.
 
     Screens that still do not fit are left out, which the summary reports as the `output` limit.
+
+    Raises:
+        RuntimeError: Even the summary without screens exceeds the 16 KiB output bound.
     """
 
     def encoded(content: Mapping[str, object]) -> str | None:
@@ -418,7 +459,8 @@ def printed_summary(summary: Mapping[str, object]) -> str:
             for goal in cast(list[dict[str, object]], summary["goal_outcomes"])
         ]
         line = encoded({**summary, "states": {}, "goal_outcomes": outcomes, "crawl_limit": "output"})
-    assert line is not None, "a summary without screens always fits"
+    if line is None:
+        raise RuntimeError("Wayfinding summary exceeds output bound")
     return line
 
 
@@ -550,19 +592,21 @@ def audit(
                 return summary
 
             root_id = "S0"
-            fp_to_id[state_fingerprint(root_info)] = root_id
+            root_fp = state_fingerprint(root_info)
+            fp_to_id[root_fp] = root_id
             states[root_id] = {
                 "state_id": root_id,
                 "depth": 0,
                 "url": root_info["url"],
                 "anchor_url": root_info["url"],
+                "fingerprint": root_fp,
                 "replay_actions": [],
                 "info": root_info,
             }
 
             queue: deque[str] = deque([root_id])
             seen_static_targets: dict[str, str] = {str(root_info["url"]): root_id}
-            seen_nav_buttons: dict[tuple[str, str], str] = {}
+            seen_nav_buttons: dict[tuple[str, str, str], str] = {}
             seen_menu_toggles: set[str] = set()
 
             def limit_reached() -> str | None:
@@ -583,25 +627,30 @@ def audit(
                     if crawl_limit is not None:
                         break
                     href = str(ctrl["href"])
-                    target_url = urljoin(s_url, href) if href else ""
+                    link_target = classify_href(s_url, href)
+                    target_url = link_target.url
                     if target_url and not target_url.startswith(origin):
                         continue
+                    is_static_url = link_target.is_static
+                    is_nav_memo = (
+                        (not href or link_target.is_fragment)
+                        and bool(ctrl["in_nav"])
+                        and not bool(ctrl["is_menu_toggle"])
+                    )
                     edge_base = {
                         "from": sid,
                         "label": ctrl["label"],
                         "parent_heading": ctrl["parent_heading"],
                         "y": ctrl["y"],
+                        "in_nav": bool(ctrl["in_nav"]),
                     }
-                    if target_url and target_url in seen_static_targets:
+                    if is_static_url and target_url in seen_static_targets:
                         edges.append({**edge_base, "to": seen_static_targets[target_url]})
                         continue
-                    nav_key = (str(ctrl["tag"]), str(ctrl["label"]))
-                    if (
-                        not href
-                        and bool(ctrl["in_nav"])
-                        and not bool(ctrl["is_menu_toggle"])
-                        and nav_key in seen_nav_buttons
-                    ):
+                    if is_static_url and target_url in broken_links:
+                        continue
+                    nav_key = (str(ctrl["tag"]), str(ctrl["label"]), href)
+                    if is_nav_memo and nav_key in seen_nav_buttons:
                         edges.append({**edge_base, "to": seen_nav_buttons[nav_key]})
                         continue
                     if bool(ctrl["is_menu_toggle"]) and str(ctrl["label"]) in seen_menu_toggles and s_depth >= 1:
@@ -640,9 +689,9 @@ def audit(
                     child_fp = state_fingerprint(child_info)
                     if child_fp in fp_to_id:
                         target_id = fp_to_id[child_fp]
-                        if target_url:
+                        if is_static_url:
                             seen_static_targets[target_url] = target_id
-                        if not href and bool(ctrl["in_nav"]) and not bool(ctrl["is_menu_toggle"]):
+                        if is_nav_memo:
                             seen_nav_buttons[nav_key] = target_id
                         edges.append({**edge_base, "to": target_id})
                         continue
@@ -653,11 +702,11 @@ def audit(
                     target_id = f"S{len(states)}"
                     fp_to_id[child_fp] = target_id
                     child_url = str(child_info["url"])
-                    if target_url:
+                    if is_static_url:
                         seen_static_targets[target_url] = target_id
-                    if not href and bool(ctrl["in_nav"]) and not bool(ctrl["is_menu_toggle"]):
+                    if is_nav_memo:
                         seen_nav_buttons[nav_key] = target_id
-                    if child_url != s_url:
+                    if urlsplit(child_url)._replace(fragment="") != urlsplit(s_url)._replace(fragment=""):
                         seen_static_targets.setdefault(child_url, target_id)
                         anchor_url = child_url
                         replay_actions: list[tuple[str, int]] = []
@@ -673,6 +722,7 @@ def audit(
                         "depth": s_depth + 1,
                         "url": child_url,
                         "anchor_url": anchor_url,
+                        "fingerprint": child_fp,
                         "replay_actions": replay_actions,
                         "info": child_info,
                     }
@@ -684,12 +734,51 @@ def audit(
     finally:
         server.shutdown()
 
+    summary.update(
+        score_crawl(
+            states=states,
+            edges=edges,
+            goals=goals,
+            broken_links=broken_links,
+            checked_links=checked_links,
+            broken_assets=broken_assets,
+            mobile_check=mobile_check,
+            search_probe=search_probe,
+            crawl_limit=crawl_limit,
+        )
+    )
+    (output / "audit.json").write_text(
+        json.dumps(
+            {
+                "summary": summary,
+                "broken_links": list(broken_links.values()),
+                "broken_assets": [{"url": url, "status": code} for url, code in broken_assets.items()],
+            },
+            sort_keys=True,
+        )
+    )
+    return summary
+
+
+def score_crawl(
+    *,
+    states: Mapping[str, Mapping[str, object]],
+    edges: Sequence[Mapping[str, object]],
+    goals: Sequence[Mapping[str, object]],
+    broken_links: Mapping[str, object],
+    checked_links: Collection[str],
+    broken_assets: Mapping[str, int],
+    mobile_check: Mapping[str, object],
+    search_probe: Mapping[str, object],
+    crawl_limit: str | None = None,
+) -> dict[str, object]:
+    """Compute goal outcomes, navigation steps, and metrics from a completed crawl graph."""
     root_s = cast(dict[str, object], states["S0"]["info"])
     landing_hidden_menu = cast(int, root_s["visible_direct_nav"]) == 0
     landing_friction = LIMITS["landing_hidden_menu_friction"] if landing_hidden_menu else 0.0
 
     rev_adj: dict[str, list[str]] = {sid: [] for sid in states}
-    fwd_edges: dict[str, list[dict[str, object]]] = {sid: [] for sid in states}
+    fwd_edges: dict[str, list[Mapping[str, object]]] = {sid: [] for sid in states}
     for e in edges:
         src, dst = str(e["from"]), str(e["to"])
         if src in fwd_edges and dst in rev_adj:
@@ -769,13 +858,7 @@ def audit(
             if not advancing:
                 break
             st_info = cast(dict[str, object], states[cur]["info"])
-            seen_cand: set[tuple[str, str]] = set()
-            deduped: list[list[str]] = []
-            for c in cast(list[dict[str, object]], st_info["controls"]):
-                key = (str(c["label"]), str(c["parent_heading"]))
-                if key not in seen_cand:
-                    seen_cand.add(key)
-                    deduped.append([key[0], key[1]])
+            deduped = unique_candidates(st_info)
             options_scanned += len(deduped)
             scan_cost += screen_scan_cost(len(deduped))
             ctrl_y = min(cast(int, e["y"]) for e in advancing)
@@ -788,14 +871,23 @@ def audit(
                 }
             correct = sorted({(str(e["label"]), str(e["parent_heading"])) for e in advancing})
             steps.append({"state_id": cur, "correct": [[lbl, ph] for lbl, ph in correct]})
-            next_id = str(advancing[0]["to"])
+            best_edge = min(
+                advancing,
+                key=lambda e: (
+                    not bool(e.get("in_nav")),
+                    len(cast(list[object], cast(dict[str, object], states[str(e["to"])]["info"])["controls"])),
+                    cast(int, e["y"]),
+                    str(e["to"]),
+                ),
+            )
+            next_id = str(best_edge["to"])
             if next_id in visited_in_path:
                 break
             visited_in_path.add(next_id)
             cur = next_id
 
         if min_depth == 0:
-            options_scanned = len(cast(list[dict[str, object]], root_s["controls"]))
+            options_scanned = len(unique_candidates(root_s))
             scan_cost = screen_scan_cost(options_scanned)
         total_scroll_vp = round(step_scroll_vp + dest_scroll_vp, 2)
         prose_friction = 0.0 if dest_structured else LIMITS["prose_wall_friction"]
@@ -844,37 +936,26 @@ def audit(
         else 1.0
     )
 
-    summary.update(
-        status=200,
-        rendered=True,
-        states_crawled=len(states),
-        crawl_limit=crawl_limit,
-        edges_discovered=len(edges),
-        landing_hidden_menu=landing_hidden_menu,
-        broken_link_count=len(broken_links),
-        broken_asset_count=len(broken_assets),
-        search_probe=search_probe,
-        mobile_check=mobile_check,
-        metrics={
+    return {
+        "status": 200,
+        "rendered": True,
+        "states_crawled": len(states),
+        "crawl_limit": crawl_limit,
+        "edges_discovered": len(edges),
+        "landing_hidden_menu": landing_hidden_menu,
+        "broken_link_count": len(broken_links),
+        "broken_asset_count": len(broken_assets),
+        "search_probe": dict(search_probe),
+        "mobile_check": dict(mobile_check),
+        "metrics": {
             "reachability": round(reachability, 4),
             "site_health": site_health,
             "click_efficiency": click_efficiency,
             "on_page_efficiency": on_page_efficiency,
         },
-        states=referenced_states,
-        goal_outcomes=goal_outcomes,
-    )
-    (output / "audit.json").write_text(
-        json.dumps(
-            {
-                "summary": summary,
-                "broken_links": list(broken_links.values()),
-                "broken_assets": [{"url": url, "status": code} for url, code in broken_assets.items()],
-            },
-            sort_keys=True,
-        )
-    )
-    return summary
+        "states": referenced_states,
+        "goal_outcomes": goal_outcomes,
+    }
 
 
 def main() -> int:

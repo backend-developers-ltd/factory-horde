@@ -4,7 +4,7 @@
 
 **Status:** implemented as an opt-in judge check. It has not yet run on live rounds.
 
-**Related:** [`judge/README.md`](../../../judge/README.md) is the reference for the check's behaviour and [the `visual-v1` design](../specs/2026-12-10-website-visual-evaluation-design.md) covers its sibling. The research reports, fixture sites and prototype scripts behind this plan are not in the repository; the parts that matter are summarised here.
+**Related:** [`judge/README.md`](../../../judge/README.md) is the reference for the check's behaviour, [server task files](../../../installer/README.md#server-task-files) covers task authoring and validation, and [the `visual-v1` design](../specs/2026-12-10-website-visual-evaluation-design.md) covers its sibling. The research reports, fixture sites and prototype scripts behind this plan are not in the repository; the parts that matter are summarised here.
 
 ## Goal
 
@@ -27,7 +27,7 @@ FactoryHorde adds its own constraints. The audit runs in a networkless, CPU-only
 |---|---|
 | Hidden, tiny or same-colour text and links | Extraction in an isolated JavaScript world with visibility, clipping, font-size and colour-distance rules; incomplete, see [Known gaps](#known-gaps) |
 | Giant menu or link farm | Scan cost per option, quadratic above 12 options |
-| Everything on one page | Scroll cost and a penalty for unstructured text; no label credit for an unstructured page without navigation |
+| Everything on one page | Scroll cost and a penalty for unstructured text; zero-click landing-page goals get 0.0 clarity when unstructured or on a single-page site without direct navigation |
 | Instructions to the judge in labels | The model sees one goal, the headings and shuffled options with neutral IDs, marked as untrusted, and returns one option ID and one boolean |
 
 ## Decisions
@@ -54,26 +54,26 @@ FactoryHorde adds its own constraints. The audit runs in a networkless, CPU-only
 }
 ```
 
-`wayfinding_goals` holds 1 to 20 goals with unique IDs. It is required with the check and refused without it; `judge.py --validate-task` checks both. Choose facts that cannot occur elsewhere on a good site, because a goal counts as reached on any screen that shows the fact and one of its topic terms, matched as plain text.
+`wayfinding_goals` holds 1 to 20 goals with unique lowercase hyphenated IDs (max 64 chars), `goal` (max 500), `expected_fact` (max 200) and `topic_terms` (1 to 10 items, max 100 each). It is required with the check and refused without it; `judge.py --validate-task` checks both (see [server task files](../../../installer/README.md#server-task-files) for the full schema and authoring guide). Choose facts that cannot occur elsewhere on a good site, because a goal counts as reached on any screen that shows `expected_fact` and at least one of its `topic_terms`, matched case- and whitespace-insensitively in rendered visible text.
 
 ## How it works
 
 **1. Crawl** (`judge/wayfinding_audit.py`, installed as `/usr/local/bin/wayfinding-audit`). The controller runs it in the sandbox before the agent, after the `visual-v1` steps if that check is also named, with the goals on stdin and a 240 second bound. It serves the site locally and:
 
 - checks the landing page at 390x844 for horizontal overflow and visible navigation;
-- types one topic term into a search box on the landing page, if there is one, waits up to 1.5 seconds for a result, and otherwise presses Enter and waits again;
-- explores breadth-first at 1280x800 by clicking every enabled link, button, tab and summary, treating each distinct screen as a state and starting every step as a first visit with empty cookies and storage;
+- types the first word of the first goal's first topic term into the first *visible* search box on the landing page, if there is one, waits up to 1.5 seconds for a visible result, and otherwise presses Enter and waits again;
+- explores breadth-first at 1280x800 by clicking every enabled link, button, tab and summary, treating each distinct screen as a state, clicking `#`, `#!` and `javascript:` controls by DOM index rather than skipping them as static self-URLs, skipping static URLs already visited or known to be broken, and starting every step as a first visit with empty cookies and storage while verifying that the restored `state_fingerprint` matches after reload and click replay;
 - finds the states that show each goal's fact and the shortest click path to them;
 - prints the metrics and, for each decision screen on a shortest path, its headings, its options and the options that lead on, compressed to fit the 16 KiB the executor captures.
 
-**2. Label clarity** (`judge/judge.py`). For each goal and decision screen the judge model picks the option a first-time visitor would click and says whether the choice was ambiguous. It is asked three times independently. A correct clear pick earns 1, a correct ambiguous pick 0.5 and a miss 0. A goal's clarity is the product over its path.
+**2. Label clarity** (`judge/judge.py`). For each multi-click goal and decision screen the judge model picks the option a first-time visitor would click and says whether the choice was ambiguous. It is asked three times independently. A correct clear pick earns 1, a correct ambiguous pick 0.5 and a miss 0; a step's clarity is the mean of its three samples and a goal's clarity is the product over its path. Reachable zero-click landing-page goals get `clarity = 0.0` when unstructured or on a single-page site without direct navigation (`visible_direct_nav == 0` and `states_crawled <= 1`), and `1.0` when structured on a multi-page site. Overall `label_clarity` is the mean across all goals (`0.0` for unreachable goals).
 
 **3. Score.**
 
 - `reachability` = goals found / all goals
-- `site_health` = link health × search (0.75 if broken) × mobile (0.85 for overflow or no visible navigation) × desktop overflow (0.85). Link health is `1 - (broken links + missing assets) / (links tried + missing assets)`, each counted once by address however many pages use it. A link is broken only when the page it opens fails to load; a control the crawler cannot click is not followed but is not broken. Any other failed response, such as a missing image, font or script, is a missing asset, and the working links on its page are still followed.
+- `site_health` = link health × search (0.75 if broken) × mobile (0.85 for overflow or no visible navigation) × desktop overflow (0.85). Link health is `1 - (broken links + missing assets) / (links tried + missing assets)`, each counted once by address however many pages use it. A link is broken only when the page it opens fails to load (and known-broken static URLs are not re-clicked across states); a control the crawler cannot click is not followed but is not broken. Any other failed response, such as a missing image, font or script, is a missing asset, and the working links on its page are still followed.
 - `click_efficiency` = mean of `1 / (1 + 0.35 × clicks)`, 0 for goals not found
-- `on_page_efficiency` = mean of `1 / (1 + 0.35 × (scan + scroll + landing + prose))`, where a screen with `k` options costs `k/16 + (max(0, k - 12)/16)²` to scan, scroll is in screen heights, a landing page without direct navigation adds 1.2 and a fact buried in prose adds 2.5
+- `on_page_efficiency` = mean of `1 / (1 + 0.35 × (scan + scroll + landing + prose))`, where a screen with `k` options costs `k/16 + (max(0, k - 12)/16)²` to scan, scroll is in screen heights, a landing page without direct navigation adds 1.2 and a fact buried in unstructured prose (280+ characters or lacking visible `h1`–`h3` headings) adds 2.5
 - `score = reachability × site_health × (click_efficiency × on_page_efficiency × label_clarity)^(1/3)`
 
 Every constant is in `judge/wayfinding/wayfinding-v1.json`. A site that does not render, or an audit that exceeds its 240 seconds, scores 0.
