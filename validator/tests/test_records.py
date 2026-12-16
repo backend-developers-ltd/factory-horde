@@ -338,8 +338,7 @@ def test_evaluation_policy_preserves_opaque_judge_fields() -> None:
         "model": "claude-test-1",
         "requirements": ["Add", "Remove"],
         "weights": [3, 1],
-        "checks": ["visual-v1"],
-        "category_weights": {"functional": 2},
+        "check_weight": {"functional": 2, "visual-v1": 1},
         "custom_rubric": {"nested": [1, 2]},
     }
     policy = EvaluationPolicy.model_validate(payload)

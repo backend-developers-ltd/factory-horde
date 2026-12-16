@@ -121,7 +121,7 @@ VISUAL_TASK = {
         "The home page names the bakery.",
         "The home page lists the opening hours.",
     ],
-    "checks": ["visual-v1"],
+    "check_weight": {"functional": 1, "visual-v1": 1},
 }
 
 
@@ -147,8 +147,8 @@ def open_session(
     (inputs / "task.json").write_text(json.dumps(manifest))
     (inputs / "specification.md").write_bytes(specification)
     evaluation = {"protocol_version": 1, "mode": "review", "requirements": task["requirements"]}
-    if "checks" in task:
-        evaluation["checks"] = task["checks"]
+    if "check_weight" in task:
+        evaluation["check_weight"] = task["check_weight"]
     (inputs / "evaluation.json").write_text(json.dumps(evaluation))
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://inference-proxy.invalid:8080")
     stop, failures = threading.Event(), list[BaseException]()
