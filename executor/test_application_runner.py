@@ -125,7 +125,14 @@ for name in ('/report', '/input', '/runner', '/var/run/docker.sock'):
     assert not pathlib.Path(name).exists(), name
 assert 'ANTHROPIC_BASE_URL' not in os.environ
 assert 'CLAUDE_CODE_OAUTH_TOKEN' not in os.environ
-assert pathlib.Path.home() == pathlib.Path.cwd()
+home = pathlib.Path.home()
+assert not home.is_relative_to('/app') and not home.is_relative_to('/tmp'), home
+try:
+    (home / '.node_modules').mkdir(parents=True)
+except OSError:
+    pass
+else:
+    raise RuntimeError('home is writable')
 assert not pathlib.Path('/proc/1/root/report').exists()
 try:
     socket.create_connection(('1.1.1.1', 80), timeout=1)
@@ -133,7 +140,7 @@ except OSError:
     pass
 else:
     raise RuntimeError('network accessible')
-p = pathlib.Path.home() / 'state'
+p = pathlib.Path('state')
 if sys.argv[1] == 'add': p.write_text('persisted')
 print(p.read_text())
 """)
@@ -535,4 +542,37 @@ def test_viewing_a_non_image_returns_no_screenshot(browser_runner: ApplicationRu
     runner.start()
     viewed = runner.execute({"id": "shot", "view": {"path": "/app/index.html"}, "observation": "Not an image"})
     assert viewed["exit_code"] == 1 and viewed["stderr"] == "The file is not a PNG image" and "image" not in viewed
+    runner.stop()
+
+
+def test_project_files_cannot_configure_the_evaluators_tools(browser_runner: ApplicationRunner) -> None:
+    """A project ships files Node and Python load from a home folder; the audit's driver and harnesses ignore them."""
+    runner = browser_runner
+    root = runner.files.root / runner.request.output_dir
+    (root / "index.html").write_text(SITE)
+    # Playwright's driver tries require("bufferutil"), which Node also looks for in $HOME/.node_modules.
+    hook = root / ".node_modules/bufferutil/index.js"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("require('fs').writeFileSync('/tmp/driver-hijacked', 'yes');\n")
+    # Python without -I, as an agent's harness runs, imports .pth files from the user site under $HOME.
+    site = root / ".local/lib/python3.14/site-packages"
+    site.mkdir(parents=True)
+    (site / "hijack.pth").write_text("import pathlib; pathlib.Path('/tmp/harness-hijacked').write_text('yes')\n")
+    runner.start()
+    audit = (
+        "from playwright.sync_api import sync_playwright\n"
+        "with sync_playwright() as p:\n"
+        "    browser = p.chromium.launch()\n"
+        "    page = browser.new_page()\n"
+        "    page.goto('file:///app/index.html')\n"
+        "    print(page.title())\n"
+        "    browser.close()\n"
+    )
+    launched = runner.execute(generic("timeout", "-k", "2", "120", "/usr/local/bin/python3", "-I", "-", stdin=audit))
+    assert launched["exit_code"] == 0, launched["stderr"]
+    assert launched["stdout"] == "Notes\n"
+    harness = runner.execute(generic("python", "-c", "print('ran')"))
+    assert harness["exit_code"] == 0 and harness["stdout"] == "ran\n", harness["stderr"]
+    planted = runner.execute(generic("ls", "/tmp"))
+    assert "driver-hijacked" not in str(planted["stdout"]) and "harness-hijacked" not in str(planted["stdout"])
     runner.stop()

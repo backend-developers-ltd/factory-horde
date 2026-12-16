@@ -1033,8 +1033,10 @@ class ApplicationRunner:
             f"type=bind,src={submission},dst=/submission,readonly",
             "--workdir",
             "/app",
+            # Home is a missing folder on the read-only root: what Node, Python and Chromium load from home
+            # (Node's ~/.node_modules, Python's user site, Chromium's ~/.pki) can never be a project file.
             "--env",
-            "HOME=/app",
+            "HOME=/nonexistent",
             "--env",
             "PYTHONPATH=/app/.deps",
             # Browser and font caches stay out of the evaluated project copy.
