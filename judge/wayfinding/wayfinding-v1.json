@@ -9,6 +9,7 @@
   "limits": {
     "max_states": 150,
     "max_seconds": 180,
+    "max_second_pass_presses": 40,
     "search_wait_ms": 1500,
     "max_label_chars": 100,
     "max_heading_chars": 60,
