@@ -41,7 +41,7 @@ Follow [published operator installation](../installer/README.md#published-operat
 ```bash
 umask 077
 curl -fsSL "$RELEASE_URL/refinery/validator.env.example" -o "$HOME/operator.env"
-# Fill in HOST_WALLET_DIR, VALIDATOR_HOTKEY, OPENROUTER_API_KEY, METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD.
+# Fill in HOST_WALLET_DIR, VALIDATOR_HOTKEY, OPENROUTER_API_KEY, METRICS_UPSTREAM_USER, METRICS_UPSTREAM_PASSWORD and LOKI_URL.
 bash "$BOOTSTRAP/install.sh" "$HOME/factory-horde" --env-file "$HOME/operator.env" --ref "$RELEASE_REF"
 ```
 
@@ -88,4 +88,4 @@ The deployment changes no subnet setting. It expects subnet 11 to allow registra
 - **Round length.** Rounds last 60 minutes (30/5/25 minutes) instead of the default two hours (60/5/55 minutes), and start every 6 hours instead of back to back.
 - **Network access.** Both servers share the chain's private VLAN. Outside miners cannot reach the chain, which a real subnet would expose publicly.
 - **Pylon EVM endpoints.** Both Pylons keep their default public mainnet EVM endpoints; FactoryHorde does not use EVM calls.
-- **Monitoring.** Alloy pushes metrics to the company monitoring stack; only its generic host and silence alerts apply, with no FactoryHorde-specific rules. The local Prometheus listens on the validator's loopback only.
+- **Monitoring.** Alloy pushes metrics and logs to the company monitoring stack; only its generic host and silence alerts apply, with no FactoryHorde-specific rules. The local Prometheus listens on the validator's loopback only.
