@@ -46,7 +46,7 @@ loki.process "factory" {
 
 loki.write "default" {
 	endpoint {
-		url = coalesce(sys.env("LOKI_URL"), "https://loki.reef.pl") + "/loki/api/v1/push"
+		url = sys.env("LOKI_URL") + "/loki/api/v1/push"
 
 		basic_auth {
 			username = sys.env("LOKI_USER")
