@@ -196,7 +196,7 @@ pinned Grafana Alloy, which scrapes the same targets and pushes OTLP to the comp
 gateway (`METRICS_UPSTREAM_URL`, default `https://alloy.reef.pl`) with `METRICS_UPSTREAM_USER`/`_PASSWORD`;
 dashboards live in the central Grafana. The gateway stamps identity labels from the inventory in
 `prometheus-grafana-monitoring`, so the Alloy config sets none. With the same login Alloy sends logs to Loki
-(`LOKI_URL`, default `https://loki.reef.pl`): this project's validator and Pylon, the executor's journal and the
+(`LOKI_URL`, no default; without it no logs are sent): this project's validator and Pylon, the executor's journal and the
 factory and judge containers (`service_name="workload"`, the job ID in structured metadata), read from Docker's
 `json-file` logs in a read-only `/var/lib/docker/containers`, without the Docker socket (`installer/README.md`).
 Refinery enables the profile. No remote-write or tracing sidecar runs.

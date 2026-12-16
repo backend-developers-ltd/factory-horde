@@ -41,7 +41,7 @@ Follow [published operator installation](../installer/README.md#published-operat
 ```bash
 umask 077
 curl -fsSL "$RELEASE_URL/refinery/validator.env.example" -o "$HOME/operator.env"
-# Fill in HOST_WALLET_DIR, VALIDATOR_HOTKEY, OPENROUTER_API_KEY, METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD.
+# Fill in HOST_WALLET_DIR, VALIDATOR_HOTKEY, OPENROUTER_API_KEY, METRICS_UPSTREAM_USER, METRICS_UPSTREAM_PASSWORD and LOKI_URL.
 bash "$BOOTSTRAP/install.sh" "$HOME/factory-horde" --env-file "$HOME/operator.env" --ref "$RELEASE_REF"
 ```
 

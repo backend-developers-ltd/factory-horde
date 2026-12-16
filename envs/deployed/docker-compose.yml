@@ -176,7 +176,7 @@ services:
 
   # Optional push to the company monitoring stack, started only with COMPOSE_PROFILES=alloy in .env;
   # that profile also needs METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD. Metrics go to the OTLP
-  # gateway, logs to Loki with the same login.
+  # gateway, logs to Loki at LOKI_URL with the same login; without LOKI_URL no logs are sent.
   alloy:
     # alloy:v1.21.1
     image: docker.io/grafana/alloy@sha256:4039c971193053a84e53dd9ed3e7d4561c069256b024631cd3498a353ed7ece8
@@ -189,7 +189,7 @@ services:
       METRICS_UPSTREAM_PASSWORD: "${METRICS_UPSTREAM_PASSWORD:-}"
       PYLON_METRICS_TOKEN: "${PYLON_METRICS_TOKEN:?}"
       NODE_EXPORTER_PORT: "${NODE_EXPORTER_HOST_PORT:-9100}"
-      LOKI_URL: "${LOKI_URL:-https://loki.reef.pl}"
+      LOKI_URL: "${LOKI_URL:-}"
       # Compose sets this to the project's name (--project-name), so Alloy keeps only this project's
       # validator and pylon logs, not those of another project on the host.
       COMPOSE_PROJECT_NAME: "${COMPOSE_PROJECT_NAME}"
