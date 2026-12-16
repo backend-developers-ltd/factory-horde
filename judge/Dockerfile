@@ -23,8 +23,10 @@ RUN apt-get update \
 COPY --from=claude /opt/axe/node_modules/axe-core/axe.min.js /usr/local/share/factory-horde/axe.min.js
 COPY skills /usr/local/bin/skills
 COPY visual /usr/local/bin/visual
-# The fixed website audit of visual-v1 runs in the application sandbox, which is this image.
+COPY wayfinding /usr/local/bin/wayfinding
+# The fixed website audits of visual-v1 and wayfinding-v1 run in the application sandbox, which is this image.
 COPY --chmod=0555 site_audit.py /usr/local/bin/site-audit
+COPY --chmod=0555 wayfinding_audit.py /usr/local/bin/wayfinding-audit
 COPY --chmod=0555 judge.py /usr/local/bin/factory-horde-judge
 # The root filesystem is read-only at run time; /tmp is the only writable scratch space.
 ENV HOME=/tmp/home \

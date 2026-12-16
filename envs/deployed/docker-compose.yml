@@ -76,6 +76,8 @@ services:
       # Optional score reports to a facilitator's subnet dashboard (spec/score-report.md); both or neither.
       SCORE_REPORT_URL: "${SCORE_REPORT_URL:-}"
       SCORE_REPORT_TOKEN: "${SCORE_REPORT_TOKEN:-}"
+      # Optional Sentry project that receives every error the validator logs; empty disables it.
+      SENTRY_DSN: "${SENTRY_DSN:-}"
       VALIDATOR_LOGGING_FORMAT: json
       VALIDATOR_OTEL_SDK_DISABLED: "true"
       VALIDATOR_OTEL_SERVICE_NAMESPACE: factory-horde

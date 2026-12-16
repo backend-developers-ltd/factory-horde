@@ -353,6 +353,16 @@ def test_evaluation_policy_preserves_opaque_judge_fields() -> None:
         EvaluationPolicy.model_validate({"mode": "review", "model": "bad model!"})
 
 
+def test_report_alert_is_optional_bounded_text() -> None:
+    report = decode_record((FIXTURES / "report.json").read_bytes(), JudgeReport)
+    assert report.alert is None
+    alerted = JudgeReport.model_validate(report.model_dump() | {"alert": "crawl stopped early"})
+    assert alerted.alert == "crawl stopped early"
+    for bad in ("", "x" * 513, 1):
+        with pytest.raises(ValidationError, match="alert"):
+            JudgeReport.model_validate(report.model_dump() | {"alert": bad})
+
+
 def test_report_categories_fixture_decodes() -> None:
     report = decode_record((FIXTURES / "report-categories.json").read_bytes(), JudgeReport)
     assert report.categories == {"task-requirements": 0.75, "visual-v1": 0.875}

@@ -261,6 +261,10 @@ Each networked workload gets its own small internal network. Docker's default ad
 
 That allows 256 new networks of 254 hosts each; existing networks keep their subnets and `bip` pins the default bridge. Choose a base that overlaps no existing network or host route (`ip -4 route`). `live-restore` keeps containers running across later daemon restarts, but the restart that applies this file still stops all containers unless it was already enabled, so apply it when no factory or judge is running (`docker ps --filter label=factory_horde.job_id` is empty). Validate first with `sudo dockerd --validate --config-file /etc/docker/daemon.json`, then `sudo systemctl restart docker`. Enable the profile and the key before or together with `EXECUTOR_FACTORY_NETWORK`: while the network does not exist, Docker refuses to start factory and judge containers and those jobs fail without a score.
 
+## Error alerts
+
+With `SENTRY_DSN` in `.env` the validator sends every error it logs to that Sentry project, for example `judge_alert`, `judge_evaluation_unavailable`, `miner_excluded` and `round_without_weights`. Leave it empty to only log them.
+
 ## Score reports
 
 With `SCORE_REPORT_URL` and `SCORE_REPORT_TOKEN` in `.env` the validator reports each completed round to a
@@ -302,32 +306,152 @@ missing expected executions are not permission to create replacements.
 
 ### Server task files
 
-The installer creates its default `tasks/` directory as the operator without replacing its contents. Set `TASK_DIRECTORY` to an absolute operator-owned directory. The validator discovers every non-hidden `*.json` file directly in that directory at each new admission; no `TASK_FILE` selector is needed. Filenames are descriptive operator choices, such as `todo.json` or `calculator.json`; `current.json` has no special meaning. Each file contains one JSON object with `specification`, an optional ordered `requirements` list, optional `weights` and an optional `check_weight` object. The directory is mounted read-only at `/tasks` and passed to the validator as `VALIDATOR_TASK_DIRECTORY`.
+The installer creates its default `tasks/` directory as the operator without replacing its contents. Set `TASK_DIRECTORY` to an absolute operator-owned directory. The validator discovers every non-hidden regular `*.json` file directly in that directory at each new admission, sorted by filename; no `TASK_FILE` selector is needed. Filenames are descriptive operator choices, such as `todo.json` or `calculator.json`; `current.json` has no special meaning. Each file contains one strict UTF-8 JSON object (at most 1 MiB, without duplicate keys or `NaN`/`Infinity`) with `specification`, optional `requirements`, optional `weights`, optional `check_weight` and optional `wayfinding_goals` (required when `wayfinding-v1` is named in `check_weight`). The directory is mounted read-only at `/tasks` and passed to the validator as `VALIDATOR_TASK_DIRECTORY`.
 
 All discovered tasks run for every miner in every round, with separate factory and judge executions and isolated input/output directories per task. Admission freezes the complete task set before discovery and persists every execution identity before publishing work. Recovery uses that snapshot, including when source files are edited, added or removed. The round score is the equal-weight mean of a miner’s task scores. A miner must have an accepted score for every task to participate; any missing score, whether from a submission failure or unavailable judging, excludes only that miner, and the other miners are still weighted. Existing 90/10 allocation and tie handling apply to the mean scores.
 
 Rounds start back to back unless `ROUND_INTERVAL_SECONDS` (at least one round: `GENERATION_SECONDS + CONFIRMATION_SECONDS + EVALUATION_SECONDS`) starts them that far apart; the validator idles in between, and a changed value applies after the start already scheduled. A slot the validator misses until its generation window has closed is skipped, and the previous round keeps supplying weights. Every factory and judge pays for its inference, so `SCORE_REUSE_SECONDS` avoids rerunning unchanged submissions: when the previous round counted an accepted score for a miner's task and the miner's image digest, the task file (name and content, with `JUDGE_MODE` and `JUDGE_MODEL`) and the judge image are unchanged, the new round counts that score again without running the factory or judge, as long as the judge that produced it ran less than `SCORE_REUSE_SECONDS` before. Each unchanged submission is therefore evaluated again once per window; rejected submissions and unavailable evaluations always run again. Both settings are empty by default. The production and Refinery examples start a round every 6 hours and reuse scores for a day, so a new image is evaluated within 6 hours and an unchanged one once a day.
 
-A task is judged only through what the judge can run in its networkless application sandbox: Python, Node.js, POSIX shell and headless Chromium with Playwright, plus declared PyPI wheels and npm packages through the registry proxy. For a static website, ask for ready-to-serve files with an `index.html` in a stated directory, no build step and no resources from other hosts, which fail offline; state visual requirements in terms the judge can check on a screenshot, such as a viewport width. `localnet/fixtures/behavioral/site-task.json` is an example.
+A task is judged only through what the judge can run in its networkless application sandbox: Python, Node.js, POSIX shell and headless Chromium with Playwright, plus declared PyPI wheels and npm packages through the registry proxy. For a static website, ask for ready-to-serve files with an `index.html` in the project root (or a single shallowest directory), no build step and no resources from other hosts, which fail offline. `localnet/fixtures/behavioral/site-task.json` is a minimal interactive-website example without fixed visual/wayfinding checks.
 
-`check_weight` maps names to weights and decides both which fixed checks the judge runs and how much each part of the score counts. A key that names one of the judge's checks, such as `visual-v1`, runs that check. The key `task-requirements` weighs the task's written `requirements`, which are always scored: it is the only key with a default, 1 when absent. Any other key, such as a misspelt check, is refused. The validator freezes the task's scoring fields verbatim; the judge validates them, adds each check's internal criteria from its own definition after the written requirements, with checks in name order, and grades them with a fixed routine instead of exploring the submission, while the agent tests the written requirements. `visual-v1`, the only check today, is a single visual category that grades a static website's appearance across four internal criteria: `render` (the site renders without failed assets, horizontal overflow, overlapping, illegibly small or low-contrast text at desktop and mobile widths), `layout` (clear visual hierarchy and orderly layout), `finish` (coherent, finished colour, typography and component styling) and `imagery` (imagery that fits the brief and is well integrated). Its definition, with every rule and threshold, is `judge/visual/visual-v1.json`; its routine, a scripted audit of the rendered site and a vision checklist, is described in `judge/README.md`. Because scoring is solely the judge's domain, scoring-field errors (unknown `check_weight` keys, empty or untrimmed requirements, invalid weights or names) are detected by the judge rather than at admission and make every evaluation of the round unavailable; validate a candidate file against the installation's judge image with `( . ./judge.env && docker run --rm -v /path/to/task.json:/task.json:ro "$VALIDATOR_JUDGE_IMAGE" --validate-task /task.json )` (or `uv run --project validator python judge/judge.py --validate-task <task.json>` in a repository checkout) before saving it. Factories are given the task as `/input/specification.md`. The frozen policy is in `/input/evaluation.json`, which a factory can read but is not expected to. It names each check but not its criteria; their texts and rules are in the judge's definition of the check (`judge/visual/visual-v1.json` in this repository). So for `visual-v1` the brief must state what the routine assumes: every asset is bundled in the project or drawn as SVG or CSS (the site is rendered offline), `index.html` is in the project root, and the site must look professionally designed at 1280 and 390 pixels wide without horizontal scrolling. `imagery` is always graded, so the brief must ask for imagery. A factory that delivers no site gets every visual criterion unmet. For example, abridged, a bakery task reads:
+Write updates atomically to a hidden (`.tmp`) or non-`.json` temporary file in `TASK_DIRECTORY`, then rename it to its final `.json` name. An empty configured directory, file over 1 MiB, malformed JSON, empty or oversized `specification`, or reserved validator fields (`mode`, `model`) block new admissions while existing rounds continue reconciling. Task files are operator data and are not release assets. When upgrading an installation that used `TASK_FILE`, retain `TASK_DIRECTORY` and remove the obsolete `TASK_FILE` setting. `TASK_SPECIFICATION` and `TASK_REQUIREMENTS` are likewise obsolete: move their task into a JSON file in `TASK_DIRECTORY` and remove both settings.
+
+#### Task JSON schema and validation constraints
+
+Factories receive only `specification` as `/input/specification.md`. They never see `requirements`, `weights`, `check_weight` or `wayfinding_goals`: those fields stay hidden until the factory is confirmed stopped, when the validator writes `/input/evaluation.json` for the judge.
+
+The validator freezes scoring fields verbatim and enforces only the outer task envelope (`specification`, no `mode` or `model`). The judge validates all scoring fields (`judge/judge.py`: `validate_task_file`, `parse_policy`, `parse_wayfinding_goals`); any scoring-field error makes every evaluation in the round fail as `Review unavailable:` (`judge_evaluation_unavailable`), excluding miners and producing no weights. Always validate every new or edited task file with `--validate-task` before deploying it.
+
+| Field | Required | Exact constraints |
+|---|---|---|
+| `specification` | Always | String of `1` to `200,000` characters, non-empty after stripping whitespace. The only task text visible to factories. |
+| `requirements` | Whenever `check_weight` or `weights` is set | Non-empty array of unique, trimmed, non-empty strings (`item == item.strip()`, no duplicates). Graded by the adaptive Claude agent under `task-requirements`. May be omitted only on plain whole-specification tasks that set neither `check_weight` nor `weights` (where `[specification.strip()]` becomes the single criterion). `[]` is rejected. |
+| `weights` | No | Array of integers in `1..1000` (booleans rejected), with exact length equal to `requirements`. Equal weight (`1`) per requirement when omitted. |
+| `check_weight` | No | Object mapping category names to integers in `1..1000` (booleans rejected). Allowed keys: `"task-requirements"`, `"visual-v1"`, `"wayfinding-v1"`. `"task-requirements"` is always scored and defaults to `1` when omitted from `check_weight`. Internal check criteria (such as `"render"`, `"layout"`, `"finish"`, `"imagery"`) cannot be weighted individually; any unknown or misspelt key fails evaluation. |
+| `wayfinding_goals` | Required when `"wayfinding-v1"` is in `check_weight`; forbidden otherwise | Array of `1` to `20` goal objects, each with exact keys `{"id", "goal", "expected_fact", "topic_terms"}` (no extra or missing keys). |
+
+Each entry in `wayfinding_goals` has exact schema constraints:
+
+- `id`: unique across the task, `1` to `64` characters, matching `^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$` (lowercase words joined by single hyphens).
+- `goal`: trimmed non-empty string, `1` to `500` characters (`goal == goal.strip()`). Describes what a first-time visitor is trying to find; shown to the blinded label-clarity model without `expected_fact` or URLs.
+- `expected_fact`: trimmed non-empty string, `1` to `200` characters (`expected_fact == expected_fact.strip()`). Matched case-insensitively and whitespace-normalized (`re.sub(r"\s+", " ", text.lower()).strip()`) against rendered visible text to confirm reachability.
+- `topic_terms`: array of `1` to `10` trimmed non-empty strings, each `1` to `100` characters (`term == term.strip()`). At least one `topic_terms` entry must match (case- and whitespace-normalized) on the **same screen** as `expected_fact` so an accidental match elsewhere does not count. In addition, the first whitespace-delimited word of `wayfinding_goals[0].topic_terms[0]` is used to probe any visible search input on the landing page.
+
+Any unknown top-level field (and `mode` or `model`) is rejected. (`protocol_version` defaults to `1` if omitted.)
+
+#### How `visual-v1` and `wayfinding-v1` score sites
+
+Categories are scored in deterministic order: `task-requirements` first, then each enabled check from `check_weight` in alphabetical order (`visual-v1`, then `wayfinding-v1`). The task's overall score is the `math.fsum` weighted average `sum(category_weight × category_score) / sum(category_weights)`.
+
+- **`task-requirements`**: Graded by the adaptive Playwright agent (`met=1`, `partial=0.5`, `unmet=0`), averaged with `weights` (`sum(w_i × p_i) / sum(w_i)`), or equally when `weights` is omitted.
+- **`visual-v1`** (`judge/visual/visual-v1.json`, `judge/site_audit.py`): Adds four internal criteria (`render`, `layout`, `finish`, `imagery`) scored as `(render + layout + finish + imagery) / 4`.
+  - Serves `index.html` (project root, else the single shallowest excluding dot-directories and `node_modules`) offline on localhost and renders at `1280x800` (top and one viewport down), `768x1024`, and `390x844`.
+  - `render` checks five automated audit rules: `R1` (decisive) zero failed loading requests (missing `/favicon.ico` ignored), `R2` (decisive) `scrollWidth <= innerWidth + 1` at `1280`, `768` and `390` px, `R3` no `>= 30%` painted text-line overlap at `1280` and `390` px, `R4` at most `20%` of text characters smaller than `12px` at `1280` and `390` px, and `R5` axe-core `color-contrast` failing on fewer than `3` elements or `< 5%` of text elements at `1280` and `390` px.
+  - `layout`, `finish` and `imagery` take 5 model checklist samples over 4 yes/no questions each from the three fixed screenshots. Mobile overflow caps `layout` at `partial` (`C1`). `imagery` requires `P1` — at `1280` or `390` px, at least one loaded `<img>`, inline `<svg>`, `<canvas>`, `<video>`, or CSS `background-image` of at least `100×100` px and `22,500` sq px (otherwise `imagery` is `unmet`) — and broken visible images cap `imagery` at `partial` (`C2`).
+- **`wayfinding-v1`** (`judge/wayfinding/wayfinding-v1.json`, `judge/wayfinding_audit.py`): Supplies one continuous numeric category score in `[0, 1]`: `reachability × site_health × (click_efficiency × on_page_efficiency × label_clarity)^(1/3)`.
+  - Crawls breadth-first in headless Chromium at `1280x800` (with a `390x844` landing check for mobile overflow and above-the-fold navigation) under a `240`-second subprocess bound, stopping at **150 screens (`max_states`)** or **180 seconds (`max_seconds`)** (or `output` if compressed decision screens exceed ~16 KiB). Every page plus every click-opened menu, tab, accordion, dialog or live text change counts as a state. Reaching `states`, `seconds` or `output` stops the crawl (unfound goals count as unreachable), keeps the score, and puts an `alert` in `report.json` logged as `judge_alert` (and sent to Sentry when `SENTRY_DSN` is set).
+  - Probes the first visible search input on the landing page with the first word of `wayfinding_goals[0].topic_terms[0]` (`1.5s` after typing, then `1.5s` after pressing Enter); clicks enabled links, buttons, tabs and `<summary>` elements cleanly with cleared cookies/storage per step (`#`, `#!` and `javascript:` controls are clicked by DOM index; known-broken static URLs are skipped after failing once; replay checks `state_fingerprint`); ignores elements below `10px` font size or Euclidean RGB color distance `35`.
+  - Penalizes broken links/assets, broken search (`×0.75`), mobile overflow or missing above-the-fold mobile navigation (`×0.85`), desktop landing overflow (`×0.85`), option scan load (`k/16 + (max(0, k - 12)/16)^2`), scroll distance, desktop landing pages without visible direct navigation (`visible_direct_nav == 0`, `+1.2`), and facts in unstructured prose (`>= 280` characters or no `h1`–`h3` heading, `+2.5`).
+  - Evaluates `label_clarity` across 3 blinded 1-goal-1-state choice samples per shortest-path decision screen (`1.0` clear match, `0.5` ambiguous match, `0.0` miss; product along path). Zero-click landing-page goals get `clarity = 0.0` when unstructured or on a single-page site without direct navigation (`visible_direct_nav == 0` and `states_crawled <= 1`), and `1.0` when structured on a multi-page site.
+  - Missing site or `240s` audit timeout scores `0.0` (`unmet`) for `wayfinding-v1` without failing `visual-v1` or `task-requirements`.
+
+See [the judge guide](../judge/README.md#visual-criteria) for full audit and artifact details.
+
+#### Authoring `specification`, `requirements` and `wayfinding_goals` together
+
+Because factories see only `specification`, every assumption of `visual-v1`, `wayfinding-v1` and `requirements` must be explicitly stated in `specification`:
+
+1. **Writing `specification` for `visual-v1`**:
+   - Require ready-to-serve static files with `index.html` in the project root and no build step.
+   - Require 100% offline execution: every stylesheet, script, font and image must be bundled locally or drawn with inline SVG/CSS; forbid external hosts and CDNs.
+   - Explicitly ask for meaningful domain imagery (`>= 100×100` px and `>= 22,500` sq px) — `imagery` (`P1`) is always graded.
+   - Require clean responsive layout without horizontal overflow at desktop (`1280px`), tablet (`768px`) and mobile (`390px`), legible text (`>= 12px`) and strong contrast.
+
+2. **Writing `specification` for `wayfinding-v1`**:
+   - Include **all** concrete catalog, specification, pricing, schedule and policy facts directly in `specification` so every compliant site renders each `expected_fact` alongside its `topic_terms`.
+   - Ask for clear multi-page or categorized navigation visible above the fold on both desktop and mobile (not hidden behind a desktop hamburger drawer or dumped onto one unnavigated page).
+   - Ask for structured presentation — headings (`h1`–`h3`), product cards, tables and bullet/definition lists (`< 280` chars per text block) — rather than prose walls.
+   - Keep the implied state graph well within **150 states** and **180 seconds**. Every distinct page, tab, accordion, dropdown and dialog adds states; avoid specifying controls whose visible text changes combinatorially across many items (such as an unbounded live cart counter badge updated on every "Add to cart" click across a large catalog).
+   - If you ask for a landing-page search input, state clearly that typing or pressing Enter filters or navigates cleanly to matching items.
+
+3. **Writing `wayfinding_goals`**:
+   - Choose distinctive `expected_fact` values (exact numbers, units, prices, durations) that will not match accidentally on unrelated pages.
+   - Match punctuation and hyphens identically between `specification`, `expected_fact` and `topic_terms` — matching normalizes case and whitespace only, not hyphens or symbols (`"eco-mode"` does not match `"eco mode"`).
+   - Make `wayfinding_goals[0].topic_terms[0]` start with a strong single-word keyword (such as a product name) because its first word probes any visible search input on the landing page.
+   - Phrase `goal` from a first-time visitor's perspective without leaking `expected_fact` or file paths/URLs, since the blinded label-clarity model sees `goal` beside the site's headings and link labels.
+
+4. **Writing `requirements` and `weights` (`task-requirements`)**:
+   - Focus `requirements` on **behavioral, interactive and data-integrity** checks that fixed audits do not test: form validation, calculations, interactive filters/search behavior, sorting and `localStorage` persistence across page reloads.
+   - Do **not** repeat `visual-v1` styling/overflow checks or `wayfinding-v1` navigation checks; the adaptive agent is instructed not to re-grade appearance or wayfinding.
+   - Write each requirement as an observable public-UI behavior and assign integer `weights` (`1..1000`) when some requirements matter more than others.
+
+#### Examples and validation
+
+Abridged `visual-v1` bakery snippet:
 
 ```json
 {
   "specification": "Build a static website for Maple Street Bakery ... index.html in the project root ... Include imagery of the bakery's products. Bundle every asset or draw graphics as SVG or CSS; nothing may be loaded from another host.",
   "requirements": ["The home page lists the opening hours Tuesday to Sunday, 7:00 to 15:00."],
-  "check_weight": {"task-requirements": 1, "visual-v1": 1}
-}
-```
-
-The task's score is the weighted mean of categories. `task-requirements` is the written requirements: its score is `sum(weight × points) / sum(weights)` over them, with `weights` (one positive integer of at most 1000 per requirement, in the order of `requirements`; without it every requirement counts equally) and the verdict points met 1, partial 0.5, unmet 0. Each named check is one category of its own (e.g. `visual-v1`), scored by the plain mean of its internal criteria's verdict points (`(render + layout + finish + imagery) / 4` for `visual-v1`). The weights in `check_weight` are positive integers of at most 1000; a check's internal criteria, such as `render`, cannot be weighted. The task's score is then `sum(category weight × category score) / sum(category weights)`. Without `check_weight` no check runs and the requirements, reported as `task-requirements`, are the whole score. With equal category weights and `visual-v1`, one unmet requirement out of nine scores `(8/9 + 1) / 2 ≈ 0.944` and one failed `layout` question (making `visual-v1` score `(1 + 0.5 + 1 + 1) / 4 = 0.875`) scores `(1 + 0.875) / 2 = 0.9375`. This task weights its written requirements twice as much as `visual-v1`:
-
-```json
-{
-  "specification": "Build a static website for a bakery ...",
-  "requirements": ["Shows the opening hours", "Shows the address"],
   "check_weight": {"task-requirements": 2, "visual-v1": 1}
 }
 ```
 
-Write a complete replacement to a hidden or non-JSON temporary file, then rename it atomically to its final `.json` name. An empty configured directory, malformed JSON, an empty or oversized `specification`, or a reserved validator field (`mode`, `model`) blocks new admissions while existing work continues to reconcile. Omitting `requirements` (when neither `check_weight` nor `weights` is set) uses the whole specification; an empty `requirements` list or untrimmed requirement text is rejected by the judge. Task files are operator data and are not release assets. When upgrading an installation that used `TASK_FILE`, retain `TASK_DIRECTORY` and remove the obsolete `TASK_FILE` setting. `TASK_SPECIFICATION` and `TASK_REQUIREMENTS` are likewise obsolete: move their task into a JSON file in `TASK_DIRECTORY` and remove both settings.
+In that bakery task, `task-requirements` carries twice the weight of `visual-v1`. If `requirements` scored `1.0` and `visual-v1` missed one `layout` question (`layout = partial = 0.5`, making `visual-v1 = (1 + 0.5 + 1 + 1) / 4 = 0.875`), the task score is `(2 × 1 + 1 × 0.875) / 3 ≈ 0.9583`.
+
+Complete task example combining `task-requirements`, `visual-v1` and `wayfinding-v1`:
+
+```json
+{
+  "specification": "Build a multi-page static website for Ridgeway Cycle Works, served from index.html in the project root with no build step required. Bundle every stylesheet, script, font and image locally or draw graphics as inline SVG or CSS; nothing may be loaded from external hosts. Include meaningful custom SVG or bundled imagery (>= 100x100 px) on the home page and across the catalog. Design a coherent, professionally finished layout that stays legible (>= 12px body text, strong contrast) with zero horizontal overflow at desktop (1280x800), tablet (768x1024) and mobile (390x844) widths. Provide a visible navigation bar above the fold on both desktop and mobile linking to Home (index.html), Bikes (bikes.html), Lighting & Gear (gear.html), Workshop (workshop.html) and Warranty & Shipping (warranty.html). Present content in structured cards, tables and bullet or definition lists under clear headings rather than long prose paragraphs. On index.html, provide a visible site search input that filters or navigates to matching products or services as the visitor types or presses Enter. Include these exact catalog, service and policy details: on bikes.html, list the Crestline E-7 commuter e-bike ($2,150, weight 18.4 kg, eco mode pedal-assist range 95 km) and the Granite Trail 29 hardtail ($1,390, 120 mm suspension travel); on gear.html, list the Beacon 800 front headlight ($79, 800 lumens, 18 hours runtime on low beam) and the Sentinel U-Lock ($64, 1.35 kg); on workshop.html, show a service menu table with Hydraulic brake bleed ($45), Full seasonal tune-up ($110) and Wheel truing ($35), plus an interactive Frame Size & Tire Pressure Calculator (accepting rider height 140-210 cm and total weight 45-150 kg, rejecting empty or out-of-range inputs with a clear inline error) and a Saved Maintenance Reminders widget (an input labelled \"Maintenance note\", an \"Add reminder\" button that ignores empty input, per-item Delete buttons, and localStorage persistence across reloads); on warranty.html, state that the Frame warranty covers manufacturing defects on bicycle frames for 7 years and standard shipping takes 2 business days (free over $100, $12 flat rate under $100).",
+  "requirements": [
+    "Using the home page search box for \"Crestline\" surfaces the Crestline E-7 product details without console errors or failed local requests.",
+    "The workshop Frame Size & Tire Pressure Calculator displays a recommended frame size and tire PSI for valid inputs and rejects empty or out-of-range inputs with a visible validation error.",
+    "Adding a non-empty maintenance reminder on the workshop page displays it in the list while empty input adds nothing, deleting an item removes only that item, and changes persist in localStorage across page reloads."
+  ],
+  "weights": [1, 2, 2],
+  "check_weight": {
+    "task-requirements": 2,
+    "visual-v1": 1,
+    "wayfinding-v1": 2
+  },
+  "wayfinding_goals": [
+    {
+      "id": "commuter-ebike-range",
+      "goal": "Find the eco-mode pedal-assist range for the Crestline E-7.",
+      "expected_fact": "95 km",
+      "topic_terms": ["Crestline E-7", "eco mode"]
+    },
+    {
+      "id": "headlight-low-runtime",
+      "goal": "Check how long the Beacon 800 headlight runs on low beam.",
+      "expected_fact": "18 hours",
+      "topic_terms": ["Beacon 800", "headlight"]
+    },
+    {
+      "id": "brake-bleed-fee",
+      "goal": "Find the workshop fee for a hydraulic brake bleed.",
+      "expected_fact": "$45",
+      "topic_terms": ["Hydraulic brake bleed", "brake bleed"]
+    },
+    {
+      "id": "frame-warranty-coverage",
+      "goal": "Find out how long manufacturing defects on bicycle frames are covered.",
+      "expected_fact": "7 years",
+      "topic_terms": ["Frame warranty", "warranty"]
+    }
+  ]
+}
+```
+
+Validate any candidate task file before placing it in `TASK_DIRECTORY`:
+
+```sh
+# From a repository checkout:
+uv run --project validator python judge/judge.py --validate-task /path/to/task.json
+
+# Or on a validator server, against the installation's pinned judge image:
+( . ./judge.env && docker run --rm -v /path/to/task.json:/task.json:ro "$VALIDATOR_JUDGE_IMAGE" --validate-task /task.json )
+```
+
+A valid file prints `{"event": "task_valid", ...}` with its expanded criteria count and category weights and exits `0`.

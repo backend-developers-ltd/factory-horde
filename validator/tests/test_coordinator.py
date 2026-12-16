@@ -22,7 +22,7 @@ from validator.coordinator import (
     Schedule,
 )
 from validator.discovery import DiscoverySnapshot
-from validator.record_files import RecordFiles
+from validator.record_files import RecordFiles, encode_record
 from validator.records import (
     CohortMember,
     Deadlines,
@@ -335,8 +335,6 @@ def test_configured_specification_is_frozen_with_the_admission(fixture: Fixture)
         == pending.evaluation
         == EvaluationPolicy.model_validate({"mode": "fixture", "requirements": ["Add", "Remove"]})
     )
-    for job in result.jobs:
-        assert repository.files.read(f"{job.input_dir}/evaluation.json", EvaluationPolicy) == pending.evaluation
 
 
 @pytest.mark.parametrize(
@@ -689,17 +687,42 @@ def test_round_completion_logs_validator_side_exclusions(tmp_path: Path) -> None
     assert "round_without_weights" not in events
 
 
+def test_judge_alert_is_logged_as_an_error_without_changing_the_score(fixture: Fixture) -> None:
+    plan = fixture.start()
+    for member in plan.cohort:
+        fixture.status(request_for(plan, member, "factory"))
+    fixture.coordinator().tick(plan.deadlines.evaluation_start, BEAT)
+    for member in plan.cohort:
+        fixture.status(request_for(plan, member, "judge"))
+    judge = request_for(plan, plan.cohort[0], "judge")
+    alerted = fixture.repository.rounds.report(judge).model_copy(update={"alert": "crawl stopped early"})
+    fixture.repository.files.write_bytes(f"{judge.report_dir}/report.json", encode_record(alerted), immutable=False)
+    with structlog.testing.capture_logs() as logs:
+        fixture.coordinator().tick(plan.deadlines.round_end, BEAT)
+        fixture.coordinator().tick(plan.deadlines.round_end + timedelta(seconds=1), BEAT)
+    alerts = [entry for entry in logs if entry["event"] == "judge_alert"]
+    assert [(a["log_level"], a["miner_hotkey"], a["alert"]) for a in alerts] == [
+        ("error", judge.miner_hotkey, "crawl stopped early")
+    ]
+    decision = fixture.repository.read(judge)
+    assert decision is not None and decision.accepted is not None and decision.accepted.score == 0.0
+
+
 def test_judge_model_is_frozen_into_round_inputs(tmp_path: Path) -> None:
     repository = ResultRepository(RoundRepository(tmp_path), "review", JUDGE)
     fixture = Fixture(repository)
     coordinator = RoundCoordinator(
         repository, TIMING, JUDGE, fixture.discovery, "Build a CLI.", ("Add",), judge_model="claude-test-1"
     )
-    result = coordinator.tick(START, BEAT)
+    coordinator.tick(START, BEAT)
     plan = repository.rounds.rounds()[0].plan
     assert plan.evaluation is not None and plan.evaluation.model == "claude-test-1"
-    for job in result.jobs:
-        assert repository.files.read(f"{job.input_dir}/evaluation.json", EvaluationPolicy).model == "claude-test-1"
+    for member in plan.cohort:
+        fixture.status(request_for(plan, member, "factory"))
+    coordinator.tick(plan.deadlines.evaluation_start, BEAT)
+    for member in plan.cohort:
+        judge = request_for(plan, member, "judge")
+        assert repository.files.read(f"{judge.input_dir}/evaluation.json", EvaluationPolicy).model == "claude-test-1"
     legacy = EvaluationPolicy(mode="review")
     assert "model" not in legacy.model_dump()
 

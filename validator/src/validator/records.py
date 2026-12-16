@@ -395,6 +395,11 @@ class JudgeReport(JobIdentity):
         default=None, exclude_if=lambda v: v is None
     )
 
+    # A problem the operator must look at although the score stands; the validator logs it as an error.
+    alert: Annotated[str, StringConstraints(min_length=1, max_length=512)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
     @model_validator(mode="after")
     def _consistent_score(self) -> Self:
         if self.kind != "judge":
