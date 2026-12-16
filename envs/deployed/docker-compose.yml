@@ -25,6 +25,11 @@ services:
     volumes:
       - "${HOST_WALLET_DIR:?}:/wallets:ro"
       - pylon-data:/data
+    # json-file with the Compose project and service in every line, which the alloy profile reads from disk.
+    logging:
+      driver: json-file
+      options:
+        labels: com.docker.compose.project,com.docker.compose.service
     healthcheck:
       test:
         - CMD
@@ -91,6 +96,11 @@ services:
       - /tmp
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    # json-file with the Compose project and service in every line, which the alloy profile reads from disk.
+    logging:
+      driver: json-file
+      options:
+        labels: com.docker.compose.project,com.docker.compose.service
     healthcheck:
       test:
         - CMD
@@ -165,7 +175,8 @@ services:
     depends_on: [pylon, node-exporter]
 
   # Optional push to the company monitoring stack, started only with COMPOSE_PROFILES=alloy in .env;
-  # that profile also needs METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD.
+  # that profile also needs METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD. Metrics go to the OTLP
+  # gateway, logs to Loki with the same login.
   alloy:
     # alloy:v1.21.1
     image: docker.io/grafana/alloy@sha256:4039c971193053a84e53dd9ed3e7d4561c069256b024631cd3498a353ed7ece8
@@ -178,9 +189,21 @@ services:
       METRICS_UPSTREAM_PASSWORD: "${METRICS_UPSTREAM_PASSWORD:-}"
       PYLON_METRICS_TOKEN: "${PYLON_METRICS_TOKEN:?}"
       NODE_EXPORTER_PORT: "${NODE_EXPORTER_HOST_PORT:-9100}"
+      LOKI_URL: "${LOKI_URL:-https://loki.reef.pl}"
+      # Compose sets this to the project's name (--project-name), so Alloy keeps only this project's
+      # validator and pylon logs, not those of another project on the host.
+      COMPOSE_PROJECT_NAME: "${COMPOSE_PROJECT_NAME}"
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - ./alloy:/etc/alloy:ro
+      # Docker's json-file logs. No Docker socket: Alloy only reads files, but this directory also holds
+      # every container's settings, the inference proxy's OpenRouter key included.
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      # The executor's journal.
+      - /var/log/journal:/var/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      # Read positions, so after the recreate of every release activation Alloy resumes where it stopped.
+      - alloy-data:/var/lib/alloy/data
     command: [run, --storage.path=/var/lib/alloy/data, /etc/alloy/config.alloy]
     depends_on: [pylon, node-exporter]
 
@@ -300,5 +323,6 @@ networks:
 volumes:
   pylon-data:
   prometheus-data:
+  alloy-data:
 
 # Tracing is deliberately disabled. Only the opt-in alloy profile needs upstream credentials.
