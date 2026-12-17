@@ -190,7 +190,7 @@ Skip for higher level tasks that do not touch the code.
 ### Observability
 
 `envs/deployed/docker-compose.yml` uses pinned official Prometheus and node-exporter images.
-Prometheus scrapes node-exporter (host network namespace, bound only to the `docker0` address at `NODE_EXPORTER_HOST_PORT`, reached through `host.docker.internal`), the validator on port 9101 and Pylon's `/metrics` with `PYLON_METRICS_TOKEN`.
+Prometheus scrapes node-exporter (host network namespace, bound only to the `docker0` address at `NODE_EXPORTER_HOST_PORT`, reached through `host.docker.internal`), the validator on port 9101, Pylon's `/metrics` with `PYLON_METRICS_TOKEN` and `openrouter-usage-exporter`, which reads the OpenRouter key's budgets and state from `GET /api/v1/key` once a minute (`installer/README.md#monitoring-and-recovery`).
 Local configuration generates separate identity/open-access/metrics tokens. `COMPOSE_PROFILES=alloy` adds
 pinned Grafana Alloy, which scrapes the same targets and pushes OTLP to the company monitoring stack's
 gateway (`METRICS_UPSTREAM_URL`, default `https://alloy.reef.pl`) with `METRICS_UPSTREAM_USER`/`_PASSWORD`;
