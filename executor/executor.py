@@ -11,11 +11,14 @@ import json
 import math
 import os
 import re
+import secrets
 import selectors
+import shutil
 import signal
 import socket
 import stat
 import subprocess
+import tarfile
 import threading
 import time
 import zlib
@@ -27,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
 from types import FrameType
-from typing import cast
+from typing import IO, cast
 from uuid import UUID, uuid4
 
 PROTOCOL_VERSION = 1
@@ -60,6 +63,21 @@ RESERVED_NETWORKS = ("none", "host", "bridge", "default")
 PRUNE_INTERVAL_SECONDS = 3600
 # Waits before retrying a failed image pull, so a transient registry or network error does not reject a submission.
 PULL_RETRY_DELAYS = (10.0, 30.0)
+# The input manifest's `app_type` for a project that is a Dockerfile serving HTML on port 80.
+WEB_APP = "full_stack_web_app"
+# What a web application's evaluation adds to the judge image, pinned here because requests cannot choose it.
+BUILDKIT_IMAGE = "docker.io/moby/buildkit@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585"
+POSTGRES_IMAGE = "docker.io/library/postgres@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d"
+REDIS_IMAGE = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
+# The unprivileged user of the rootless BuildKit image.
+BUILDER_HOME, BUILDER_UID = "/home/user", 1000
+# Where this kernel setting is 1, as on Ubuntu 24.04, rootless BuildKit works only under an AppArmor profile that
+# allows user namespaces: installer/factory-horde-builder.apparmor, which the installer loads.
+USERNS_RESTRICTION = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+BUILDER_PROFILE = "factory-horde-builder"
+BUILT_IMAGE_LIMIT = 2 * 1024**3
+# Parts of Docker's refusals that only the built image can cause.
+UNRUNNABLE_IMAGE = ("no command specified", 'exec: "', "unable to find user", "unable to find group")
 
 
 class ProtocolError(ValueError):
@@ -395,6 +413,8 @@ class Settings:
     inference_url: str = "http://inference-proxy:8080"
     judge_reserve_seconds: int = 180
     registry_network: str = ""
+    build_seconds: int = 300
+    start_seconds: float = 90
     max_running_jobs: int = 4
     container_retention_hours: int = 168
     pull_retry_delays: tuple[float, ...] = PULL_RETRY_DELAYS
@@ -464,7 +484,7 @@ class Docker:
         if files.names("control/executor/docker-config"):
             raise ProtocolError("Executor Docker configuration must remain empty for anonymous pulls")
 
-    def call(self, *args: str, timeout: float = 30) -> subprocess.CompletedProcess[str]:
+    def call(self, *args: str, timeout: float = 30, stdin: IO[bytes] | None = None) -> subprocess.CompletedProcess[str]:
         """Run a bounded, interruptible CLI call; interruption proves nothing about Docker state.
 
         Raises:
@@ -478,7 +498,10 @@ class Docker:
                 raise DockerError("Executor shutting down")
             with subprocess.Popen(
                 ["docker", "--config", self.config_dir, *args],
-                text=True,
+                # A web application's log is arbitrary bytes.
+                encoding="utf-8",
+                errors="replace",
+                stdin=stdin,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 start_new_session=True,
@@ -523,13 +546,13 @@ class Docker:
                 flush=True,
             )
 
-    def require(self, *args: str, timeout: float = 30) -> str:
+    def require(self, *args: str, timeout: float = 30, stdin: IO[bytes] | None = None) -> str:
         """Require CLI success, preserving failures as uncertainty.
 
         Raises:
             DockerRejected: The CLI completed with a failure response.
         """
-        result = self.call(*args, timeout=timeout)
+        result = self.call(*args, timeout=timeout, stdin=stdin)
         if result.returncode:
             raise DockerRejected(result.stderr.strip()[:512] or "Docker command failed")
         return result.stdout.strip()
@@ -590,10 +613,21 @@ class Docker:
                 proxies.append(identifier)
         if len(proxies) != 1:
             raise DockerError(f"Expected one {service} on the configured network")
+        network = self.internal_network(request, name)
+        if proxies[0] not in object_value(network.get("Containers", {})):
+            self.require("network", "connect", "--alias", service, name, proxies[0])
+        return name
+
+    def internal_network(self, request: Request, name: str) -> dict[str, object]:
+        """Create or verify a job-owned network without a way out, not even to this host.
+
+        Raises:
+            DockerError: The network identity or isolation cannot be verified.
+        """
         result = self.call("network", "inspect", name, "--format", "{{json .}}")
         if result.returncode:
             if "not found" not in result.stderr and "No such network" not in result.stderr:
-                raise DockerError("Proxy network inspection failed")
+                raise DockerError("Job network inspection failed")
             self.require(
                 "network",
                 "create",
@@ -611,10 +645,21 @@ class Docker:
             or network.get("Internal") is not True
             or object_value(network.get("Options", {})).get("com.docker.network.bridge.gateway_mode_ipv4") != "isolated"
         ):
-            raise DockerError("Proxy network identity or isolation mismatch")
-        if proxies[0] not in object_value(network.get("Containers", {})):
-            self.require("network", "connect", "--alias", service, name, proxies[0])
-        return name
+            raise DockerError("Job network identity or isolation mismatch")
+        return network
+
+    def only_address(self, network: str) -> str:
+        """The IPv4 address of a network's single member.
+
+        Raises:
+            DockerError: The network does not have exactly one member with an address.
+        """
+        facts = parse(self.require("network", "inspect", network, "--format", "{{json .}}"))
+        members = object_value(facts["Containers"])
+        addresses = [string(object_value(member)["IPv4Address"]).partition("/")[0] for member in members.values()]
+        if len(addresses) != 1 or not addresses[0]:
+            raise DockerError("Expected one addressed container on the job network")
+        return addresses[0]
 
     def release_network(self, request: Request) -> None:
         """Remove only this job's retained network after workload termination.
@@ -626,20 +671,26 @@ class Docker:
             (self.settings.factory_network, "-inference"),
             (self.settings.registry_network, "-registry"),
         ):
-            if not configured:
-                continue
-            name = request.name + suffix
-            result = self.call("network", "inspect", name, "--format", "{{json .}}")
-            if result.returncode:
-                if "not found" in result.stderr or "No such network" in result.stderr:
-                    continue
-                raise DockerError("Proxy network cleanup inspection failed")
-            network = parse(result.stdout)
-            if object_value(network.get("Labels", {})).get("factory_horde.request_sha256") != request.digest:
-                raise DockerError("Refusing to remove an unrelated proxy network")
-            for identifier in object_value(network.get("Containers", {})):
-                self.require("network", "disconnect", name, identifier)
-            self.require("network", "rm", name)
+            if configured:
+                self.remove_network(request, request.name + suffix)
+
+    def remove_network(self, request: Request, name: str) -> None:
+        """Remove one job-owned network, if it exists, after disconnecting whatever still runs on it.
+
+        Raises:
+            DockerError: Ownership or network cleanup is uncertain.
+        """
+        result = self.call("network", "inspect", name, "--format", "{{json .}}")
+        if result.returncode:
+            if "not found" in result.stderr or "No such network" in result.stderr:
+                return
+            raise DockerError("Job network cleanup inspection failed")
+        network = parse(result.stdout)
+        if object_value(network.get("Labels", {})).get("factory_horde.request_sha256") != request.digest:
+            raise DockerError("Refusing to remove an unrelated network")
+        for identifier in object_value(network.get("Containers", {})):
+            self.require("network", "disconnect", name, identifier)
+        self.require("network", "rm", name)
 
     def prepare(self, request: Request) -> tuple[str, ...]:
         """Resolve mounts and the proxy-only network before any create intent is persisted.
@@ -913,13 +964,22 @@ class Capture:
 
 
 class ApplicationRunner:
-    """Executor-owned, networkless application container and bounded command channel."""
+    """Executor-owned application container and bounded command channel.
+
+    The container has no network, except for a web application task, where it joins the application's own.
+    """
 
     def __init__(self, executor: Executor, request: Request, ledger: dict[str, object]):
         self.executor, self.request, self.ledger = executor, request, ledger
         self.docker, self.files = executor.docker, executor.files
         self.name = request.name + "-app"
         self.channel = f"control/runners/{request.job_id}"
+        self.web = WebApplication(self) if ledger.get("app_type") == WEB_APP else None
+
+    @property
+    def container(self) -> tuple[str, str]:
+        """The sandbox's name and the ID it was created with."""
+        return self.name, string(self.ledger.get("app_id"))
 
     def save(self) -> None:
         """Persist runner intent in the parent job ledger."""
@@ -945,7 +1005,17 @@ class ApplicationRunner:
         return value
 
     def stop(self) -> None:
-        """Close startup permanently and require confirmed termination of all application processes.
+        """Close startup permanently, confirm termination of all application processes and remove a web application.
+
+        Raises:
+            DockerError: Docker cannot prove termination or removal.
+        """
+        self.stop_sandbox()
+        if self.web is not None:
+            self.web.remove()
+
+    def stop_sandbox(self) -> None:
+        """Close startup permanently and require confirmed termination of the sandbox.
 
         Raises:
             DockerError: Docker cannot prove termination.
@@ -991,10 +1061,11 @@ class ApplicationRunner:
             if "app_phase" in self.ledger:
                 raise DockerError("Application missing after create intent")
             submission = self.files.mount(self.request.output_dir)
+            network = "none" if self.web is None else self.web.join()
             self.ledger["app_phase"] = "creating"
             self.save()
             try:
-                identifier = self.create(self.executor.settings, submission)
+                identifier = self.create(self.executor.settings, submission, network)
             except DockerRejected:
                 self.ledger.update(app_phase="create_rejected", app_closed=True)
                 self.save()
@@ -1007,14 +1078,14 @@ class ApplicationRunner:
         self.detach()
         self.run(container)
 
-    def create(self, settings: Settings, submission: str) -> str:
+    def create(self, settings: Settings, submission: str, network: str = "none") -> str:
         """Request the application container; a CLI failure is a definitive rejection."""
         return self.docker.require(
             "create",
             "--name",
             self.name,
             "--network",
-            "none",
+            network,
             "--read-only",
             "--cap-drop",
             "ALL",
@@ -1096,7 +1167,9 @@ class ApplicationRunner:
             ProtocolError: The command violates the sandbox request contract.
             DockerError: Capture or executor lifetime is interrupted.
         """
-        if "install" in command:
+        if self.web is not None and "app" in command:
+            return self.web.perform(command)
+        if self.web is None and "install" in command:
             return self.install(command)
         if "view" in command:
             return self.view(command)
@@ -1319,10 +1392,12 @@ class ApplicationRunner:
         environment: list[str] | None = None,
         workdir: str | None = None,
         stdout_limit: int = CAPTURE_LIMIT,
+        container: tuple[str, str] | None = None,
     ) -> Capture | None:
         """Run one exec within the shared sandbox budget and capture bounded streams outside it.
 
-        Returns None without executing anything when the budget is already spent.
+        Runs in the sandbox unless another container of this job is given by name and ID. Returns None without
+        executing anything when the budget is already spent.
 
         Raises:
             DockerError: Capture or executor lifetime is interrupted.
@@ -1331,9 +1406,10 @@ class ApplicationRunner:
         limit = (self.sandbox_deadline() - datetime.now(UTC)).total_seconds()
         if limit <= 0:
             return None
+        name, identifier = container or self.container
         created = docker_api(
             "POST",
-            f"/containers/{self.name}/exec",
+            f"/containers/{name}/exec",
             {
                 "AttachStdin": True,
                 "AttachStdout": True,
@@ -1385,17 +1461,16 @@ class ApplicationRunner:
                     if self.executor.shutdown.is_set():
                         raise DockerError("Executor interrupted application capture")
                     if time.monotonic() - parent_checked >= 2:
-                        parent = self.docker.inspect(self.request)
-                        if parent is None or object_value(parent["State"])["Running"] is not True:
-                            self.stop()
-                            raise DockerError("Judge stopped during application check")
-                        # Keep readiness informed while an unrestricted command runs.
-                        self.executor.observe(self.request, self.ledger, parent)
+                        self.check_judge()
                         parent_checked = time.monotonic()
                     budget_exhausted = time.monotonic() - started >= limit
                     if budget_exhausted or self.executor.cancelled(self.request):
                         timed_out = True
-                        self.stop()
+                        if container is None:
+                            self.stop()
+                        else:
+                            # The caller stops the job once this exec is accounted for.
+                            self.docker.require("kill", "--signal", "KILL", name)
                         break
                     for _, events in selector.select(0.1):
                         if events & selectors.EVENT_WRITE:
@@ -1436,7 +1511,7 @@ class ApplicationRunner:
                 if not timed_out and (remaining or frame_header):
                     raise DockerError("Docker capture ended within an output frame")
         inspected = docker_api("GET", f"/exec/{exec_id}/json")
-        if inspected.get("Running") is not False or inspected.get("ContainerID") != self.ledger.get("app_id"):
+        if inspected.get("Running") is not False or inspected.get("ContainerID") != identifier:
             raise DockerError("Application execution completion is unconfirmed")
         exit_code = integer(inspected["ExitCode"])
         duration = time.monotonic() - started
@@ -1451,6 +1526,18 @@ class ApplicationRunner:
             truncated[2],
             duration,
         )
+
+    def check_judge(self) -> None:
+        """Require a running judge, and keep readiness informed while work for it takes long.
+
+        Raises:
+            DockerError: The judge stopped, so the application is stopped too.
+        """
+        parent = self.docker.inspect(self.request)
+        if parent is None or object_value(parent["State"])["Running"] is not True:
+            self.stop()
+            raise DockerError("Judge stopped during application check")
+        self.executor.observe(self.request, self.ledger, parent)
 
     def sandbox_deadline(self) -> datetime:
         """Use the frozen budget when present; older jobs keep the previous deadline margin.
@@ -1511,6 +1598,520 @@ class ApplicationRunner:
             self.files.write(path + ".response.json", outcome, immutable=True)
             if "failure" in object_value(outcome["result"]):
                 return
+
+
+# Runs in the rootless builder: `$1` seconds, `$2` registry proxy, `$3` folder and file name, `$4` image tag.
+# RUN steps do not get Docker's embedded DNS, so the proxy is named by address; they receive these proxy
+# arguments without declaring them.
+BUILD = """timeout -k 5 "$1" buildctl build --progress plain --frontend dockerfile.v0 \\
+  --local "context=$HOME/$3" --local "dockerfile=$HOME/$3" --opt platform=linux/amd64 \\
+  --opt "build-arg:HTTP_PROXY=$2" --opt "build-arg:HTTPS_PROXY=$2" --opt build-arg:NO_PROXY=localhost,127.0.0.1 \\
+  --output "type=docker,name=$4,dest=$HOME/$3.tar" >"$HOME/$3.log" 2>&1
+code=$?
+tail -c 12000 "$HOME/$3.log"
+exit $code"""
+# A fixed build through the same path as the project's. Whether Docker Hub (with its pull quota), PyPI and npm
+# answer it decides if a failed build is the project's fault; any answer but an overload or server error counts.
+REGISTRY_PROBE = """FROM docker.io/library/python:3.14-alpine
+RUN python <<PROBE
+import urllib.error, urllib.request
+for url in ("https://pypi.org/simple/pip/", "https://files.pythonhosted.org/", "https://registry.npmjs.org/is-number"):
+    try:
+        urllib.request.urlopen(url, timeout=15).read(1)
+    except urllib.error.HTTPError as error:
+        if error.code == 429 or error.code >= 500:
+            raise
+PROBE
+"""
+REGISTRY_PROBE_SECONDS = 90
+BUILDER_READY = "for _ in $(seq 60); do buildctl debug workers >/dev/null 2>&1 && exit 0; sleep 0.5; done; exit 1"
+POSTGRES_READY = "for _ in $(seq 120); do pg_isready -q -h 127.0.0.1 -U app -d app && exit 0; sleep 0.5; done; exit 1"
+REDIS_READY = 'for _ in $(seq 60); do [ "$(redis-cli ping)" = PONG ] && exit 0; sleep 0.5; done; exit 1'
+# Runs in the judge's sandbox, so that the application is reached at http://localhost/ as a developer reaches it:
+# browsers allow some features only on localhost or HTTPS, and applications often refuse unknown host names.
+# A second copy cannot bind the port and ends.
+FORWARD_LOCALHOST = """import asyncio
+async def pump(reader, writer):
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except OSError:
+        pass
+    finally:
+        writer.close()
+async def serve(reader, writer):
+    try:
+        upstream_reader, upstream_writer = await asyncio.open_connection('app', 80)
+    except OSError:
+        writer.close()
+        return
+    await asyncio.gather(pump(reader, upstream_writer), pump(upstream_reader, writer))
+async def main():
+    server = await asyncio.start_server(serve, '127.0.0.1', 80)
+    await server.serve_forever()
+asyncio.run(main())"""
+# Prints the first HTML answer below status 500 and exits 0, or the last other answer and exits 1.
+AWAIT_HTML = """import http.client, sys, time, urllib.error, urllib.request
+end = time.monotonic() + float(sys.argv[1])
+last = 'no HTTP answer'
+while True:
+    browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+    try:
+        answer = browser.open('http://localhost/', timeout=10)
+    except urllib.error.HTTPError as error:
+        answer = error
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        answer, last = None, f'GET / failed: {error}'
+    if answer is not None:
+        kind = answer.headers.get_content_type()
+        last = f'GET / answered with status {answer.status} and content type {kind}'
+        if answer.status < 500 and kind == 'text/html':
+            print(last)
+            sys.exit(0)
+    if time.monotonic() >= end:
+        print(last)
+        sys.exit(1)
+    time.sleep(0.5)"""
+
+
+class BudgetSpentError(Exception):
+    """The evaluation's sandbox time ended while the executor prepared the web application."""
+
+
+class WebApplication:
+    """One judge's built web application with its own Postgres and Redis, on a network without any exit.
+
+    Every container carries one label, so removal after an executor restart needs no other record. What is the
+    project's fault is returned as evidence for the judge; what is this host's fault raises DockerError.
+    """
+
+    def __init__(self, runner: ApplicationRunner):
+        self.runner, self.request, self.ledger = runner, runner.request, runner.ledger
+        self.docker, self.files = runner.docker, runner.files
+        self.settings, self.metrics = runner.executor.settings, runner.executor.metrics
+        self.label = f"factory_horde.stack={self.request.digest}"
+        self.network = self.request.name + "-stack"
+        self.build_network = self.request.name + "-registry"
+        self.web = self.request.name + "-web"
+        self.image = f"factory-horde-build:{self.request.job_id}"
+        self.workspace = f"control/builds/{self.request.job_id}"
+
+    def join(self) -> str:
+        """Create or verify the network shared by the application, its services and the judge's sandbox.
+
+        Raises:
+            DockerError: The network identity cannot be verified.
+        """
+        self.docker.internal_network(self.request, self.network)
+        return self.network
+
+    def perform(self, command: dict[str, object]) -> dict[str, object]:
+        """Start or restart the application, or read its log.
+
+        A restart runs a fresh container from the same image; only what is in Postgres and Redis remains.
+
+        Raises:
+            ProtocolError: The request violates the contract or does not fit the application's state.
+            DockerError: This host could not build, serve or observe the application.
+        """
+        action, state = command.get("app"), self.ledger.get("web_state")
+        if (
+            set(command) != {"id", "app", "observation"}
+            or not isinstance(command["id"], str)
+            or not command["id"]
+            or not isinstance(command["observation"], str)
+            or len(json.dumps(command).encode()) > REQUEST_LIMIT
+            or action not in ("start", "restart", "logs")
+            or (state is None) != (action == "start")
+            or state == "build_failed"
+        ):
+            raise ProtocolError("Invalid web application request")
+        started = time.monotonic()
+        try:
+            if action == "logs":
+                stdout, stderr = self.logs(CAPTURE_LIMIT)
+                return self.outcome(command, 0, stdout, started, stderr)
+            if action == "start":
+                failure = self.build()
+                if failure is not None:
+                    self.ledger["web_state"] = "build_failed"
+                    self.runner.save()
+                    return self.outcome(command, 1, failure, started)
+                self.serve_data()
+            else:
+                self.docker.require("rm", "--force", "--volumes", self.web)
+            answered, answer = self.serve()
+            return self.outcome(command, 0 if answered else 1, answer, started)
+        except BudgetSpentError:
+            self.runner.stop()
+            return {**EXHAUSTED, "id": command["id"], "app": {"action": action, "state": "unknown"}}
+
+    def outcome(
+        self, command: dict[str, object], code: int, stdout: str, started: float, stderr: str = ""
+    ) -> dict[str, object]:
+        """Report an action like a command's capture, with the state that the judge's controller decides on."""
+        output, errors = stdout.encode()[-CAPTURE_LIMIT:], stderr.encode()[-CAPTURE_LIMIT:]
+        truncated = len(output) < len(stdout.encode()), len(errors) < len(stderr.encode())
+        capture = Capture(code, False, False, output, errors, *truncated, time.monotonic() - started)
+        app = {"action": command["app"], "state": self.ledger["web_state"]}
+        return {**capture.record(string(command["id"])), "app": app}
+
+    def run(self, container: tuple[str, str], *arguments: str) -> Capture:
+        """Run one fixed command in the named container (name and ID) within the shared sandbox budget.
+
+        Raises:
+            BudgetSpentError: The budget ended first.
+            DockerError: Capture or executor lifetime is interrupted.
+        """
+        captured = self.runner.capture(list(arguments), "", container=container)
+        if captured is None or captured.timed_out:
+            raise BudgetSpentError
+        return captured
+
+    def ready(self, container: tuple[str, str], script: str, what: str) -> None:
+        """Wait for a container that is this host's responsibility.
+
+        Raises:
+            BudgetSpentError: The budget ended first.
+            DockerError: The container did not become ready.
+        """
+        ended: DockerError | None = None
+        try:
+            if not self.run(container, "sh", "-c", script).exit_code:
+                return
+        except DockerError as error:
+            ended = error
+        # The container's own words name the cause, such as user namespaces that the host forbids to the builder.
+        log = self.docker.call("logs", "--tail", "5", container[0])
+        raise DockerError(f"{what} did not become ready: {(log.stdout + log.stderr).strip()[-400:]}") from ended
+
+    def create(self, part: str, image: str, *options: str, command: Sequence[str] = ()) -> tuple[str, str]:
+        """Create one labelled container of the stack; returns its name and ID.
+
+        Raises:
+            DockerRejected: Docker refused the container.
+        """
+        name = f"{self.request.name}-{part}"
+        identifier = self.docker.require(
+            "create",
+            "--name",
+            name,
+            "--label",
+            self.label,
+            "--pull",
+            "never",
+            "--restart",
+            "no",
+            "--cpus",
+            str(self.settings.cpus),
+            "--pids-limit",
+            str(self.settings.pids),
+            "--log-driver",
+            "json-file",
+            "--log-opt",
+            "max-size=10m",
+            *options,
+            image,
+            *command,
+        )
+        return name, identifier
+
+    def build(self) -> str | None:
+        """Build the project's Dockerfile and load the image; returns why the project is at fault, if it is.
+
+        Raises:
+            BudgetSpentError: The budget ended first.
+            DockerError: The builder, the registries or the image transfer failed on this host's side.
+        """
+        if not self.settings.registry_network:
+            raise DockerError("Web application builds need EXECUTOR_REGISTRY_NETWORK")
+        project = Path(self.files.mount(self.request.output_dir))
+        if not (project / "Dockerfile").is_file():
+            return "The project has no Dockerfile in its root"
+        started = time.monotonic()
+        self.docker.registry_network(self.request)
+        proxy = f"http://{self.docker.only_address(self.build_network)}:3128"
+        builder = self.create(
+            "builder",
+            BUILDKIT_IMAGE,
+            "--network",
+            self.build_network,
+            "--memory",
+            self.settings.memory,
+            # Rootless BuildKit makes its own user namespaces and mounts; this replaces --privileged. Docker ignores
+            # the profile on hosts without AppArmor and refuses to start the builder when it is not loaded.
+            "--security-opt",
+            "seccomp=unconfined",
+            "--security-opt",
+            f"apparmor={builder_profile()}",
+            "--security-opt",
+            "systempaths=unconfined",
+            "--env",
+            f"HTTP_PROXY={proxy}",
+            "--env",
+            f"HTTPS_PROXY={proxy}",
+        )
+        self.docker.require("start", builder[0])
+        self.ready(builder, BUILDER_READY, "The image builder")
+        failure = self.build_in(builder, project, proxy)
+        # Nothing of the project runs on the proxy's network any more once the builder is gone.
+        self.docker.require("rm", "--force", "--volumes", builder[0])
+        self.docker.remove_network(self.request, self.build_network)
+        self.metrics.observe("build", "ok" if failure is None else "error", time.monotonic() - started)
+        return failure
+
+    def build_in(self, builder: tuple[str, str], project: Path, proxy: str) -> str | None:
+        """Copy the project into the builder, build it and load the image into Docker.
+
+        Raises:
+            BudgetSpentError: The budget ended first.
+            DockerError: The registries or the image transfer failed.
+        """
+        name = builder[0]
+        with self.files.directory(relative_parts(self.workspace), create=True):
+            pass
+        workspace = Path(self.files.mount(self.workspace))
+        archive_project(project, workspace / "project.tar")
+        with (workspace / "project.tar").open("rb") as archive:
+            self.docker.require("cp", "-", f"{name}:{BUILDER_HOME}", timeout=120, stdin=archive)
+        built = self.run(
+            builder, "sh", "-c", BUILD, "sh", str(self.settings.build_seconds), proxy, "project", self.image
+        )
+        log = self.docker.call("exec", name, "tail", "-c", str(LIMIT // 2), f"{BUILDER_HOME}/project.log")
+        self.files.write_bytes(f"{self.runner.channel}/build.log", log.stdout.encode())
+        if built.exit_code:
+            self.probe_registries(builder, proxy)
+            late = built.seconds >= self.settings.build_seconds
+            reason = f"did not finish within {self.settings.build_seconds} seconds" if late else "failed"
+            return f"The build {reason}\n{built.stdout.decode(errors='replace')}"
+        size = self.run(builder, "stat", "-c", "%s", f"{BUILDER_HOME}/project.tar")
+        if size.exit_code or int(size.stdout) > BUILT_IMAGE_LIMIT:
+            return f"The built image is larger than {BUILT_IMAGE_LIMIT // 1024**3} GiB"
+        self.docker.require("cp", f"{name}:{BUILDER_HOME}/project.tar", str(workspace / "image.tar"), timeout=300)
+        self.runner.check_judge()
+        self.docker.require("load", "--input", str(workspace / "image.tar"), timeout=300)
+        self.runner.check_judge()
+        shutil.rmtree(workspace)
+        return None
+
+    def probe_registries(self, builder: tuple[str, str], proxy: str) -> None:
+        """Clear this host of a failed build: a fixed build must reach every registry on the same path.
+
+        Raises:
+            BudgetSpentError: The budget ended first.
+            DockerError: The registries do not answer the builder.
+        """
+        write = 'mkdir "$HOME/probe" && printf %s "$1" >"$HOME/probe/Dockerfile"'
+        self.run(builder, "sh", "-c", write, "sh", REGISTRY_PROBE)
+        arguments = (str(REGISTRY_PROBE_SECONDS), proxy, "probe", "factory-horde-probe")
+        probed = self.run(builder, "sh", "-c", BUILD, "sh", *arguments)
+        if probed.exit_code:
+            detail = probed.stdout.decode(errors="replace")[-300:]
+            raise DockerError(f"The package registries did not answer the image builder: {detail}")
+
+    def serve_data(self) -> None:
+        """Start an empty Postgres and Redis; only this job's application receives the password.
+
+        Raises:
+            BudgetSpentError: The budget ended first.
+            DockerError: A service did not start.
+        """
+        self.ledger["web_password"] = secrets.token_hex(16)
+        self.runner.save()
+        locked = ("--network", self.network, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges")
+        postgres = self.create(
+            "postgres",
+            POSTGRES_IMAGE,
+            *locked,
+            "--network-alias",
+            "postgres",
+            "--user",
+            "postgres",
+            "--memory",
+            "768m",
+            # 70 is the Alpine image's postgres user; the data disappears with the container.
+            "--tmpfs",
+            "/var/lib/postgresql:rw,nosuid,nodev,size=512m,uid=70,gid=70,mode=0700",
+            "--tmpfs",
+            "/var/run/postgresql:rw,nosuid,nodev,size=1m,uid=70,gid=70",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,size=16m",
+            "--env",
+            "POSTGRES_USER=app",
+            "--env",
+            "POSTGRES_DB=app",
+            "--env",
+            f"POSTGRES_PASSWORD={self.ledger['web_password']}",
+        )
+        redis = self.create(
+            "redis",
+            REDIS_IMAGE,
+            *locked,
+            "--network-alias",
+            "redis",
+            "--user",
+            "redis",
+            "--memory",
+            "256m",
+            command=("redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb"),
+        )
+        for name, _ in (postgres, redis):
+            self.docker.require("start", name)
+        self.ready(postgres, POSTGRES_READY, "Postgres")
+        self.ready(redis, REDIS_READY, "Redis")
+
+    def serve(self) -> tuple[bool, str]:
+        """Run a fresh application container until it answers on port 80; returns whether it did, and what happened.
+
+        Raises:
+            BudgetSpentError: The budget ended first.
+            DockerError: This host could not run the container.
+        """
+        started = time.monotonic()
+        failure = self.launch()
+        answered, report = self.await_html() if failure is None else (False, failure)
+        self.ledger["web_state"] = "running" if answered else "not_answering"
+        self.runner.save()
+        self.metrics.observe("app_start", "ok" if answered else "error", time.monotonic() - started)
+        if not answered:
+            stdout, stderr = self.logs(CAPTURE_LIMIT // 4)
+            report += f"\n--- application stdout\n{stdout}\n--- application stderr\n{stderr}"
+        return answered, report
+
+    def launch(self) -> str | None:
+        """Create and start the application's container; returns why the image cannot run, if it cannot.
+
+        Raises:
+            DockerRejected: Docker refused for a reason that is not the image's.
+        """
+        try:
+            self.create(
+                "web",
+                self.image,
+                "--platform",
+                "linux/amd64",
+                "--network",
+                self.network,
+                "--network-alias",
+                "app",
+                "--memory",
+                self.settings.memory,
+                "--security-opt",
+                "no-new-privileges",
+                "--cap-drop",
+                "ALL",
+                # What common images need to prepare their files, leave root and listen on port 80.
+                *(f"--cap-add={name}" for name in ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID")),
+                "--cap-add=NET_BIND_SERVICE",
+                "--no-healthcheck",
+                "--env",
+                f"DATABASE_URL=postgresql://app:{self.ledger['web_password']}@postgres:5432/app",
+                "--env",
+                "REDIS_URL=redis://redis:6379/0",
+            )
+            self.docker.require("start", self.web)
+        except DockerRejected as error:
+            # Docker names a missing command, program or user of the image; anything else is this host's failure.
+            if not any(reason in str(error) for reason in UNRUNNABLE_IMAGE):
+                raise
+            return f"The container could not start: {error}"
+        return None
+
+    def await_html(self) -> tuple[bool, str]:
+        """Ask for the entry page from the judge's sandbox until it is HTML, the container ends or time is up.
+
+        Raises:
+            BudgetSpentError: The budget ended first.
+            DockerError: The sandbox cannot forward or the application cannot be inspected.
+        """
+        sandbox, python = self.runner.container, ("/usr/local/bin/python3", "-I", "-c")
+        self.docker.require("exec", "--detach", sandbox[0], *python, FORWARD_LOCALHOST)
+        end = time.monotonic() + self.settings.start_seconds
+        while True:
+            # Short rounds notice a container that has already ended instead of waiting for it.
+            wait = max(0.0, min(5.0, end - time.monotonic()))
+            asked = self.run(sandbox, *python, AWAIT_HTML, str(wait))
+            answer = asked.stdout.decode(errors="replace").strip()
+            if not asked.exit_code:
+                return True, answer
+            state = object_value(
+                parse(self.docker.require("container", "inspect", self.web, "--format", "{{json .}}"))["State"]
+            )
+            if state["Running"] is not True:
+                return False, f"The application exited with status {state['ExitCode']} before answering on port 80"
+            if time.monotonic() >= end:
+                limit = f"{self.settings.start_seconds:g} seconds"
+                return False, f"No HTML answer on port 80 within {limit}: {answer}"
+
+    def logs(self, limit: int) -> tuple[str, str]:
+        """The end of the application's output streams, or nothing when it never ran."""
+        result = self.docker.call("logs", "--tail", "400", self.web)
+        return ("", "") if result.returncode else (result.stdout[-limit:], result.stderr[-limit:])
+
+    def remove(self) -> None:
+        """Remove the containers with their data, the image, the networks and temporary files, and confirm it.
+
+        Raises:
+            DockerError: Docker cannot confirm that nothing of the application is left.
+        """
+        if self.ledger.get("web_removed") is True:
+            return
+        if "web_state" in self.ledger and "web_log_kept" not in self.ledger:
+            stdout, stderr = self.logs(LIMIT // 4)
+            self.files.write_bytes(f"{self.runner.channel}/app.log", f"{stdout}\n--- stderr\n{stderr}".encode())
+            self.ledger["web_log_kept"] = True
+            self.runner.save()
+        listing = ("ps", "--all", "--quiet", "--filter", f"label={self.label}")
+        if containers := self.docker.require(*listing).split():
+            self.docker.require("rm", "--force", "--volumes", *containers, timeout=120)
+        if self.docker.require(*listing):
+            raise DockerError("Web application containers remain after removal")
+        removed = self.docker.call("image", "rm", "--force", self.image, timeout=120)
+        if removed.returncode and "No such image" not in removed.stderr:
+            raise DockerError("Web application image could not be removed")
+        for network in (self.build_network, self.network):
+            self.docker.remove_network(self.request, network)
+        shutil.rmtree(self.files.root / self.workspace, ignore_errors=True)
+        self.ledger["web_removed"] = True
+        self.runner.save()
+
+
+def builder_profile(restriction: Path = USERNS_RESTRICTION) -> str:
+    """The image builder's AppArmor profile: the installed one where this host needs it, otherwise none."""
+    try:
+        restricted = restriction.read_text().strip() == "1"
+    except FileNotFoundError:
+        restricted = False
+    return BUILDER_PROFILE if restricted else "unconfined"
+
+
+def archive_project(project: Path, target: Path) -> None:
+    """Write the project as a tar for the builder, with plain owners and modes.
+
+    Raises:
+        OSError: A file cannot be read without following a link.
+        ProtocolError: The project contains something other than folders and regular files.
+    """
+    with tarfile.open(target, "w") as archive:
+        for directory, folders, names, descriptor in os.fwalk(project, follow_symlinks=False):
+            folders.sort()
+            inside = Path("project") / Path(directory).relative_to(project)
+            folder = tarfile.TarInfo(inside.as_posix())
+            folder.type, folder.mode, folder.uid, folder.gid = tarfile.DIRTYPE, 0o755, BUILDER_UID, BUILDER_UID
+            archive.addfile(folder)
+            if any(stat.S_ISLNK(os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode) for name in folders):
+                raise ProtocolError("Project contains a link")
+            for name in sorted(names):
+                opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+                with os.fdopen(opened, "rb") as content:
+                    facts = os.fstat(content.fileno())
+                    if not stat.S_ISREG(facts.st_mode):
+                        raise ProtocolError("Project contains a special file")
+                    entry = tarfile.TarInfo((inside / name).as_posix())
+                    entry.size, entry.mode = facts.st_size, 0o755 if facts.st_mode & 0o111 else 0o644
+                    entry.uid = entry.gid = BUILDER_UID
+                    archive.addfile(entry, content)
 
 
 class Executor:
@@ -1741,6 +2342,15 @@ class Executor:
             raise DockerError("Expected container disappeared during stop")
         self.observe(request, ledger, observed)
 
+    def pull(self, request: Request, *arguments: str) -> subprocess.CompletedProcess[str]:
+        """Pull one image, retrying a registry failure while the job may still start."""
+        result = self.docker.call("pull", *arguments, timeout=600)
+        for delay in self.settings.pull_retry_delays:
+            if not result.returncode or self.shutdown.wait(delay) or self.cancelled(request):
+                break
+            result = self.docker.call("pull", *arguments, timeout=600)
+        return result
+
     def step(self, request: Request) -> None:
         """Advance one job without substituting an image or rerunning an observed execution.
 
@@ -1847,8 +2457,9 @@ class Executor:
                 return
             self.status(request, ledger, state="preparing", execution="unresolved")
             manifest = self.files.read(f"{request.input_dir}/task.json")
+            app_type = manifest.get("app_type")
             if (
-                set(manifest)
+                set(manifest) - {"app_type"}
                 != {
                     "protocol_version",
                     "round_id",
@@ -1858,6 +2469,7 @@ class Executor:
                     "specification_sha256",
                 }
                 or integer(manifest["protocol_version"]) != PROTOCOL_VERSION
+                or ("app_type" in manifest and app_type != WEB_APP)
             ):
                 raise ProtocolError("Invalid input manifest fields or version")
             for key in ("round_id", "miner_hotkey", "factory_job_id"):
@@ -1868,11 +2480,13 @@ class Executor:
             content = self.files.read_bytes(f"{request.input_dir}/specification.md")
             if hashlib.sha256(content).hexdigest() != manifest.get("specification_sha256"):
                 raise ProtocolError("Input specification hash mismatch")
-            pull = self.docker.call("pull", "--platform", "linux/amd64", request.image, timeout=600)
-            for delay in self.settings.pull_retry_delays:
-                if not pull.returncode or self.shutdown.wait(delay) or self.cancelled(request):
-                    break
-                pull = self.docker.call("pull", "--platform", "linux/amd64", request.image, timeout=600)
+            pull = self.pull(request, "--platform", "linux/amd64", request.image)
+            if request.kind == "judge" and app_type is not None:
+                ledger["app_type"] = app_type
+                for image in (BUILDKIT_IMAGE, POSTGRES_IMAGE, REDIS_IMAGE):
+                    # Asking Docker Hub for an image that is already here would still spend its pull quota.
+                    if not pull.returncode and self.docker.call("image", "inspect", image).returncode:
+                        pull = self.pull(request, image)
             if self.shutdown.is_set():
                 return
             if pull.returncode:
@@ -2086,6 +2700,7 @@ def configure(argv: Sequence[str] | None = None) -> Settings:
         max_running_jobs=int(os.environ.get("EXECUTOR_MAX_RUNNING_JOBS", "4")),
         container_retention_hours=int(os.environ.get("EXECUTOR_CONTAINER_RETENTION_HOURS", "168")),
         registry_network=os.environ.get("EXECUTOR_REGISTRY_NETWORK", ""),
+        build_seconds=int(os.environ.get("EXECUTOR_BUILD_SECONDS", "300")),
         factory_network=os.environ.get("EXECUTOR_FACTORY_NETWORK", ""),
         inference_url=os.environ.get("EXECUTOR_INFERENCE_URL", "http://inference-proxy:8080"),
     )
@@ -2099,11 +2714,13 @@ def configure(argv: Sequence[str] | None = None) -> Settings:
         or not math.isfinite(settings.poll_seconds)
         or not 5 <= settings.workers <= 256
         or settings.judge_reserve_seconds < 0
+        or settings.build_seconds < 1
         or settings.max_running_jobs < 1
         or settings.container_retention_hours < 1
     ):
         parser.error(
-            "Require non-root UID/GID, positive CPU, PID, polling, job and retention values and a nonnegative reserve"
+            "Require non-root UID/GID, positive CPU, PID, polling, build, job and retention values "
+            "and a nonnegative reserve"
         )
     if (
         re.fullmatch(r"[1-9][0-9]{0,5}[kmg]", settings.tmp_size) is None

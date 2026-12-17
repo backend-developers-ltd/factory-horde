@@ -21,7 +21,7 @@
           "id": "R1",
           "finding": "assets",
           "decisive": true,
-          "statement": "Every request the page makes while loading succeeds. A missing /favicon.ico is ignored.",
+          "statement": "Every request the page makes while loading succeeds. A missing /favicon.ico is ignored, and so is status 401 for a request of the page's own script.",
           "limits": {}
         },
         {
