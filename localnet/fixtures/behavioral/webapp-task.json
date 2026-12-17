@@ -1,0 +1,11 @@
+{
+  "app_type": "full_stack_web_app",
+  "specification": "Build a web application titled Guest book that visitors sign. Its entry page at / shows the heading \"Guest book\", a text field labelled \"Name\", a text field labelled \"Message\", a \"Sign\" button, the list of all entries and a line \"Visits: N\" with the number of times the entry page was opened. Signing with a name and a message adds the entry \"<name>: <message>\" to the list that every visitor sees, and shows the list again. Signing without a name or without a message adds nothing and says what is missing. Entries are kept when the application restarts.\n\nDeliver the project with a Dockerfile in its root. The image is built for linux/amd64 with the project root as its context, and its container must answer with HTML on port 80. A Postgres and a Redis are available to the running container at the addresses in the environment variables DATABASE_URL and REDIS_URL. The container may be replaced at any time, so keep in Postgres what must last. The build can download base images from Docker Hub and packages from PyPI and npm, and nothing else. No README is required.",
+  "requirements": [
+    "The entry page shows the heading \"Guest book\", text fields labelled \"Name\" and \"Message\" and a \"Sign\" button.",
+    "Signing with a name and a message adds the entry to the list, and a different visitor sees it too.",
+    "Signing without a name or without a message adds no entry and shows what is missing.",
+    "The number after \"Visits:\" grows each time the entry page is opened.",
+    "Entries are still listed after the application restarts."
+  ]
+}

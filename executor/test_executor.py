@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import zlib
 from collections.abc import Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -22,21 +23,33 @@ from validator.health import ExecutorHealth, ExecutorMetrics
 from validator.records import JobStatus
 
 from .executor import (
+    BUILDER_SYSCALLS,
+    BUILDER_UID,
+    BUILDKIT_IMAGE,
     CAPTURE_LIMIT,
     IMAGE_LIMIT,
     PNG_SIGNATURE,
+    POSTGRES_IMAGE,
     PRUNE_INTERVAL_SECONDS,
     PULL_RETRY_DELAYS,
+    REDIS_IMAGE,
     REQUIREMENT,
+    RESERVED_LABELS,
+    SECCOMP,
+    WEB_APP,
     ApplicationRunner,
     Capture,
     Docker,
     DockerError,
+    DockerRejected,
     Executor,
     Files,
     ProtocolError,
     Request,
     Settings,
+    WebApplication,
+    archive_builder_home,
+    builder_profile,
     configure,
     encode,
     now,
@@ -670,6 +683,7 @@ def configured(root: Path, monkeypatch: pytest.MonkeyPatch, environment: dict[st
         "EXECUTOR_MAX_RUNNING_JOBS",
         "EXECUTOR_CONTAINER_RETENTION_HOURS",
         "EXECUTOR_REGISTRY_NETWORK",
+        "EXECUTOR_BUILD_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
     for key, value in environment.items():
@@ -690,6 +704,8 @@ def test_environment_selects_workload_network_and_tmp_size(tmp_path: Path, monke
     assert default.judge_reserve_seconds == 180 and default.max_running_jobs == 4
     assert configured(tmp_path, monkeypatch, {"EXECUTOR_MAX_RUNNING_JOBS": "6"}).max_running_jobs == 6
     assert configured(tmp_path, monkeypatch, {"EXECUTOR_JUDGE_RESERVE_SECONDS": "300"}).judge_reserve_seconds == 300
+    assert default.build_seconds == 300
+    assert configured(tmp_path, monkeypatch, {"EXECUTOR_BUILD_SECONDS": "420"}).build_seconds == 420
     assert default.container_retention_hours == 168
     assert (
         configured(tmp_path, monkeypatch, {"EXECUTOR_CONTAINER_RETENTION_HOURS": "48"}).container_retention_hours == 48
@@ -717,6 +733,7 @@ def test_environment_selects_workload_network_and_tmp_size(tmp_path: Path, monke
         ("EXECUTOR_JUDGE_RESERVE_SECONDS", "-1"),
         ("EXECUTOR_MAX_RUNNING_JOBS", "0"),
         ("EXECUTOR_CONTAINER_RETENTION_HOURS", "0"),
+        ("EXECUTOR_BUILD_SECONDS", "0"),
         ("EXECUTOR_REGISTRY_NETWORK", "host"),
         ("EXECUTOR_REGISTRY_NETWORK", "two words"),
     ],
@@ -847,6 +864,15 @@ def test_a_job_holding_a_slot_is_never_blocked(settings: Settings, daemon: Daemo
     assert not executor.slot_available(job_request)
 
 
+def test_labels_of_a_projects_image_hold_no_slot(settings: Settings, daemon: Daemon, job_request: Request) -> None:
+    executor = Executor(replace(settings, max_running_jobs=1))
+    labels = {"factory_horde.job_id": f"{uuid4()} {uuid4()} a b"}
+    daemon.put(f"factory-horde-{uuid4()}-web", "f" * 64, "image", labels, "running")
+    assert executor.slot_available(job_request)
+    daemon.other_job(str(uuid4()))
+    assert not executor.slot_available(job_request)
+
+
 def test_a_terminal_job_left_in_created_state_releases_its_slot(
     settings: Settings, daemon: Daemon, job_request: Request
 ) -> None:
@@ -964,10 +990,11 @@ class ViewRunner(ApplicationRunner):
         environment: list[str] | None = None,
         workdir: str | None = None,
         stdout_limit: int = CAPTURE_LIMIT,
+        container: tuple[str, str] | None = None,
     ) -> Capture | None:
         self.calls.append((arguments, stdout_limit))
         if self.captured is None:
-            return super().capture(arguments, stdin, environment, workdir, stdout_limit)
+            return super().capture(arguments, stdin, environment, workdir, stdout_limit, container)
         return self.captured
 
 
@@ -1128,3 +1155,241 @@ def test_prune_failure_never_stops_polling(
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if "prune" in line]
     assert [event["event"] for event in events] == ["container_prune_failed"] * 2
     assert ExecutorHealth.model_validate_json(executor.files.read_bytes("control/executor-health.json")).reconciled
+
+
+@pytest.fixture
+def web_job(settings: Settings, judge_request: Request) -> Request:
+    """The judge job of a web application task."""
+    manifest = parse((FIXTURES / "input-manifest-web-app.json").read_bytes())
+    Files(settings.root).write(f"{judge_request.input_dir}/task.json", manifest)
+    return judge_request
+
+
+def stack_images(daemon: Daemon) -> list[str]:
+    return [call[-1] for call in daemon.calls("pull") if call[-1] in (BUILDKIT_IMAGE, POSTGRES_IMAGE, REDIS_IMAGE)]
+
+
+def test_web_application_judge_pulls_only_missing_service_images(
+    executor: Executor, daemon: Daemon, job_request: Request, web_job: Request
+) -> None:
+    daemon.image(POSTGRES_IMAGE)
+    executor.step(job_request)
+    assert stack_images(daemon) == []
+    executor.step(web_job)
+    assert stack_images(daemon) == [BUILDKIT_IMAGE, REDIS_IMAGE]
+    assert executor.files.read(f"control/executor/{web_job.job_id}.json")["app_type"] == WEB_APP
+    assert "app_type" not in executor.files.read(f"control/executor/{job_request.job_id}.json")
+
+
+def test_missing_service_image_prevents_a_web_application_judge(
+    executor: Executor, daemon: Daemon, web_job: Request
+) -> None:
+    daemon.fail("pull", "toomanyrequests: You have reached your pull rate limit")
+    executor.step(web_job)
+    failed = status(executor, web_job)
+    assert failed.execution == "never_started" and "toomanyrequests" in (failed.reason or "")
+
+
+def test_unknown_app_type_never_starts(executor: Executor, daemon: Daemon, job_request: Request) -> None:
+    manifest = parse((FIXTURES / "input-manifest.json").read_bytes())
+    executor.files.write(f"{job_request.input_dir}/task.json", {**manifest, "app_type": "mobile_app"})
+    executor.step(job_request)
+    assert count(daemon, "create") == 0 and "manifest" in (status(executor, job_request).reason or "")
+
+
+def running_web_application(executor: Executor, daemon: Daemon, request: Request) -> dict[str, object]:
+    """What a killed executor leaves: a running judge, its sandbox and the application's containers and networks."""
+    ledger: dict[str, object] = {
+        "phase": "start_attempted",
+        "closed": False,
+        "container_id": daemon.workload(request),
+        "app_type": WEB_APP,
+    }
+    runner = ApplicationRunner(executor, request, ledger)
+    assert runner.web is not None
+    runner.start()
+    for part in ("builder", "postgres", "redis", "web"):
+        runner.web.create(part, "image", "--network", runner.web.network)
+    daemon.image(runner.web.image)
+    executor.docker.internal_network(request, runner.web.build_network)
+    ledger["app_command"] = 1
+    executor.save_ledger(request, ledger)
+    return ledger
+
+
+def test_web_application_sandbox_joins_the_applications_network(
+    executor: Executor, daemon: Daemon, web_job: Request
+) -> None:
+    running_web_application(executor, daemon, web_job)
+    sandbox = daemon.container(web_job.name + "-app")
+    assert sandbox is not None and set(sandbox["NetworkSettings"]["Networks"]) == {web_job.name + "-stack"}
+    (created,) = [call for call in daemon.calls("network", "create") if call[-1] == web_job.name + "-stack"]
+    assert "--internal" in created and "com.docker.network.bridge.gateway_mode_ipv4=isolated" in created
+
+
+def test_judge_ends_only_once_its_web_application_is_removed(
+    executor: Executor, daemon: Daemon, web_job: Request
+) -> None:
+    running_web_application(executor, daemon, web_job)
+    other = "factory-horde-other-web"
+    daemon.put(other, "f" * 64, "image", {"factory_horde.stack": "another job"}, "running")
+    daemon.finish(web_job.name)
+    daemon.fail("rm", "Error response from daemon: device or resource busy", times=1)
+    restarted = Executor(executor.settings)
+    restarted.step(web_job)
+    assert status(restarted, web_job).execution == "unresolved"
+    restarted.step(web_job)
+    assert status(restarted, web_job).execution == "exited"
+    assert daemon.names("containers") == sorted([web_job.name, web_job.name + "-app", other])
+    assert daemon.names("networks") == [] and f"factory-horde-build:{web_job.job_id}" not in daemon.images()
+
+
+def test_interrupted_web_application_start_is_not_replayed(
+    executor: Executor, daemon: Daemon, web_job: Request
+) -> None:
+    running_web_application(executor, daemon, web_job)
+    channel = f"control/runners/{web_job.job_id}"
+    executor.files.write(f"{channel}/1.request.json", {"id": "step-1", "app": "start", "observation": "x"})
+    creates = count(daemon, "create")
+    Executor(executor.settings).step(web_job)
+    answer = executor.files.read(f"{channel}/1.response.json")
+    assert "cannot be replayed" in str(object_value(answer["result"])["failure"]) and count(daemon, "create") == creates
+    assert daemon.names("containers") == [web_job.name, web_job.name + "-app"]
+
+
+@pytest.mark.parametrize(
+    ("ledger", "command"),
+    [
+        ({}, {"app": "start"}),
+        ({"app_type": WEB_APP}, {"app": "stop"}),
+        ({"app_type": WEB_APP}, {"app": "restart"}),
+        ({"app_type": WEB_APP, "web_state": "running"}, {"app": "start"}),
+        ({"app_type": WEB_APP, "web_state": "build_failed"}, {"app": "logs"}),
+        ({"app_type": WEB_APP}, {"app": "start", "image": "other"}),
+        ({"app_type": WEB_APP}, {"install": {"ecosystem": "pypi", "manifest": "requirements.txt"}}),
+    ],
+    ids=["other-task", "action", "before-start", "twice", "not-built", "extra-field", "install"],
+)
+def test_invalid_web_application_requests(
+    executor: Executor, daemon: Daemon, judge_request: Request, ledger: dict[str, object], command: dict[str, object]
+) -> None:
+    with pytest.raises(ProtocolError):
+        ApplicationRunner(executor, judge_request, ledger).execute({"id": "step-1", "observation": "x", **command})
+    assert daemon.calls() == []
+
+
+@pytest.mark.parametrize(
+    ("setting", "profile"), [("1\n", "factory-horde-builder"), ("0\n", "unconfined"), (None, "unconfined")]
+)
+def test_builder_has_its_own_profile_only_where_user_namespaces_are_restricted(
+    tmp_path: Path, setting: str | None, profile: str
+) -> None:
+    restriction = tmp_path / "apparmor_restrict_unprivileged_userns"
+    if setting is not None:
+        restriction.write_text(setting)
+    assert builder_profile(restriction) == profile
+
+
+def test_the_builders_home_belongs_to_a_user_unknown_to_the_host_and_holds_the_login(tmp_path: Path) -> None:
+    for user, token in (("", ""), ("operator", "read-only")):
+        archive_builder_home(tmp_path / "home.tar", user, token)
+        with tarfile.open(tmp_path / "home.tar") as archive:
+            entries = {entry.name: entry for entry in archive}
+            contents = {
+                name: content.read().decode()
+                for name, entry in entries.items()
+                if (content := archive.extractfile(entry)) is not None
+            }
+        assert contents.pop("etc/passwd") == f"builder:x:{BUILDER_UID}:{BUILDER_UID}::/home/builder:/bin/sh\n"
+        assert contents.pop("etc/subuid") == contents.pop("etc/subgid") == "builder:1880000000:65536\n"
+        assert contents.pop("etc/group") == f"builder:x:{BUILDER_UID}:\n"
+        owned = {name for name, entry in entries.items() if entry.uid == entry.gid == BUILDER_UID}
+        assert owned == {name for name in entries if name.startswith("home/")}
+        if not user:
+            assert contents == {}
+            continue
+        ((path, config),) = contents.items()
+        assert path == "home/builder/.docker/config.json" and entries[path].mode == 0o600
+        assert json.loads(config) == {
+            "auths": {"https://index.docker.io/v1/": {"auth": "b3BlcmF0b3I6cmVhZC1vbmx5"}}  # operator:read-only
+        }
+
+
+def test_docker_hub_login_is_complete_and_never_shown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("EXECUTOR_DOCKER_HUB_USER", "operator")
+    with pytest.raises(SystemExit):
+        configure(["--root", str(tmp_path)])
+    monkeypatch.setenv("EXECUTOR_DOCKER_HUB_TOKEN", "dckr_pat_secret")
+    settings = configure(["--root", str(tmp_path)])
+    assert settings.docker_hub_token == "dckr_pat_secret" and "dckr_pat_secret" not in repr(settings)
+
+
+def test_only_the_builder_may_use_namespaces_and_neither_takes_disk_space_unseen() -> None:
+    rules = [object_value(rule) for rule in json.loads(SECCOMP.read_bytes())["syscalls"]]
+    allowed = {
+        name
+        for rule in rules
+        if rule["action"] == "SCMP_ACT_ALLOW" and "args" not in rule
+        for name in json.loads(json.dumps(rule["names"]))
+    }
+    assert allowed.isdisjoint(BUILDER_SYSCALLS) and {"read", "write", "execve", "setuid"} <= allowed
+    assert "fallocate" not in {*allowed, *BUILDER_SYSCALLS}
+
+
+@pytest.fixture
+def application(executor: Executor, daemon: Daemon, web_job: Request) -> WebApplication:
+    """A web application that is built and whose services run."""
+    web = ApplicationRunner(executor, web_job, {"app_type": WEB_APP, "web_password": "secret"}).web
+    assert web is not None
+    executor.docker.internal_network(web_job, web.network)
+    return web
+
+
+def test_the_applications_container_takes_no_reserved_label_from_its_image(
+    daemon: Daemon, application: WebApplication
+) -> None:
+    assert application.launch() is None
+    container = daemon.container(application.web)
+    assert container is not None and container["State"]["Running"] is True
+    labels = container["Config"]["Labels"]
+    assert {name: labels[name] for name in RESERVED_LABELS} == dict.fromkeys(RESERVED_LABELS, "")
+
+
+@pytest.mark.parametrize(
+    ("times", "outcome"), [(1, None), (2, "The container could not start: something unheard of")], ids=["once", "twice"]
+)
+def test_an_image_refused_twice_is_the_projects_fault_when_another_one_runs(
+    daemon: Daemon, application: WebApplication, times: int, outcome: str | None
+) -> None:
+    daemon.fail("start", "something unheard of", times=times)
+    assert application.launch() == outcome
+    assert (application.request.name + "-probe") not in daemon.names("containers")
+
+
+@pytest.mark.parametrize("command", ["create", "start"])
+def test_a_refusal_of_every_image_is_this_hosts_failure(
+    daemon: Daemon, application: WebApplication, command: str
+) -> None:
+    daemon.fail(command, "no space left on device")
+    with pytest.raises(DockerRejected, match="no space left on device"):
+        application.launch()
+
+
+def test_a_built_image_that_disappeared_is_this_hosts_failure(daemon: Daemon, application: WebApplication) -> None:
+    daemon.fail("create", "Error response from daemon: No such image: factory-horde-build:x", times=1)
+    with pytest.raises(DockerRejected, match="No such image"):
+        application.launch()
+
+
+def test_web_application_needs_a_registry_network(executor: Executor, judge_request: Request) -> None:
+    runner = ApplicationRunner(executor, judge_request, {"app_type": WEB_APP})
+    with pytest.raises(DockerError, match="EXECUTOR_REGISTRY_NETWORK"):
+        runner.execute({"id": "step-1", "app": "start", "observation": "x"})
+
+
+def test_build_and_startup_metrics_keep_the_bridge_valid(executor: Executor) -> None:
+    for operation in ("build", "app_start", "cp", "load", "image", "logs", "rm"):
+        executor.metrics.observe(operation, "ok", 1)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        executor.poll(pool)
+    ExecutorMetrics.model_validate_json(executor.files.read_bytes("control/executor-metrics.json"))

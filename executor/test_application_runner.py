@@ -67,12 +67,19 @@ def unreachable_registry_runner(tmp_path: Path) -> Generator[ApplicationRunner]:
 
 
 def application_runner(
-    tmp_path: Path, image: str, *, factory_network: str = "", registry_network: str = ""
+    tmp_path: Path,
+    image: str,
+    *,
+    factory_network: str = "",
+    registry_network: str = "",
+    ledger: dict[str, object] | None = None,
+    duration: timedelta = timedelta(minutes=3),
 ) -> Generator[ApplicationRunner]:
     record = parse((FIXTURES / "judge-request.json").read_bytes())
     record.update(
+        job_id=str(uuid4()),
         created_at=datetime.now(UTC).isoformat(),
-        deadline=(datetime.now(UTC) + timedelta(minutes=3)).isoformat(),
+        deadline=(datetime.now(UTC) + duration).isoformat(),
     )
     request = replace(Request.load(record, str(record["job_id"]) + ".json"), image=image)
     settings = Settings(
@@ -81,7 +88,7 @@ def application_runner(
     executor = Executor(settings)
     (tmp_path / request.output_dir).mkdir(parents=True)
     (tmp_path / "sentinel-report").write_text("secret")
-    result = ApplicationRunner(executor, request, {})
+    result = ApplicationRunner(executor, request, ledger or {})
     executor.docker.require(
         "run",
         "-d",

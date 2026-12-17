@@ -84,6 +84,14 @@ elif "Shopping list" in specification:
     elif variant == 2:
         page = page.replace("<script>\n", '<script>\nthrow new Error("Shopping list failed to start");\n')
     Path("/output/index.html").write_text(page)
+elif "Guest book" in specification:
+    shutil.copytree("/fixture/webapp", "/output", dirs_exist_ok=True)
+    server = Path("/output/server.js")
+    if variant == 1:
+        # Entries live in the process, so a restart loses them.
+        server.write_text(server.read_text().replace("const store = postgres;", "const store = memory;"))
+    elif variant == 2:
+        server.write_text(server.read_text().replace("const port = 80;", "const port = 8080;"))
 elif "Unit converter" in specification:
     shutil.copytree("/fixture/converter", "/output", dirs_exist_ok=True)
     script = Path("/output/js/app.js")

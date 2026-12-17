@@ -39,12 +39,14 @@ MANIFEST = "installer/release-manifest.json"
 ASSETS = (
     "executor/executor.py",
     "executor/executor.sha256",
+    "executor/seccomp.json",
     "installer/release.py",
     "installer/install.sh",
     "installer/update_compose.sh",
     "installer/install-executor.sh",
     "installer/prepare-data-root.sh",
     "installer/factory-horde-executor.service",
+    "installer/factory-horde-builder.apparmor",
     "envs/deployed/docker-compose.yml",
     "envs/deployed/alloy/config.alloy",
     "localnet/compose.yml",
@@ -63,9 +65,15 @@ EXECUTOR_KEYS = (
     "EXECUTOR_JUDGE_RESERVE_SECONDS",
     "EXECUTOR_MAX_RUNNING_JOBS",
     "EXECUTOR_REGISTRY_NETWORK",
+    "EXECUTOR_BUILD_SECONDS",
+    "EXECUTOR_DOCKER_HUB_USER",
+    "EXECUTOR_DOCKER_HUB_TOKEN",
     "EXECUTOR_CONTAINER_RETENTION_HOURS",
 )
 IDENTITY_KEYS = ("FACTORY_HORDE_DATA_ROOT", "EXECUTOR_USER", "EXECUTOR_GROUP", "EXECUTOR_PYTHON")
+# The executor's image builder runs under this profile on hosts that restrict user namespaces (executor.py).
+BUILDER_PROFILE = "factory-horde-builder"
+USERNS_RESTRICTION = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
 LIMIT = 4 * 1024 * 1024
 # The deploy workflows (.github/workflows/deploy-*.yml) tag every image they publish sha-<commit>.
 REGISTRY = "ghcr.io/backend-developers-ltd"
@@ -523,6 +531,9 @@ def configuration(path: Path, directory: Path, *, application: bool, localnet: b
         "EXECUTOR_JUDGE_RESERVE_SECONDS": "180",
         "EXECUTOR_MAX_RUNNING_JOBS": "4",
         "EXECUTOR_REGISTRY_NETWORK": "",
+        "EXECUTOR_BUILD_SECONDS": "300",
+        "EXECUTOR_DOCKER_HUB_USER": "",
+        "EXECUTOR_DOCKER_HUB_TOKEN": "",
         "EXECUTOR_CONTAINER_RETENTION_HOURS": "168",
         "VALIDATOR_DATA_ROOT": "/var/lib/factory-horde",
         "MECHANISM_ID": "0",
@@ -706,9 +717,25 @@ def prepare_system_files(
     atomic_write(stage / "cron", cron.encode(), 0o644)
 
 
+def builder_profile_commands(stage: Path, restriction: Path = USERNS_RESTRICTION) -> list[list[str]]:
+    """Commands that load the image builder's AppArmor profile, now and at every boot, if this host needs it.
+
+    Hosts without the restriction may have an AppArmor too old to know the profile's only rule.
+    """
+    if not restriction.exists() or restriction.read_text().strip() != "1":
+        return []
+    profile = f"/etc/apparmor.d/{BUILDER_PROFILE}"
+    return [
+        ["sudo", "install", "-m", "0644", str(stage / f"installer/{BUILDER_PROFILE}.apparmor"), profile],
+        ["sudo", "/usr/sbin/apparmor_parser", "--replace", profile],
+    ]
+
+
 def install_system(stage: Path, directory: Path, installation: Installation, *, cron: bool) -> None:
     """Initial administrator setup; the recurring updater receives only one restart grant."""
     service = installation.service
+    for command in builder_profile_commands(stage):
+        run(command)
     run(["sudo", "install", "-m", "0644", str(stage / f"{service}.service"), f"/etc/systemd/system/{service}.service"])
     run(["sudo", "/usr/bin/systemctl", "daemon-reload"])
     run(["sudo", "/usr/bin/systemctl", "enable", service + ".service"])
