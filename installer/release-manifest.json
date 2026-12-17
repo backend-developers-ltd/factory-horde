@@ -1,7 +1,7 @@
 {
   "files": {
     "envs/deployed/alloy/config.alloy": "2b8558e4282748657613a6506804f33109798d4b9bc5b88afe96f13943caa646",
-    "envs/deployed/docker-compose.yml": "616691f04286127a9a8a1174e3f03c094499343488ec7dbdfcab212000737140",
+    "envs/deployed/docker-compose.yml": "2525b17d5fbb8aae5faffe33044c1c16700364b6543e1636d0abb16b712b5cbc",
     "executor/executor.py": "aaa4197735f106335d04abe90bc207525c58358fca91b1c0d64b69f1b5bafb1e",
     "executor/executor.sha256": "169acbc71a3c35ec0dcc777d046da6d6f6e03647678492f2926f6c8948836960",
     "installer/factory-horde-executor.service": "34c2f1705b9eb3694a8a048643f695b561366a66af058dd7724e6d9a5496c93d",

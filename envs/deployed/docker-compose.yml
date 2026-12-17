@@ -298,33 +298,36 @@ services:
         current = {"text": ""}
 
 
-        def poll():
-            """Read the key's budgets; HTTP 401-403 mean the key is refused, anything else unreachable."""
-            request = urllib.request.Request(URL, headers={"Authorization": "Bearer " + KEY})
+        def poll(url, key):
+            """Return one snapshot, including failures so a stale success never survives a failed read."""
+            status = 0
             try:
+                request = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
                 with urllib.request.urlopen(request, timeout=15) as response:
-                    return response.status, json.load(response)["data"]
+                    status = response.status
+                    return render(status, json.load(response)["data"])
             except urllib.error.HTTPError as error:
-                return error.code, None
-            except (OSError, ValueError, KeyError, TypeError):
-                return 0, None
+                return render(error.code, None)
+            except Exception as error:
+                # Keep the only polling thread alive. Never log response bodies or request credentials.
+                print("OpenRouter poll failed", type(error).__name__, flush=True)
+                return render(status, None)
+
+
+        def labels(budget):
+            interval = budget["reset_interval"] or "lifetime"
+            return 'scope="%s",reset_interval="%s"' % (budget["scope"], interval)
 
 
         def render(status, data):
-            budgets = {}
-            effective = None
-            if data is not None:
-                # Enforcement order: keep the first budget of each scope.
-                for budget in data.get("budgets") or []:
-                    budgets.setdefault(budget["scope"], budget)
-                if data.get("effective_budget"):
-                    effective = data["effective_budget"]["scope"]
-                limited = list(budgets.values())
-                if data.get("limit_remaining") is not None:
-                    limited.append({"remaining_usd": data["limit_remaining"]})
-                state = "exhausted" if any(b["remaining_usd"] is not None and b["remaining_usd"] <= 0 for b in limited) else "ok"
-            else:
+            if data is None:
                 state = "rejected" if status in (401, 402, 403) else "unreachable"
+            else:
+                budgets = data["budgets"]
+                effective = labels(data["effective_budget"]) if data["effective_budget"] else None
+                remaining = data.get("limit_remaining")
+                exhausted = any(b["remaining_usd"] <= 0 for b in budgets)
+                state = "exhausted" if exhausted or (remaining is not None and remaining <= 0) else "ok"
             lines = [
                 "# HELP openrouter_key_state Whether the key accepts requests (ok), has spent a budget (exhausted), is refused (rejected) or OpenRouter could not be asked (unreachable).",
                 "# TYPE openrouter_key_state gauge",
@@ -341,31 +344,31 @@ services:
             lines += ["# HELP openrouter_key_usage_usd Credits the key used in the current UTC period.", "# TYPE openrouter_key_usage_usd gauge"]
             lines += ['openrouter_key_usage_usd{period="%s"} %s' % (p, float(data.get("usage_" + p) or 0)) for p in PERIODS]
             for name, field, help_text in (
-                ("limit_usd", "limit_usd", "Budget that applies to the key, by scope."),
+                ("limit_usd", "limit_usd", "Budget that applies to the key, by scope and reset interval."),
                 ("spend_usd", "spend_usd", "Spend counted against the budget in its current window."),
                 ("remaining_usd", "remaining_usd", "Budget left in its current window."),
             ):
                 lines += ["# HELP openrouter_budget_%s %s" % (name, help_text), "# TYPE openrouter_budget_%s gauge" % name]
                 lines += [
-                    'openrouter_budget_%s{scope="%s"} %s' % (name, scope, float(b[field]))
-                    for scope, b in budgets.items() if b.get(field) is not None
+                    'openrouter_budget_%s{%s} %s' % (name, labels(b), float(b[field]))
+                    for b in budgets
                 ]
             lines += ["# HELP openrouter_budget_reset_timestamp_seconds When the budget's window resets.", "# TYPE openrouter_budget_reset_timestamp_seconds gauge"]
-            for scope, b in budgets.items():
+            for b in budgets:
                 if b.get("resets_at"):
                     reset = calendar.timegm(time.strptime(b["resets_at"][:19], "%Y-%m-%dT%H:%M:%S"))
-                    lines.append('openrouter_budget_reset_timestamp_seconds{scope="%s"} %d' % (scope, reset))
+                    lines.append('openrouter_budget_reset_timestamp_seconds{%s} %d' % (labels(b), reset))
             lines += [
                 "# HELP openrouter_budget_effective 1 for the budget that blocks requests first.",
                 "# TYPE openrouter_budget_effective gauge",
-                *('openrouter_budget_effective{scope="%s"} %d' % (scope, scope == effective) for scope in budgets),
+                *('openrouter_budget_effective{%s} %d' % (labels(b), labels(b) == effective) for b in budgets),
             ]
             return lines
 
 
         def loop():
             while True:
-                current["text"] = "\n".join(render(*poll())) + "\n"
+                current["text"] = "\n".join(poll(URL, KEY)) + "\n"
                 time.sleep(60)
 
 
@@ -385,9 +388,10 @@ services:
                 pass
 
 
-        if KEY:
-            threading.Thread(target=loop, daemon=True).start()
-        ThreadingHTTPServer(("", 9102), Handler).serve_forever()
+        if __name__ == "__main__":
+            if KEY:
+                threading.Thread(target=loop, daemon=True).start()
+            ThreadingHTTPServer(("", 9102), Handler).serve_forever()
 
   registry-proxy:
     # Forward proxy for judge dependency installation; tunnels only to approved package registries.
