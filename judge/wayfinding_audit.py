@@ -223,13 +223,13 @@ MOBILE_NAV_JS = """(() => {
 EXTRACT_JS = EXTRACT_TEMPLATE.replace("__LIMITS__", json.dumps(LIMITS, sort_keys=True), 1)
 CONTROL_LOCATOR = "a[href], button, [role='button'], [role='tab'], summary"
 # Whether another element is on top of control __INDEX__, also once it is scrolled to the middle of the viewport.
+# Each line of a control that wraps is a box of its own, any of which a click can hit.
 COVERED_TEMPLATE = """(() => {
   const el = document.querySelectorAll(__LOCATOR__)[__INDEX__];
-  const covered = () => {
-    const r = el.getBoundingClientRect();
+  const covered = () => [...el.getClientRects()].filter(r => r.width >= 1 && r.height >= 1).every(r => {
     const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return Boolean(top && !el.contains(top) && !top.contains(el));
-  };
+  });
   if (!el || !covered()) return false;
   el.scrollIntoView({block: 'center', behavior: 'instant'});
   return covered();

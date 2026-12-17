@@ -1095,3 +1095,27 @@ def test_a_control_clear_of_a_fixed_bar_is_clicked_after_a_covered_one(tmp_path:
         "<div style='position:fixed;bottom:0;left:0;right:0;height:200px;background:#eee'>Free shipping</div>"
     )
     assert one_page(tmp_path, body, "14 hours")["min_depth"] == 1
+
+
+@browser
+def test_a_link_whose_first_line_is_clear_of_a_fixed_bar_is_clicked_after_a_covered_one(tmp_path: Path) -> None:
+    # At the end of the page the link's middle stays under the bar, while Playwright clicks its first line.
+    body = (
+        "<style>body{margin:0}</style><p id=view>Overview</p>"
+        "<div style='position:relative;margin-top:1200px'><a href='about.html'>About us</a>"
+        "<div style='position:absolute;inset:0;background:#fff'></div></div><div style='height:1200px'></div>"
+        "<p style='width:90px;margin:0'><a href='runtime.html'>Read the full runtime table</a></p>"
+        "<div style='position:fixed;bottom:0;left:0;right:0;height:25px;background:#eee'>Free shipping</div>"
+    )
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>TrailPro 600</h1>{body}")
+    (site / "runtime.html").write_text("<!doctype html><h1>TrailPro 600</h1><p>Runtime 14 hours</p>")
+    goal: dict[str, object] = {
+        "id": "runtime",
+        "goal": "Find the runtime.",
+        "expected_fact": "14 hours",
+        "topic_terms": ["TrailPro 600"],
+    }
+    outcome = cast(list[dict[str, object]], capture(IMAGE, site, tmp_path / "out", [goal])["goal_outcomes"])[0]
+    assert outcome["reachable"] is True and outcome["min_depth"] == 1
