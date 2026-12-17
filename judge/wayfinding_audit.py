@@ -21,6 +21,7 @@ import time
 import zlib
 from collections import deque
 from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import NamedTuple, Protocol, cast
 from urllib.parse import urljoin, urlsplit
@@ -372,24 +373,26 @@ def control_key(ctrl: Mapping[str, object]) -> ControlKey:
 
 
 class Step(NamedTuple):
-    """An earlier screen of the same page and the control clicked on it."""
+    """An earlier screen of the same page, the control clicked on it and those that could not be clicked there."""
 
     info: Mapping[str, object]
     clicked: ControlKey
+    failed: AbstractSet[ControlKey]
 
 
 def tried_controls(history: Sequence[Step], info: Mapping[str, object]) -> set[ControlKey]:
     """Controls already tried on an earlier screen of this page whose other controls this screen still shows.
 
     The control clicked last counts as untried when more than numbers changed in the text, so "Next" keeps working
-    while "Add to cart" does not grow a cart counter forever.
+    while "Add to cart" does not grow a cart counter forever. A control that could not be clicked on an earlier
+    screen, such as one under a dialog, is not tried there.
     """
     here = {control_key(c) for c in cast(list[dict[str, object]], info["controls"])}
     tried: set[ControlKey] = set()
-    for earlier, clicked in history:
+    for earlier, clicked, failed in history:
         keys = {control_key(c) for c in cast(list[dict[str, object]], earlier["controls"])}
         if keys - {clicked} <= here:
-            tried |= keys
+            tried |= keys - failed
     if history:
         last = history[-1]
         if DIGITS.sub("#", str(last.info["visible_text"])) != DIGITS.sub("#", str(info["visible_text"])):
@@ -664,6 +667,7 @@ def audit(
                 "fingerprint": root_fp,
                 "replay_actions": [],
                 "history": [],
+                "failed": set(),
                 "info": root_info,
             }
 
@@ -722,6 +726,8 @@ def audit(
                 if bool(ctrl["is_menu_toggle"]) and str(ctrl["label"]) in seen_menu_toggles and s_depth >= 1:
                     return True
                 key = control_key(ctrl)
+                # Shared with the steps of this state's children, which are queued before they are processed.
+                failed = cast(set[ControlKey], st["failed"])
                 if key in tried:
                     deferred.append((sid, ctrl))
                     return True
@@ -732,6 +738,7 @@ def audit(
                     if not restore_state(page, st):
                         return False
                 except Error:
+                    failed.add(key)
                     return True  # the site does not repeat its own behaviour, so this state cannot be tried further
                 link = target_url or f"{sid}#{ctrl['dom_index']}"
 
@@ -750,6 +757,7 @@ def audit(
                     else:
                         act_kind = "click"
                 except Error:
+                    failed.add(key)
                     return True  # a control that cannot be clicked is not followed, but is no broken link
 
                 checked_links.add(link)
@@ -789,7 +797,7 @@ def audit(
                         *cast(list[tuple[str, int]], st["replay_actions"]),
                         (act_kind, cast(int, ctrl["dom_index"])),
                     ]
-                    history = [*cast(list[Step], st["history"]), Step(s_info, key)]
+                    history = [*cast(list[Step], st["history"]), Step(s_info, key, failed)]
 
                 states[target_id] = {
                     "state_id": target_id,
@@ -799,6 +807,7 @@ def audit(
                     "fingerprint": child_fp,
                     "replay_actions": replay_actions,
                     "history": history,
+                    "failed": set(),
                     "info": child_info,
                 }
                 edges.append({**edge_base, "to": target_id})

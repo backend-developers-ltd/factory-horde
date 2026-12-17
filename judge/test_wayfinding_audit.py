@@ -378,12 +378,22 @@ def screen(text: str, *controls: tuple[str, str]) -> dict[str, object]:
     return {"visible_text": text, "controls": [button(*control) for control in controls]}
 
 
-def untried(history: list[tuple[dict[str, object], tuple[str, str]]], info: dict[str, object]) -> list[str]:
-    """Label/heading of each control on `info` that `tried_controls` leaves to be pressed."""
+def untried(
+    history: list[tuple[dict[str, object], tuple[str, str]]],
+    info: dict[str, object],
+    failed: list[list[tuple[str, str]]] | None = None,
+) -> list[str]:
+    """Label/heading of each control on `info` that `tried_controls` leaves to be pressed.
+
+    `failed` lists, per step of `history`, the controls that could not be clicked on its screen.
+    """
     key = wayfinding_audit.control_key
-    tried = wayfinding_audit.tried_controls(
-        [wayfinding_audit.Step(earlier, key(button(*clicked))) for earlier, clicked in history], info
-    )
+    failed = failed or [[] for _ in history]
+    steps = [
+        wayfinding_audit.Step(earlier, key(button(*clicked)), {key(button(*c)) for c in not_clicked})
+        for (earlier, clicked), not_clicked in zip(history, failed, strict=True)
+    ]
+    tried = wayfinding_audit.tried_controls(steps, info)
     return [
         f"{c['label']}/{c['parent_heading']}"
         for c in cast(list[dict[str, object]], info["controls"])
@@ -432,6 +442,17 @@ def test_a_click_that_opens_a_different_view_tries_everything() -> None:
     tabs = screen("Product", ("Overview", ""), ("Specs", ""))
     specs = screen("Specs\nWeight 120 g", ("Specs", ""), ("Back", ""), ("Buy", ""))
     assert untried([(tabs, ("Specs", ""))], specs) == ["Specs/", "Back/", "Buy/"]
+
+
+def test_controls_that_could_not_be_clicked_are_not_tried() -> None:
+    accept, faq, terms = ("Accept cookies", ""), ("FAQ", ""), ("Terms", "")
+    consent = screen("Cookies?\nShop", accept, faq, terms)
+    shop = screen("Shop", faq, terms)
+    # The dialog covered both links, so closing it leaves them to be pressed.
+    assert untried([(consent, accept)], shop, [[faq, terms]]) == ["FAQ/", "Terms/"]
+    # A link that another earlier screen could click stays tried.
+    terms_shown = screen("Shop\nTerms of sale", faq, terms)
+    assert untried([(consent, accept), (shop, terms)], terms_shown, [[faq, terms], []]) == ["Terms/"]
 
 
 @browser
@@ -509,6 +530,28 @@ def test_control_that_cannot_be_clicked_is_not_broken(tmp_path: Path) -> None:
     summary = capture(IMAGE, site, tmp_path / "out")
     assert summary["broken_link_count"] == 0
     assert cast(dict[str, float], summary["metrics"])["site_health"] == 1.0
+
+
+@browser
+def test_links_under_a_dialog_shown_on_load_are_followed_once_it_is_closed(tmp_path: Path) -> None:
+    # The links lie below the viewport, so they are listed while the dialog still covers the page.
+    links = "".join(f"<p><a href='missing-{i}.html'>Missing {i}</a></p>" for i in range(2))
+    body = (
+        f"<p>Runtime 14 hours</p><div style='margin-top:1200px'>{links}</div>"
+        "<div id=consent style='position:fixed;inset:0;background:#fff'>"
+        "<button onclick='consent.remove()'>Accept cookies</button></div>"
+    )
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>TrailPro 600</h1>{body}")
+    goal: dict[str, object] = {
+        "id": "runtime",
+        "goal": "Find the runtime.",
+        "expected_fact": "14 hours",
+        "topic_terms": ["TrailPro 600"],
+    }
+    summary = capture(IMAGE, site, tmp_path / "out", [goal])
+    assert summary["broken_link_count"] == 2
 
 
 @browser
