@@ -13,10 +13,10 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Browser, Error, Page, Response, sync_playwright
+from playwright.sync_api import Browser, Error, Page, Request, Response, TimeoutError, sync_playwright
 
 ROUTINE = "visual-v1"
 SUBMISSION = Path("/submission")
@@ -33,6 +33,12 @@ WIDE, MID, NARROW = (str(size[0]) for size in (DESKTOP, TABLET, MOBILE))
 PNG_LIMIT = 2 * 1024 * 1024
 SKIPPED = {"node_modules"}
 LISTED = 10
+# How often a page may move on to another one by script, such as from an entry page to a login form.
+NAVIGATIONS = 3
+LOAD_MS = 15000
+# The statuses of a page worth auditing: a file of a static site, or any answer by which an application counts as
+# running (installer/README.md#web-application-tasks), such as a login form sent with status 401.
+FILE, ANSWER = range(200, 201), range(200, 500)
 ARGS = ["--font-render-hinting=none", "--disable-lcd-text", "--hide-scrollbars"]
 
 SETTLE = """(async () => {
@@ -211,15 +217,50 @@ class Session(Protocol):
     def send(self, method: str, params: dict[str, object] | None = None) -> dict[str, object]: ...
 
 
-def isolated(page: Page) -> Run:
+class UnsettledError(Exception):
+    """The page keeps moving on to another one, or to one that does not load."""
+
+
+def document(session: Session) -> tuple[str, str]:
+    """The main frame and the document it shows, whose identity changes with every navigation to another page."""
+    tree = cast(dict[str, dict[str, dict[str, str]]], session.send("Page.getFrameTree"))
+    frame = tree["frameTree"]["frame"]
+    return frame["id"], frame["loaderId"]
+
+
+def settled[T](page: Page, work: Callable[[Run], T]) -> T:
+    """Work on the page where a visitor ends up, from the start again when a script moves on to another page.
+
+    Raises:
+        UnsettledError: No page stayed.
+        Error: The browser failed for another reason.
+    """
+    session = cast(Session, page.context.new_cdp_session(page))
+    for _ in range(NAVIGATIONS + 1):
+        try:
+            page.wait_for_load_state("load", timeout=LOAD_MS)
+        except TimeoutError as error:
+            raise UnsettledError from error
+        frame, shown = document(session)
+        try:
+            run = isolated(session, frame)
+            run(SETTLE)
+            result = work(run)
+            # Fails if the page has moved on since the last measurement, so that everything shows one page.
+            run("true")
+            return result
+        except Error:
+            if document(session)[1] == shown:
+                raise
+    raise UnsettledError
+
+
+def isolated(session: Session, frame: str) -> Run:
     """Evaluate in a JavaScript world of our own, so page scripts cannot redefine what the checks call.
 
     Raises:
         RuntimeError: An expression failed.
     """
-    session = cast(Session, page.context.new_cdp_session(page))
-    tree = cast(dict[str, dict[str, dict[str, str]]], session.send("Page.getFrameTree"))
-    frame = tree["frameTree"]["frame"]["id"]
     world = session.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": ROUTINE})["executionContextId"]
 
     def run(expression: str) -> object:
@@ -237,16 +278,22 @@ def isolated(page: Page) -> Run:
     return run
 
 
-def failed(response: Response) -> bool:
-    """A refused request; a script asking a web application who is signed in may be told that nobody is."""
+def shows(request: Request, page: Page) -> bool:
+    """Whether the request is for a page itself, not for something on it."""
+    return request.is_navigation_request() and request.frame == page.main_frame
+
+
+def refused(response: Response, page: Page, pages: range) -> bool:
+    """A failed request; a script asking a web application who is signed in may be told that nobody is."""
     asked = response.status == 401 and response.request.resource_type in ("fetch", "xhr")
-    return response.status >= 400 and not asked
+    fine = response.status in pages and shows(response.request, page)
+    return response.status >= 400 and not asked and not fine
 
 
 def open_view(
-    browser: Browser, url: str, size: tuple[int, int], events: dict[str, list[str]], scale: float = 1
-) -> tuple[Page, Run, int]:
-    """Load the page at one viewport with pinned settings and wait for it to settle."""
+    browser: Browser, url: str, size: tuple[int, int], events: dict[str, list[str]], pages: range, scale: float = 1
+) -> tuple[Page, int]:
+    """Load the page at one viewport with pinned settings; returns it with its status, 0 when it does not load."""
     context = browser.new_context(
         viewport={"width": size[0], "height": size[1]},
         device_scale_factor=scale,
@@ -258,37 +305,64 @@ def open_view(
     )
     page = context.new_page()
     page.on("pageerror", lambda error: events["errors"].append(str(error)))
-    page.on("requestfailed", lambda request: events["failed"].append(request.url))
-    page.on("response", lambda response: events["failed"].append(response.url) if failed(response) else None)
-    status = 0
+    # Only the browser aborts a request, when a page cancels it or moves on; the server has not failed it.
+    page.on(
+        "requestfailed",
+        lambda request: events["failed"].append(request.url) if request.failure != "net::ERR_ABORTED" else None,
+    )
+    page.on(
+        "response", lambda response: events["failed"].append(response.url) if refused(response, page, pages) else None
+    )
+    answers: list[int] = []
+    page.on("response", lambda response: answers.append(response.status) if shows(response.request, page) else None)
     try:
-        response = page.goto(url, wait_until="load", timeout=15000)
-        status = response.status if response is not None else 0
+        response = page.goto(url, wait_until="load", timeout=LOAD_MS)
+        return page, response.status if response is not None else 0
+    except TimeoutError:
+        return page, 0
     except Error:
-        pass
-    run = isolated(page)
-    if status == 200:
-        run(SETTLE)
-    return page, run, status
+        # A script that moves on before the page has loaded interrupts this; a page that was never sent did not load.
+        return page, answers[-1] if answers else 0
 
 
 def shoot(
-    browser: Browser, page: Page, run: Run, url: str, size: tuple[int, int], name: str, y: int
+    browser: Browser, page: Page, run: Run, url: str, size: tuple[int, int], pages: range, name: str, y: int
 ) -> dict[str, object]:
     """Save one viewport screenshot; one over the view limit is captured again at half scale."""
     path = OUTPUT / f"{name}.png"
-    run(f"window.scrollTo(0, {y})")
-    page.wait_for_timeout(200)
-    page.screenshot(path=str(path), animations="disabled", caret="hide", scale="css")
+
+    def snap(shown: Page, evaluate: Run, scale: Literal["css", "device"]) -> None:
+        evaluate(f"window.scrollTo(0, {y})")
+        shown.wait_for_timeout(200)
+        shown.screenshot(path=str(path), animations="disabled", caret="hide", scale=scale)
+
+    snap(page, run, "css")
     scale = 1.0
     if path.stat().st_size > PNG_LIMIT:
         scale = 0.5
-        small, small_run, _ = open_view(browser, url, size, {"errors": [], "failed": []}, scale)
-        small_run(f"window.scrollTo(0, {y})")
-        small.wait_for_timeout(200)
-        small.screenshot(path=str(path), animations="disabled", caret="hide", scale="device")
+        small, _ = open_view(browser, url, size, {"errors": [], "failed": []}, pages, scale)
+        settled(small, lambda evaluate: snap(small, evaluate, "device"))
         small.context.close()
     return {"path": str(path), "scale": scale, "scroll_y": y}
+
+
+def look(
+    browser: Browser, page: Page, url: str, size: tuple[int, int], pages: range, run: Run
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Measure the page at one viewport and save the screenshots that belong to it."""
+    view = cast(dict[str, object], run(measure_script()))
+    shots: dict[str, object] = {}
+    if size == TABLET:
+        return view, shots
+    run(AXE.read_text())
+    view["contrast"] = run(CONTRAST)
+    take = functools.partial(shoot, browser, page, run, url, size, pages)
+    top = "desktop-top" if size == DESKTOP else "mobile-top"
+    shots[top] = take(top, 0)
+    if size == DESKTOP:
+        y = min(size[1], max(0, cast(int, view["scroll_height"]) - size[1]))
+        shots["desktop-second"] = take("desktop-second", y)
+    return view, shots
 
 
 def relative(url: str, origin: str) -> str:
@@ -301,7 +375,7 @@ def audit(running: str | None = None) -> dict[str, object]:
     summary: dict[str, object] = {"routine": ROUTINE, "site": running, "rendered": False, "defects": []}
     OUTPUT.mkdir(parents=True, exist_ok=True)
     if running is not None:
-        return visit(running, summary)
+        return visit(running, summary, ANSWER)
     root = site_root(SUBMISSION)
     if root is None:
         return summary
@@ -309,35 +383,31 @@ def audit(running: str | None = None) -> dict[str, object]:
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(root)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        return visit(f"http://127.0.0.1:{server.server_address[1]}/", summary)
+        return visit(f"http://127.0.0.1:{server.server_address[1]}/", summary, FILE)
     finally:
         server.shutdown()
 
 
-def visit(url: str, summary: dict[str, object]) -> dict[str, object]:
+def visit(url: str, summary: dict[str, object], pages: range) -> dict[str, object]:
     """Load the page at every viewport, measure it, save its screenshots and complete the summary."""
-    axe = AXE.read_text()
     events: dict[str, list[str]] = {"errors": [], "failed": []}
     measured: dict[str, dict[str, object]] = {}
     shots: dict[str, object] = {}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=ARGS)
         for label, size in ((WIDE, DESKTOP), (NARROW, MOBILE), (MID, TABLET)):
-            page, run, status = open_view(browser, url, size, events)
-            if status != 200:
-                summary["status"] = status
+            page, status = open_view(browser, url, size, events, pages)
+            summary["status"] = status
+            if status not in pages:
                 browser.close()
                 return summary
-            view = cast(dict[str, object], run(measure_script()))
-            if label != MID:
-                run(axe)
-                view["contrast"] = run(CONTRAST)
-                top = "desktop-top" if label == WIDE else "mobile-top"
-                shots[top] = shoot(browser, page, run, url, size, top, 0)
-            if label == WIDE:
-                y = min(size[1], max(0, cast(int, view["scroll_height"]) - size[1]))
-                shots["desktop-second"] = shoot(browser, page, run, url, size, "desktop-second", y)
-            measured[label] = view
+            try:
+                measured[label], taken = settled(page, functools.partial(look, browser, page, url, size, pages))
+            except UnsettledError:
+                summary["unsettled"] = True
+                browser.close()
+                return summary
+            shots.update(taken)
             page.context.close()
         browser.close()
     requests = sorted({relative(u, url) for u in events["failed"]} - {"/favicon.ico"})
@@ -361,7 +431,6 @@ def visit(url: str, summary: dict[str, object]) -> dict[str, object]:
     }
     defects = {name: observed[name] for name in AUDIT_FINDINGS}
     summary.update(
-        status=200,
         rendered=not blank,
         blank=blank,
         page_errors=len(events["errors"]),

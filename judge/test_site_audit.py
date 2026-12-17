@@ -20,9 +20,15 @@ browser = pytest.mark.skipif(
 SCRIPT = (
     "python3 -I /usr/local/bin/site-audit >/out/summary.json || exit 1; cp /tmp/visual/*.png /out/ 2>/dev/null; exit 0"
 )
+# The same for a project that serves itself, as a web application does.
+RUNNING = (
+    "python3 -I /submission/serve.py & "
+    "for _ in $(seq 100); do python3 -c 'import socket; socket.create_connection((\"localhost\", 8000))' && break; "
+    "sleep 0.1; done 2>/dev/null; "
+) + SCRIPT.replace("site-audit >", "site-audit http://localhost:8000/ >")
 
 
-def capture(image: str, site: Path, out: Path) -> dict[str, object]:
+def capture(image: str, site: Path, out: Path, script: str = SCRIPT) -> dict[str, object]:
     """Audit one site in a networkless container shaped like the judge's application sandbox.
 
     Raises:
@@ -38,7 +44,7 @@ def capture(image: str, site: Path, out: Path) -> dict[str, object]:
             "--env", "HOME=/nonexistent", "--env", "XDG_CACHE_HOME=/tmp/.cache",
             "--mount", f"type=bind,src={site.resolve()},dst=/submission,readonly",
             "--mount", f"type=bind,src={out.resolve()},dst=/out",
-            "--entrypoint", "/bin/sh", image, "-c", SCRIPT,
+            "--entrypoint", "/bin/sh", image, "-c", script,
         ],
         capture_output=True, text=True, check=False,
     )  # fmt: skip
@@ -107,6 +113,63 @@ def test_audit_repeats_exactly_and_finds_the_planted_defects(
     imagery = first["imagery"]
     assert isinstance(imagery, dict) and imagery["present"] is present
     assert len(json.dumps(first)) <= 16384 and "127.0.0.1" not in json.dumps(first)
+
+
+# An application whose first page is given by the test; only /me asks for a signed-in visitor.
+SERVE = """import http.server, pathlib, time
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.partition("?")[0]
+        if path == "/slow":
+            time.sleep(3)
+        status = {"/": STATUS, "/login": 200, "/slow": 200}.get(path, 401 if path == "/me" else 404)
+        body = pathlib.Path("/submission", "index.html" if path == "/" else "login.html").read_bytes()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass
+http.server.ThreadingHTTPServer(("", 8000), Handler).serve_forever()
+"""
+SIGN_IN = "<script>fetch('/me').then(r => { if (r.status === 401) location.href = '/login'; })</script>"
+CANCEL = (
+    "<script>const c = new AbortController(); fetch('/slow', {signal: c.signal}).catch(() => {}); c.abort();</script>"
+)
+
+
+@browser
+@pytest.mark.parametrize(
+    ("status", "page", "expected"),
+    [
+        (401, CLEAN, {"rendered": True, "status": 401, "defects": []}),
+        (200, HEAD + SIGN_IN + "</head><body>Loading</body></html>", {"rendered": True, "defects": []}),
+        (200, HEAD + "<script>location.href = '/login'</script></head></html>", {"rendered": True, "defects": []}),
+        (200, CLEAN.replace("</body>", CANCEL + "</body>"), {"rendered": True, "defects": []}),
+        (200, CLEAN.replace("</body>", "<img src='/gone.png'></body>"), {"rendered": True, "defects": ["assets"]}),
+        (200, HEAD + "<script>setTimeout(() => location.reload(), 200)</script></head><body>Again</body></html>",
+         {"rendered": False, "unsettled": True}),
+        (500, CLEAN, {"rendered": False, "status": 500}),
+    ],
+    ids=["sign-in-status", "sign-in-script", "redirect-script", "cancelled", "missing-asset", "restless", "error"],
+)  # fmt: skip
+def test_a_running_application_is_audited_where_a_visitor_ends_up(
+    tmp_path: Path, status: int, page: str, expected: dict[str, object]
+) -> None:
+    project = site(tmp_path / "project", page)
+    (project / "login.html").write_text(CLEAN)
+    (project / "serve.py").write_text(SERVE.replace("STATUS", str(status)))
+    summary = capture(IMAGE, project, tmp_path / "out", RUNNING)
+    assert {key: summary.get(key) for key in expected} == expected, summary
+
+
+@browser
+def test_a_static_site_that_moves_on_by_script_is_audited_at_its_destination(tmp_path: Path) -> None:
+    project = site(tmp_path / "project", HEAD + "<script>location.replace('home.html')</script></head></html>")
+    (project / "home.html").write_text(CLEAN)
+    summary = capture(IMAGE, project, tmp_path / "out")
+    assert summary["rendered"] is True and summary["defects"] == []
 
 
 @browser

@@ -1319,6 +1319,8 @@ def visual_verdicts(
     """
     if audit.get("rendered") is not True:
         why = "the audit exceeded its time bound" if audit.get("timed_out") else "no site rendered"
+        if audit.get("unsettled") is True:
+            why = "the page kept moving on to another one"
         return {name: ("unmet", f"{ROUTINE}: {why}") for name in names}
     outcomes = visual_outcomes(audit)
     verdicts: dict[str, tuple[Verdict, str]] = {}

@@ -59,11 +59,12 @@ Commitment writes of one hotkey share one quota per tempo across both mechanisms
 
 Most tasks ask for a program or a static website. When `/input/task.json` contains `"app_type": "full_stack_web_app"`, the output in `/output` must be a web application that the validator can build and run:
 
-- A `Dockerfile` in the root of `/output`. The validator builds it for `linux/amd64` with that folder as the context, within 5 minutes.
+- A `Dockerfile` in the root of `/output`. The validator builds it for `linux/amd64` with that folder as the context, within 5 minutes. The image may take up to 3 GiB unpacked, and the build may write up to 20 GiB to disk.
 - The container answers `GET /` on port 80 of all interfaces with HTML (redirects are followed, status below 500), within 90 seconds of its start.
 - A Postgres and a Redis are available to the running container at the addresses in `DATABASE_URL` (host `postgres`, port 5432) and `REDIS_URL` (host `redis`, port 6379). Read the variables, because the password changes. Both start empty, so create the tables when the application starts.
 - Keep what must last in Postgres. The validator replaces the container during the evaluation and checks that the data is still there.
-- The build reaches only Docker Hub, PyPI and npm. `apt-get` and `apk` do not work, so use base images and packages that bring everything, such as `psycopg[binary]`.
+- The build reaches only Docker Hub, PyPI and npm. `apt-get` and `apk` do not work, so use base images and packages that bring everything, such as `psycopg[binary]`. A build that fails is tried once more.
+- The running container may write up to 20 GiB to disk; one that writes more is stopped. `fallocate` is refused as unsupported, so files must be written, not reserved.
 - The running container reaches only Postgres and Redis, and pages must not load anything from other hosts.
 
 An application that does not build or does not answer scores 0 for that task. A factory that crashes or leaves `/output` empty is excluded from the whole round, so handle tasks without this field as before and ignore values of `app_type` that you do not know. The factory has no Docker, Postgres or Redis while it works, and no registry access, so it cannot try the build. These are the defaults; the operator can change the build time (`EXECUTOR_BUILD_SECONDS`).

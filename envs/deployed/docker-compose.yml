@@ -419,10 +419,11 @@ services:
         http_port 3128
         max_filedescriptors 4096
         pinger_enable off
-        acl registries dstdomain pypi.org files.pythonhosted.org registry.npmjs.org
+        # -n: without it Squid looks up the name of an address it is asked for, which the address's owner chooses.
+        acl registries dstdomain -n pypi.org files.pythonhosted.org registry.npmjs.org
         # Docker Hub's API, tokens and layers, as its allowlist documentation names them.
-        acl registries dstdomain registry-1.docker.io auth.docker.io
-        acl registries dstdomain production.cloudfront.docker.com production.cloudflare.docker.com
+        acl registries dstdomain -n registry-1.docker.io auth.docker.io
+        acl registries dstdomain -n production.cloudfront.docker.com production.cloudflare.docker.com
         acl SSL_ports port 443
         acl CONNECT method CONNECT
         http_access deny !SSL_ports

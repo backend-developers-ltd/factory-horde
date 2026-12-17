@@ -39,6 +39,7 @@ MANIFEST = "installer/release-manifest.json"
 ASSETS = (
     "executor/executor.py",
     "executor/executor.sha256",
+    "executor/seccomp.json",
     "installer/release.py",
     "installer/install.sh",
     "installer/update_compose.sh",
@@ -65,6 +66,8 @@ EXECUTOR_KEYS = (
     "EXECUTOR_MAX_RUNNING_JOBS",
     "EXECUTOR_REGISTRY_NETWORK",
     "EXECUTOR_BUILD_SECONDS",
+    "EXECUTOR_DOCKER_HUB_USER",
+    "EXECUTOR_DOCKER_HUB_TOKEN",
     "EXECUTOR_CONTAINER_RETENTION_HOURS",
 )
 IDENTITY_KEYS = ("FACTORY_HORDE_DATA_ROOT", "EXECUTOR_USER", "EXECUTOR_GROUP", "EXECUTOR_PYTHON")
@@ -529,6 +532,8 @@ def configuration(path: Path, directory: Path, *, application: bool, localnet: b
         "EXECUTOR_MAX_RUNNING_JOBS": "4",
         "EXECUTOR_REGISTRY_NETWORK": "",
         "EXECUTOR_BUILD_SECONDS": "300",
+        "EXECUTOR_DOCKER_HUB_USER": "",
+        "EXECUTOR_DOCKER_HUB_TOKEN": "",
         "EXECUTOR_CONTAINER_RETENTION_HOURS": "168",
         "VALIDATOR_DATA_ROOT": "/var/lib/factory-horde",
         "MECHANISM_ID": "0",

@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import zlib
 from collections.abc import Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +23,8 @@ from validator.health import ExecutorHealth, ExecutorMetrics
 from validator.records import JobStatus
 
 from .executor import (
+    BUILDER_SYSCALLS,
+    BUILDER_UID,
     BUILDKIT_IMAGE,
     CAPTURE_LIMIT,
     IMAGE_LIMIT,
@@ -31,16 +34,21 @@ from .executor import (
     PULL_RETRY_DELAYS,
     REDIS_IMAGE,
     REQUIREMENT,
+    RESERVED_LABELS,
+    SECCOMP,
     WEB_APP,
     ApplicationRunner,
     Capture,
     Docker,
     DockerError,
+    DockerRejected,
     Executor,
     Files,
     ProtocolError,
     Request,
     Settings,
+    WebApplication,
+    archive_builder_home,
     builder_profile,
     configure,
     encode,
@@ -856,6 +864,15 @@ def test_a_job_holding_a_slot_is_never_blocked(settings: Settings, daemon: Daemo
     assert not executor.slot_available(job_request)
 
 
+def test_labels_of_a_projects_image_hold_no_slot(settings: Settings, daemon: Daemon, job_request: Request) -> None:
+    executor = Executor(replace(settings, max_running_jobs=1))
+    labels = {"factory_horde.job_id": f"{uuid4()} {uuid4()} a b"}
+    daemon.put(f"factory-horde-{uuid4()}-web", "f" * 64, "image", labels, "running")
+    assert executor.slot_available(job_request)
+    daemon.other_job(str(uuid4()))
+    assert not executor.slot_available(job_request)
+
+
 def test_a_terminal_job_left_in_created_state_releases_its_slot(
     settings: Settings, daemon: Daemon, job_request: Request
 ) -> None:
@@ -1271,6 +1288,97 @@ def test_builder_has_its_own_profile_only_where_user_namespaces_are_restricted(
     if setting is not None:
         restriction.write_text(setting)
     assert builder_profile(restriction) == profile
+
+
+def test_the_builders_home_belongs_to_a_user_unknown_to_the_host_and_holds_the_login(tmp_path: Path) -> None:
+    for user, token in (("", ""), ("operator", "read-only")):
+        archive_builder_home(tmp_path / "home.tar", user, token)
+        with tarfile.open(tmp_path / "home.tar") as archive:
+            entries = {entry.name: entry for entry in archive}
+            contents = {
+                name: content.read().decode()
+                for name, entry in entries.items()
+                if (content := archive.extractfile(entry)) is not None
+            }
+        assert contents.pop("etc/passwd") == f"builder:x:{BUILDER_UID}:{BUILDER_UID}::/home/builder:/bin/sh\n"
+        assert contents.pop("etc/subuid") == contents.pop("etc/subgid") == "builder:1880000000:65536\n"
+        assert contents.pop("etc/group") == f"builder:x:{BUILDER_UID}:\n"
+        owned = {name for name, entry in entries.items() if entry.uid == entry.gid == BUILDER_UID}
+        assert owned == {name for name in entries if name.startswith("home/")}
+        if not user:
+            assert contents == {}
+            continue
+        ((path, config),) = contents.items()
+        assert path == "home/builder/.docker/config.json" and entries[path].mode == 0o600
+        assert json.loads(config) == {
+            "auths": {"https://index.docker.io/v1/": {"auth": "b3BlcmF0b3I6cmVhZC1vbmx5"}}  # operator:read-only
+        }
+
+
+def test_docker_hub_login_is_complete_and_never_shown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("EXECUTOR_DOCKER_HUB_USER", "operator")
+    with pytest.raises(SystemExit):
+        configure(["--root", str(tmp_path)])
+    monkeypatch.setenv("EXECUTOR_DOCKER_HUB_TOKEN", "dckr_pat_secret")
+    settings = configure(["--root", str(tmp_path)])
+    assert settings.docker_hub_token == "dckr_pat_secret" and "dckr_pat_secret" not in repr(settings)
+
+
+def test_only_the_builder_may_use_namespaces_and_neither_takes_disk_space_unseen() -> None:
+    rules = [object_value(rule) for rule in json.loads(SECCOMP.read_bytes())["syscalls"]]
+    allowed = {
+        name
+        for rule in rules
+        if rule["action"] == "SCMP_ACT_ALLOW" and "args" not in rule
+        for name in json.loads(json.dumps(rule["names"]))
+    }
+    assert allowed.isdisjoint(BUILDER_SYSCALLS) and {"read", "write", "execve", "setuid"} <= allowed
+    assert "fallocate" not in {*allowed, *BUILDER_SYSCALLS}
+
+
+@pytest.fixture
+def application(executor: Executor, daemon: Daemon, web_job: Request) -> WebApplication:
+    """A web application that is built and whose services run."""
+    web = ApplicationRunner(executor, web_job, {"app_type": WEB_APP, "web_password": "secret"}).web
+    assert web is not None
+    executor.docker.internal_network(web_job, web.network)
+    return web
+
+
+def test_the_applications_container_takes_no_reserved_label_from_its_image(
+    daemon: Daemon, application: WebApplication
+) -> None:
+    assert application.launch() is None
+    container = daemon.container(application.web)
+    assert container is not None and container["State"]["Running"] is True
+    labels = container["Config"]["Labels"]
+    assert {name: labels[name] for name in RESERVED_LABELS} == dict.fromkeys(RESERVED_LABELS, "")
+
+
+@pytest.mark.parametrize(
+    ("times", "outcome"), [(1, None), (2, "The container could not start: something unheard of")], ids=["once", "twice"]
+)
+def test_an_image_refused_twice_is_the_projects_fault_when_another_one_runs(
+    daemon: Daemon, application: WebApplication, times: int, outcome: str | None
+) -> None:
+    daemon.fail("start", "something unheard of", times=times)
+    assert application.launch() == outcome
+    assert (application.request.name + "-probe") not in daemon.names("containers")
+
+
+@pytest.mark.parametrize("command", ["create", "start"])
+def test_a_refusal_of_every_image_is_this_hosts_failure(
+    daemon: Daemon, application: WebApplication, command: str
+) -> None:
+    daemon.fail(command, "no space left on device")
+    with pytest.raises(DockerRejected, match="no space left on device"):
+        application.launch()
+
+
+def test_a_built_image_that_disappeared_is_this_hosts_failure(daemon: Daemon, application: WebApplication) -> None:
+    daemon.fail("create", "Error response from daemon: No such image: factory-horde-build:x", times=1)
+    with pytest.raises(DockerRejected, match="No such image"):
+        application.launch()
 
 
 def test_web_application_needs_a_registry_network(executor: Executor, judge_request: Request) -> None:
