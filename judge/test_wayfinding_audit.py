@@ -486,6 +486,18 @@ def test_an_identical_button_that_changed_its_label_is_the_only_new_one() -> Non
     assert untried([(shop, 1)], one) == ["In cart, add another/"]
 
 
+def test_controls_under_a_dialog_shown_again_stay_tried() -> None:
+    faq, continued = ("FAQ", ""), ("Continue shopping", "")
+    shop = screen("Shop\nCart", ADD_0, ADD_1, faq)
+    dialog = screen("Added\nCart Lamp 0", continued, faq)
+    back = screen("Shop\nCart Lamp 0", ADD_0, ADD_1, faq)
+    again = screen("Added\nCart Lamp 0, Lamp 1", continued, faq)
+    # The dialog covered the link; nothing suggests it can be clicked while the same dialog is open again.
+    assert untried([(shop, ADD_0), (dialog, continued), (back, ADD_1)], again, [[], [faq], []]) == []
+    # Once the dialog is closed, the link that no other step clicked is left to be pressed.
+    assert untried([(dialog, continued)], back, [[faq]]) == ["Add to cart/Lamp 0", "Add to cart/Lamp 1", "FAQ/"]
+
+
 @browser
 def test_wayfinding_audit_repeats_cleanly_and_ignores_hidden_links(tmp_path: Path) -> None:
     project = build_clean_site(tmp_path / "project", hidden_links=True)

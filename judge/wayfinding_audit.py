@@ -402,7 +402,7 @@ def tried_controls(history: Sequence[Step], info: Mapping[str, object]) -> set[C
     the other controls are still shown counts them. The control clicked last counts as untried when more than
     numbers changed in the text and it kept its label, so "Next" keeps working while "Add to cart" does not grow a
     cart counter forever. A control that could not be clicked on an earlier screen, such as one under a dialog, is
-    not tried there.
+    tried there only while the control clicked there is still shown, as when the same dialog is open again.
     """
     here = control_keys(info)
     counts = Counter(key._replace(nth=0) for key in here)
@@ -410,7 +410,8 @@ def tried_controls(history: Sequence[Step], info: Mapping[str, object]) -> set[C
     for earlier, clicked, failed in history:
         keys = set(control_keys(earlier))
         if Counter(key._replace(nth=0) for key in keys - {clicked}) <= counts:
-            tried |= keys - failed
+            all_shown = Counter(key._replace(nth=0) for key in keys) <= counts
+            tried |= keys if all_shown else keys - failed
     if history:
         last = history[-1]
         text_changed = DIGITS.sub("#", str(last.info["visible_text"])) != DIGITS.sub("#", str(info["visible_text"]))
