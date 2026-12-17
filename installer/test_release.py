@@ -374,7 +374,7 @@ def test_clean_localnet_configuration_generates_isolated_paths_and_distinct_toke
     config = release.configuration(path, tmp_path / "installation", application=True, localnet=True)
     assert config["HOST_WALLET_DIR"] == str(tmp_path / "installation/wallets")
     assert config["FACTORY_HORDE_DATA_ROOT"] == str(tmp_path / "installation/data")
-    tokens = [value for key, value in config.items() if "TOKEN" in key]
+    tokens = [value for key, value in config.items() if "PYLON" in key and "TOKEN" in key]
     assert len(tokens) == len(set(tokens)) == 8
     assert all(len(value) == 48 for value in tokens)
     workload = (
@@ -385,10 +385,12 @@ def test_clean_localnet_configuration_generates_isolated_paths_and_distinct_toke
         "EXECUTOR_MAX_RUNNING_JOBS",
         "EXECUTOR_REGISTRY_NETWORK",
         "EXECUTOR_BUILD_SECONDS",
+        "EXECUTOR_DOCKER_HUB_USER",
+        "EXECUTOR_DOCKER_HUB_TOKEN",
         "EXECUTOR_CONTAINER_RETENTION_HOURS",
     )
     assert set(workload) < set(release.EXECUTOR_KEYS)
-    defaults = ["64m", "", "http://inference-proxy:8080", "180", "4", "", "300", "168"]
+    defaults = ["64m", "", "http://inference-proxy:8080", "180", "4", "", "300", "", "", "168"]
     assert [config[key] for key in workload] == defaults
     path.write_bytes(release.environment(config))
     assert release.configuration(path, tmp_path / "installation", application=True, localnet=True) == config

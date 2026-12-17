@@ -34,7 +34,7 @@ if args[:1] == ["--config"]:
     args = args[2:]
 key = " ".join(args[:2]) if args[0] in ("container", "network", "image") else args[0]
 ZERO = "0001-01-01T00:00:00Z"
-VALUELESS = ("--read-only", "--internal", "--force", "--all", "--quiet", "--volumes")
+VALUELESS = ("--read-only", "--internal", "--force", "--all", "--quiet", "--volumes", "--no-healthcheck")
 
 
 def stamp():
@@ -44,7 +44,10 @@ def stamp():
 def options(values):
     pairs, index = [], 0
     while index < len(values) and values[index].startswith("--"):
-        if values[index] in VALUELESS:
+        if "=" in values[index]:
+            pairs.append(tuple(values[index].split("=", 1)))
+            index += 1
+        elif values[index] in VALUELESS:
             pairs.append((values[index], ""))
             index += 1
         else:
@@ -89,7 +92,7 @@ def run(state):
             return 0, "\\n".join(c["Id"] for c in containers.values() if c["Config"]["Labels"].get(label) == value), ""
         wanted = {value[7:] for value in filters if value.startswith("status=")}
         return 0, "\\n".join(
-            container["Config"]["Labels"][label]
+            container["Name"][1:]
             for container in containers.values()
             if label in container["Config"]["Labels"] and container["State"]["Status"] in wanted
         ), ""

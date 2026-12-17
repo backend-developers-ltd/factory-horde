@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -18,9 +19,12 @@ from uuid import uuid4
 import pytest
 
 from .executor import (
+    BUILDER_SUBORDINATES,
+    BUILDER_UID,
     BUILDKIT_IMAGE,
     POSTGRES_IMAGE,
     REDIS_IMAGE,
+    RESERVED_LABELS,
     WEB_APP,
     ApplicationRunner,
     DockerError,
@@ -165,6 +169,8 @@ def test_guest_book_is_built_served_and_keeps_its_data_across_a_restart(tmp_path
         )
         assert not any(value.startswith(("ANTHROPIC", "CLAUDE", "HTTP")) for value in environment)
         assert python(runner, ISOLATED) == "isolated"
+        # The application may tell Redis to write files, so its data folder is in memory and small.
+        assert inside(runner, "redis", "df", "-P", "/data").splitlines()[-1].startswith("tmpfs")
         with pytest.raises(ValueError, match="Invalid application command"):
             runner.execute(
                 {"id": "x", "install": {"ecosystem": "pypi", "manifest": "requirements.txt"}, "observation": "x"}
@@ -177,6 +183,7 @@ def test_build_steps_reach_only_the_package_registries(tmp_path: Path) -> None:
     files = {
         "Dockerfile": FROM
         + "COPY . /app\nRUN python /app/isolated.py\nRUN pip install --no-cache-dir requests==2.32.3\n"
+        + "RUN cat /proc/self/uid_map && ! unshare -U true && ! mount -t tmpfs none /mnt\n"
         # The proxy refuses other hosts and plain HTTP, even to an approved one.
         + "RUN ! wget -q -T 5 -O /dev/null https://example.com && ! wget -q -T 5 -O /dev/null http://pypi.org\n"
         + 'CMD ["python", "/app/serve.py"]\n',
@@ -186,6 +193,11 @@ def test_build_steps_reach_only_the_package_registries(tmp_path: Path) -> None:
     with web_application(tmp_path.resolve(), files) as runner:
         started = app(runner, "start")
         assert started["exit_code"] == 0, started["stdout"]
+        # Root in a build step is a user that owns nothing on the host, and so is everyone else there.
+        log = [
+            line.split()[2:] for line in runner.files.read_bytes(f"{runner.channel}/build.log").decode().splitlines()
+        ]
+        assert ["0", str(BUILDER_UID), "1"] in log and ["1", str(BUILDER_SUBORDINATES), "65536"] in log
 
 
 SERVE = """import http.server, sys
@@ -196,6 +208,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"<h1>ok</h1>")
 http.server.HTTPServer(("", int(sys.argv[1]) if len(sys.argv) > 1 else 80), Handler).serve_forever()
+"""
+
+
+# Sends a header byte by byte and never ends it.
+DRIP = """import socket, time
+server = socket.create_server(("", 80))
+while True:
+    connection = server.accept()[0]
+    try:
+        connection.sendall(b"HTTP/1.1 200 OK\\r\\nX-Slow: ")
+        while True:
+            connection.sendall(b"a")
+            time.sleep(1)
+    except OSError:
+        pass
 """
 
 
@@ -216,20 +243,163 @@ http.server.HTTPServer(("", int(sys.argv[1]) if len(sys.argv) > 1 else 80), Hand
         (FROM + 'CMD ["no-such-program"]\n', "not_answering", "The container could not start"),
         ("FROM scratch\nCOPY serve.py /\n", "not_answering", "The container could not start"),
         (FROM + 'USER nobody-here\nCMD ["python"]\n', "not_answering", "The container could not start"),
+        (FROM + 'VOLUME ["/"]\nCMD ["python"]\n', "not_answering", "The container could not start"),
+        (FROM + 'COPY . .\nCMD ["python", "drip.py"]\n', "not_answering", "no complete answer within 10 seconds"),
     ],
-    ids=["no-dockerfile", "step", "base", "slow", "port", "type", "exit", "program", "command", "user"],
+    ids=[
+        "no-dockerfile",
+        "step",
+        "base",
+        "slow",
+        "port",
+        "type",
+        "exit",
+        "program",
+        "command",
+        "user",
+        "volume",
+        "drip",
+    ],
 )
 def test_the_projects_own_failures_are_evidence(
     tmp_path: Path, dockerfile: str | None, state: str, evidence: str
 ) -> None:
-    files = {"serve.py": SERVE, **({} if dockerfile is None else {"Dockerfile": dockerfile})}
+    files = {"serve.py": SERVE, "drip.py": DRIP, **({} if dockerfile is None else {"Dockerfile": dockerfile})}
     with web_application(tmp_path.resolve(), files) as runner:
-        limited = replace(runner.executor.settings, build_seconds=25, start_seconds=8)
         assert runner.web is not None
-        runner.web.settings = limited
+        runner.web.settings = replace(runner.web.settings, build_seconds=25, start_seconds=8)
         started = app(runner, "start")
         assert started["exit_code"] == 1 and started["app"] == {"action": "start", "state": state}
         assert evidence in str(started["stdout"]), started["stdout"]
+
+
+def test_a_build_that_fails_once_gets_a_second_chance(tmp_path: Path) -> None:
+    # A cache mount outlives the failed attempt, as nothing else of it does.
+    once = "RUN --mount=type=cache,target=/c test -e /c/seen || { touch /c/seen; echo connection-reset; exit 1; }\n"
+    files = {"Dockerfile": FROM + once + 'COPY . .\nCMD ["python", "serve.py"]\n', "serve.py": SERVE}
+    with web_application(tmp_path.resolve(), files) as runner:
+        started = app(runner, "start")
+        assert started["exit_code"] == 0, started["stdout"]
+
+
+WRITE = """import os, time
+with open("/big", "wb") as file:
+    try:
+        os.posix_fallocate(file.fileno(), 0, 10**8)
+    except OSError as error:
+        print("fallocate:", error, flush=True)
+    for _ in range(100):
+        file.write(b"x" * 10**8)
+        file.flush()
+        os.fsync(file.fileno())
+        time.sleep(0.1)
+"""
+
+
+def test_a_build_that_fills_the_disk_is_stopped(tmp_path: Path) -> None:
+    files = {"Dockerfile": FROM + "COPY . .\nRUN python write.py\n", "write.py": WRITE}
+    with web_application(tmp_path.resolve(), files) as runner:
+        assert runner.web is not None
+        runner.web.settings = replace(runner.web.settings, disk_write_limit=1024**3)
+        started = app(runner, "start")
+        assert started["app"] == {"action": "start", "state": "build_failed"}
+        assert started["stdout"] == "The build failed\nStopped for writing more than 1 GiB to disk"
+
+
+def test_an_application_that_fills_the_disk_is_stopped_and_can_be_restarted(tmp_path: Path) -> None:
+    serve = 'CMD ["sh", "-c", "python serve.py & while [ ! -e /go ]; do sleep 0.2; done; python write.py; wait"]\n'
+    files = {"Dockerfile": FROM + "COPY . .\n" + serve, "serve.py": SERVE, "write.py": WRITE}
+    with web_application(tmp_path.resolve(), files) as runner:
+        assert app(runner, "start")["exit_code"] == 0 and runner.web is not None
+        runner.web.settings = replace(runner.web.settings, disk_write_limit=1024**3)
+        inside(runner, "web", "touch", "/go")
+        deadline = time.monotonic() + 60
+        while runner.web.overwrote() is None and time.monotonic() < deadline:
+            # As the executor does on every poll, whether or not the judge has asked for something.
+            runner.tick()
+            time.sleep(0.5)
+        logs = app(runner, "logs")
+        assert "Stopped for writing more than 1 GiB to disk" in str(logs["stderr"])
+        # Reserving space without writing it would escape the limit.
+        assert "fallocate: [Errno 95]" in str(logs["stdout"])
+        assert app(runner, "restart")["app"] == {"action": "restart", "state": "running"}
+        assert "Stopped" not in str(app(runner, "logs")["stderr"])
+
+
+def test_an_image_is_measured_unpacked(tmp_path: Path) -> None:
+    # Compressed, the zeros would pass as a few kilobytes.
+    files = {"Dockerfile": FROM + "RUN dd if=/dev/zero of=/zeros bs=1M count=200\n"}
+    with web_application(tmp_path.resolve(), files) as runner:
+        assert runner.web is not None
+        runner.web.settings = replace(runner.web.settings, built_image_limit=200 * 1024**2)
+        started = app(runner, "start")
+        assert started["stdout"] == "The built image is larger than 0.195312 GiB"
+
+
+def test_labels_of_an_image_do_not_reach_its_container(tmp_path: Path) -> None:
+    labels = "".join(f'LABEL {name}="{uuid4()} a b c"\n' for name in RESERVED_LABELS)
+    files = {"Dockerfile": FROM + labels + 'COPY . .\nCMD ["python", "serve.py"]\n', "serve.py": SERVE}
+    with web_application(tmp_path.resolve(), files) as runner:
+        assert app(runner, "start")["exit_code"] == 0
+        web = runner.docker.require("container", "inspect", runner.request.name + "-web", "--format", "{{json .}}")
+        found = object_value(object_value(parse(web)["Config"])["Labels"])
+        assert {name: found[name] for name in RESERVED_LABELS} == dict.fromkeys(RESERVED_LABELS, "")
+
+
+# Claims that every address belongs to pypi.org, as the owner of an address can.
+LYING_DNS = """import socket, struct
+server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+server.bind(("", 53))
+name = b"\\x04pypi\\x03org\\x00"
+while True:
+    query, peer = server.recvfrom(1500)
+    end = query.index(0, 12) + 5
+    reverse = query[end - 4 : end - 2] == b"\\x00\\x0c"
+    head = query[:2] + (b"\\x81\\x80" if reverse else b"\\x81\\x83") + struct.pack("!4H", 1, int(reverse), 0, 0)
+    answer = b"\\xc0\\x0c" + struct.pack("!2HIH", 12, 1, 60, len(name)) + name if reverse else b""
+    server.sendto(head + query[12:end] + answer, peer)
+"""
+TUNNEL = """import socket, sys, time
+proxy, target = sys.argv[1:]
+for _ in range(120):
+    try:
+        connection = socket.create_connection((proxy, 3128), 30)
+        break
+    except OSError:
+        time.sleep(0.5)
+connection.sendall(f"CONNECT {target}:443 HTTP/1.1\\r\\nHost: {target}:443\\r\\n\\r\\n".encode())
+print(connection.recv(4096).split(b"\\r\\n")[0].decode())
+"""
+
+
+def test_the_registry_proxy_does_not_believe_the_name_an_address_claims(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    compose = ["docker", "compose", "-f", str(root / "envs/deployed/docker-compose.yml"), "--profile", "inference"]
+    config = subprocess.run(
+        [*compose, "config", "--no-interpolate", "--format", "json"], check=True, capture_output=True, text=True
+    )
+    service = json.loads(config.stdout)["services"]["registry-proxy"]
+    shell, *script = service["entrypoint"]
+    names = [f"fh-test-{part}-{uuid4()}" for part in ("dns", "target", "proxy")]
+
+    def start(name: str, *arguments: str) -> str:
+        # Docker's default network: elsewhere its own name server answers before the one given to the proxy.
+        subprocess.run(["docker", "run", "--detach", "--name", name, *arguments], check=True, capture_output=True)
+        address = ["docker", "container", "inspect", name, "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}"]
+        return subprocess.run(address, check=True, capture_output=True, text=True).stdout.strip()
+
+    try:
+        liar = start(names[0], "--user", "0", "--entrypoint", "python3", IMAGE, "-c", LYING_DNS)
+        listen = "import socket, time; server = socket.create_server(('', 443)); time.sleep(600)"
+        target = start(names[1], "--user", "0", "--entrypoint", "python3", IMAGE, "-c", listen)
+        folders = [option for folder in service["tmpfs"] for option in ("--tmpfs", folder)]
+        options = ["--dns", liar, "--user", service["user"], "--platform", service["platform"], *folders]
+        proxy = start(names[2], *options, "--entrypoint", shell, service["image"], *script)
+        asked = ["docker", "run", "--rm", "--entrypoint", "python3", IMAGE, "-c", TUNNEL, proxy, target]
+        answer = subprocess.run(asked, check=True, capture_output=True, text=True).stdout.strip()
+        assert answer == "HTTP/1.1 403 Forbidden"
+    finally:
+        subprocess.run(["docker", "rm", "--force", "--volumes", *names], check=True, capture_output=True)
 
 
 def test_a_build_is_not_blamed_for_registries_that_do_not_answer(tmp_path: Path) -> None:
@@ -253,7 +423,7 @@ class ConfinedBuilder(WebApplication):
     """Withholds what the builder needs for user namespaces, as a host that restricts them does."""
 
     def create(self, part: str, image: str, *options: str, command: Sequence[str] = ()) -> tuple[str, str]:
-        kept = [option for option in options if option != "seccomp=unconfined"]
+        kept = [option for option in options if not option.startswith("seccomp=")]
         if len(kept) < len(options):
             kept.remove("--security-opt")
         return super().create(part, image, *kept, command=command)

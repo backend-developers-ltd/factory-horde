@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import hashlib
 import http.client
+import io
 import json
 import math
 import os
@@ -25,7 +27,7 @@ import zlib
 from collections.abc import Generator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
@@ -69,15 +71,52 @@ WEB_APP = "full_stack_web_app"
 BUILDKIT_IMAGE = "docker.io/moby/buildkit@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585"
 POSTGRES_IMAGE = "docker.io/library/postgres@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d"
 REDIS_IMAGE = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
-# The unprivileged user of the rootless BuildKit image.
-BUILDER_HOME, BUILDER_UID = "/home/user", 1000
+# The builder's user, and the 65536 users its build steps may become. The image's own is UID 1000, which on many hosts
+# is the operator who owns the wallet; these, from a range that systemd documents as unused, own nothing on a host.
+BUILDER_HOME, BUILDER_UID, BUILDER_SUBORDINATES = "/home/builder", 1_879_100_000, 1_880_000_000
+# Docker's default system call filter, except that it refuses fallocate, which takes disk space without writing.
+SECCOMP = Path(__file__).with_name("seccomp.json")
+# What the rootless builder needs beyond that filter, for its own namespaces, mounts and session keyrings. Its build
+# steps get BuildKit's filter on top, which has none of this.
+BUILDER_SYSCALLS = (
+    "add_key",
+    "clone",
+    "fsconfig",
+    "fsmount",
+    "fsopen",
+    "fspick",
+    "keyctl",
+    "mount",
+    "mount_setattr",
+    "move_mount",
+    "open_tree",
+    "pivot_root",
+    "request_key",
+    "setdomainname",
+    "sethostname",
+    "setns",
+    "umount2",
+    "unshare",
+)
 # Where this kernel setting is 1, as on Ubuntu 24.04, rootless BuildKit works only under an AppArmor profile that
 # allows user namespaces: installer/factory-horde-builder.apparmor, which the installer loads.
 USERNS_RESTRICTION = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
 BUILDER_PROFILE = "factory-horde-builder"
-BUILT_IMAGE_LIMIT = 2 * 1024**3
-# Parts of Docker's refusals that only the built image can cause.
-UNRUNNABLE_IMAGE = ("no command specified", 'exec: "', "unable to find user", "unable to find group")
+# The built image's unpacked size.
+BUILT_IMAGE_LIMIT = 3 * 1024**3
+# What one build, and one run of the application, may write to this host's disk. An image at its limit takes about
+# half of it: BuildKit writes each layer three times.
+DISK_WRITE_LIMIT = 20 * 1024**3
+TRANSFER_SECONDS = 300
+# Labels of an image pass to its containers. These name this host's own workloads and Compose services, so a project
+# could otherwise take over job slots or pass for a service that Compose then replaces.
+RESERVED_LABELS = (
+    "factory_horde.job_id",
+    "factory_horde.request_sha256",
+    "factory_horde.runner",
+    "com.docker.compose.project",
+    "com.docker.compose.service",
+)
 
 
 class ProtocolError(ValueError):
@@ -414,6 +453,10 @@ class Settings:
     judge_reserve_seconds: int = 180
     registry_network: str = ""
     build_seconds: int = 300
+    built_image_limit: int = BUILT_IMAGE_LIMIT
+    disk_write_limit: int = DISK_WRITE_LIMIT
+    docker_hub_user: str = ""
+    docker_hub_token: str = field(default="", repr=False)
     start_seconds: float = 90
     max_running_jobs: int = 4
     container_retention_hours: int = 168
@@ -1403,7 +1446,7 @@ class ApplicationRunner:
             DockerError: Capture or executor lifetime is interrupted.
         """
         started = time.monotonic()
-        limit = (self.sandbox_deadline() - datetime.now(UTC)).total_seconds()
+        limit = self.sandbox_seconds()
         if limit <= 0:
             return None
         name, identifier = container or self.container
@@ -1538,6 +1581,12 @@ class ApplicationRunner:
             self.stop()
             raise DockerError("Judge stopped during application check")
         self.executor.observe(self.request, self.ledger, parent)
+        if self.web is not None:
+            self.web.watch()
+
+    def sandbox_seconds(self) -> float:
+        """What is left of the shared sandbox budget; negative once it is spent."""
+        return (self.sandbox_deadline() - datetime.now(UTC)).total_seconds()
 
     def sandbox_deadline(self) -> datetime:
         """Use the frozen budget when present; older jobs keep the previous deadline margin.
@@ -1559,7 +1608,10 @@ class ApplicationRunner:
 
         Raises:
             ProtocolError: A command changed after execution.
+            DockerError: A running web application cannot be observed.
         """
+        if self.web is not None:
+            self.web.watch()
         for index in count(1):
             path = f"{self.channel}/{index}"
             try:
@@ -1602,11 +1654,12 @@ class ApplicationRunner:
 
 # Runs in the rootless builder: `$1` seconds, `$2` registry proxy, `$3` folder and file name, `$4` image tag.
 # RUN steps do not get Docker's embedded DNS, so the proxy is named by address; they receive these proxy
-# arguments without declaring them.
+# arguments without declaring them. Uncompressed layers make the archive as large as the image will be once loaded.
 BUILD = """timeout -k 5 "$1" buildctl build --progress plain --frontend dockerfile.v0 \\
   --local "context=$HOME/$3" --local "dockerfile=$HOME/$3" --opt platform=linux/amd64 \\
   --opt "build-arg:HTTP_PROXY=$2" --opt "build-arg:HTTPS_PROXY=$2" --opt build-arg:NO_PROXY=localhost,127.0.0.1 \\
-  --output "type=docker,name=$4,dest=$HOME/$3.tar" >"$HOME/$3.log" 2>&1
+  --output "type=docker,compression=uncompressed,force-compression=true,name=$4,dest=$HOME/$3.tar" \\
+  >"$HOME/$3.log" 2>&1
 code=$?
 tail -c 12000 "$HOME/$3.log"
 exit $code"""
@@ -1652,17 +1705,23 @@ async def main():
     await server.serve_forever()
 asyncio.run(main())"""
 # Prints the first HTML answer below status 500 and exits 0, or the last other answer and exits 1.
-AWAIT_HTML = """import http.client, sys, time, urllib.error, urllib.request
+# The alarm bounds a whole request: a socket's timeout starts again with every byte that a slow application sends.
+AWAIT_HTML = """import http.client, signal, sys, time, urllib.error, urllib.request
+def expire(number, frame):
+    raise TimeoutError('no complete answer within 10 seconds')
+signal.signal(signal.SIGALRM, expire)
 end = time.monotonic() + float(sys.argv[1])
 last = 'no HTTP answer'
 while True:
     browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     try:
-        answer = browser.open('http://localhost/', timeout=10)
+        signal.alarm(10)
+        answer = browser.open('http://localhost/')
     except urllib.error.HTTPError as error:
         answer = error
     except (OSError, ValueError, http.client.HTTPException) as error:
         answer, last = None, f'GET / failed: {error}'
+    signal.alarm(0)
     if answer is not None:
         kind = answer.headers.get_content_type()
         last = f'GET / answered with status {answer.status} and content type {kind}'
@@ -1731,7 +1790,7 @@ class WebApplication:
         try:
             if action == "logs":
                 stdout, stderr = self.logs(CAPTURE_LIMIT)
-                return self.outcome(command, 0, stdout, started, stderr)
+                return self.outcome(command, 0, stdout, started, stderr + (self.overwrote() or ""))
             if action == "start":
                 failure = self.build()
                 if failure is not None:
@@ -1739,8 +1798,6 @@ class WebApplication:
                     self.runner.save()
                     return self.outcome(command, 1, failure, started)
                 self.serve_data()
-            else:
-                self.docker.require("rm", "--force", "--volumes", self.web)
             answered, answer = self.serve()
             return self.outcome(command, 0 if answered else 1, answer, started)
         except BudgetSpentError:
@@ -1768,6 +1825,53 @@ class WebApplication:
         if captured is None or captured.timed_out:
             raise BudgetSpentError
         return captured
+
+    def transfer(self, *arguments: str, stdin: IO[bytes] | None = None) -> None:
+        """Copy or load files through Docker within the shared sandbox budget.
+
+        Raises:
+            BudgetSpentError: The budget ended first.
+            DockerError: Docker refused or was interrupted.
+            subprocess.TimeoutExpired: This host is too slow.
+        """
+        timeout = min(TRANSFER_SECONDS, self.runner.sandbox_seconds())
+        try:
+            self.docker.require(*arguments, timeout=timeout, stdin=stdin)
+        except subprocess.TimeoutExpired as error:
+            if timeout < TRANSFER_SECONDS:
+                raise BudgetSpentError from error
+            raise
+
+    def watch(self) -> None:
+        """Stop the builder or the application once it has written more than it may to this host's disk.
+
+        Docker limits this only with a storage quota on the host. What a container has written bounds what it
+        occupies, and is read at once for its volumes too, however many files there are and whoever may open them.
+
+        Raises:
+            DockerError: The container cannot be observed.
+        """
+        name = self.ledger.get("web_writer")
+        if not isinstance(name, str) or self.written(name) <= self.settings.disk_write_limit:
+            return
+        # A refusal means that it just ended by itself; otherwise the next look, seconds later, tries again.
+        if not self.docker.call("kill", "--signal", "KILL", name).returncode:
+            self.ledger.update(web_writer=None, web_overwrote=True)
+            self.runner.save()
+
+    def written(self, name: str) -> int:
+        """The bytes a running container has written to disk, or 0 where this host does not account for them."""
+        facts = docker_api("GET", f"/containers/{name}/stats?stream=false&one-shot=true")
+        counters = cast(list[object], object_value(facts["blkio_stats"]).get("io_service_bytes_recursive") or [])
+        entries = [object_value(counter) for counter in counters]
+        # One write counts again on every device below the first, such as LVM's or an encrypted one's.
+        return max((integer(entry["value"]) for entry in entries if entry["op"] in ("write", "Write")), default=0)
+
+    def overwrote(self) -> str | None:
+        """Why the container that `watch` stopped is gone, if it stopped one."""
+        if self.ledger.get("web_overwrote") is not True:
+            return None
+        return f"Stopped for writing more than {self.settings.disk_write_limit / 1024**3:g} GiB to disk"
 
     def ready(self, container: tuple[str, str], script: str, what: str) -> None:
         """Wait for a container that is this host's responsibility.
@@ -1830,8 +1934,48 @@ class WebApplication:
         if not (project / "Dockerfile").is_file():
             return "The project has no Dockerfile in its root"
         started = time.monotonic()
+        with self.files.directory(relative_parts(self.workspace), create=True):
+            pass
         self.docker.registry_network(self.request)
         proxy = f"http://{self.docker.only_address(self.build_network)}:3128"
+        builder = self.create_builder(proxy)
+        self.docker.require("start", builder[0])
+        self.ledger["web_writer"] = builder[0]
+        self.runner.save()
+        self.ready(builder, BUILDER_READY, "The image builder")
+        failure = self.build_in(builder, project, proxy)
+        if self.overwrote() is None and not self.written(builder[0]):
+            event = {"event": "disk_writes_not_accounted", "level": "error", "job_id": self.request.job_id}
+            print(json.dumps(event), flush=True)
+        self.ledger["web_writer"] = None
+        self.runner.save()
+        # Nothing of the project runs on the proxy's network any more once the builder is gone.
+        self.docker.require("rm", "--force", "--volumes", builder[0], timeout=120)
+        self.docker.remove_network(self.request, self.build_network)
+        shutil.rmtree(self.files.mount(self.workspace))
+        self.metrics.observe("build", "ok" if failure is None else "error", time.monotonic() - started)
+        return failure
+
+    def create_builder(self, proxy: str) -> tuple[str, str]:
+        """Create the rootless image builder under a user that owns nothing on this host; returns its name and ID.
+
+        Raises:
+            DockerRejected: Docker refused the container.
+        """
+        workspace = Path(self.files.mount(self.workspace))
+        seccomp = parse(SECCOMP.read_bytes())
+        allowed = {"names": BUILDER_SYSCALLS, "action": "SCMP_ACT_ALLOW"}
+        seccomp["syscalls"] = [*cast(list[object], seccomp["syscalls"]), allowed]
+        (workspace / "seccomp.json").write_text(json.dumps(seccomp))
+        environment = {
+            "HOME": BUILDER_HOME,
+            "USER": "builder",
+            "TMPDIR": f"{BUILDER_HOME}/tmp",
+            "XDG_RUNTIME_DIR": f"{BUILDER_HOME}/run",
+            "BUILDKIT_HOST": f"unix://{BUILDER_HOME}/run/buildkit/buildkitd.sock",
+            "HTTP_PROXY": proxy,
+            "HTTPS_PROXY": proxy,
+        }
         builder = self.create(
             "builder",
             BUILDKIT_IMAGE,
@@ -1839,60 +1983,68 @@ class WebApplication:
             self.build_network,
             "--memory",
             self.settings.memory,
-            # Rootless BuildKit makes its own user namespaces and mounts; this replaces --privileged. Docker ignores
-            # the profile on hosts without AppArmor and refuses to start the builder when it is not loaded.
+            "--user",
+            f"{BUILDER_UID}:{BUILDER_UID}",
+            # Rootless BuildKit makes its own user namespaces and mounts; this replaces --privileged. It may only
+            # switch to its subordinate users.
+            "--cap-drop",
+            "ALL",
+            "--cap-add=SETUID",
+            "--cap-add=SETGID",
             "--security-opt",
-            "seccomp=unconfined",
+            f"seccomp={workspace / 'seccomp.json'}",
+            # Docker ignores the profile on hosts without AppArmor and refuses to start the builder when it is not
+            # loaded.
             "--security-opt",
             f"apparmor={builder_profile()}",
             "--security-opt",
             "systempaths=unconfined",
-            "--env",
-            f"HTTP_PROXY={proxy}",
-            "--env",
-            f"HTTPS_PROXY={proxy}",
+            # Not on the container's own overlay file system, where BuildKit could not use overlays itself.
+            "--volume",
+            f"{BUILDER_HOME}/.local/share/buildkit",
+            *(option for name, value in environment.items() for option in ("--env", f"{name}={value}")),
         )
-        self.docker.require("start", builder[0])
-        self.ready(builder, BUILDER_READY, "The image builder")
-        failure = self.build_in(builder, project, proxy)
-        # Nothing of the project runs on the proxy's network any more once the builder is gone.
-        self.docker.require("rm", "--force", "--volumes", builder[0])
-        self.docker.remove_network(self.request, self.build_network)
-        self.metrics.observe("build", "ok" if failure is None else "error", time.monotonic() - started)
-        return failure
+        archive_builder_home(workspace / "home.tar", self.settings.docker_hub_user, self.settings.docker_hub_token)
+        with (workspace / "home.tar").open("rb") as archive:
+            self.transfer("cp", "-", f"{builder[0]}:/", stdin=archive)
+        (workspace / "home.tar").unlink()
+        return builder
 
     def build_in(self, builder: tuple[str, str], project: Path, proxy: str) -> str | None:
-        """Copy the project into the builder, build it and load the image into Docker.
+        """Copy the project into the builder, build it and load the image; returns why the project is at fault.
 
         Raises:
             BudgetSpentError: The budget ended first.
             DockerError: The registries or the image transfer failed.
         """
         name = builder[0]
-        with self.files.directory(relative_parts(self.workspace), create=True):
-            pass
         workspace = Path(self.files.mount(self.workspace))
         archive_project(project, workspace / "project.tar")
         with (workspace / "project.tar").open("rb") as archive:
-            self.docker.require("cp", "-", f"{name}:{BUILDER_HOME}", timeout=120, stdin=archive)
-        built = self.run(
-            builder, "sh", "-c", BUILD, "sh", str(self.settings.build_seconds), proxy, "project", self.image
-        )
-        log = self.docker.call("exec", name, "tail", "-c", str(LIMIT // 2), f"{BUILDER_HOME}/project.log")
-        self.files.write_bytes(f"{self.runner.channel}/build.log", log.stdout.encode())
-        if built.exit_code:
-            self.probe_registries(builder, proxy)
+            self.transfer("cp", "-", f"{name}:{BUILDER_HOME}", stdin=archive)
+        for last in (False, True):
+            built = self.run(
+                builder, "sh", "-c", BUILD, "sh", str(self.settings.build_seconds), proxy, "project", self.image
+            )
+            if (stopped := self.overwrote()) is not None:
+                return f"The build failed\n{stopped}"
+            log = self.docker.call("exec", name, "tail", "-c", str(LIMIT // 2), f"{BUILDER_HOME}/project.log")
+            self.files.write_bytes(f"{self.runner.channel}/build.log", log.stdout.encode())
+            if not built.exit_code:
+                break
             late = built.seconds >= self.settings.build_seconds
-            reason = f"did not finish within {self.settings.build_seconds} seconds" if late else "failed"
-            return f"The build {reason}\n{built.stdout.decode(errors='replace')}"
+            # A connection that a registry dropped must not cost the project its score. What succeeded is cached.
+            if late or last:
+                self.probe_registries(builder, proxy)
+                reason = f"did not finish within {self.settings.build_seconds} seconds" if late else "failed"
+                return f"The build {reason}\n{built.stdout.decode(errors='replace')}"
         size = self.run(builder, "stat", "-c", "%s", f"{BUILDER_HOME}/project.tar")
-        if size.exit_code or int(size.stdout) > BUILT_IMAGE_LIMIT:
-            return f"The built image is larger than {BUILT_IMAGE_LIMIT // 1024**3} GiB"
-        self.docker.require("cp", f"{name}:{BUILDER_HOME}/project.tar", str(workspace / "image.tar"), timeout=300)
+        if size.exit_code or int(size.stdout) > self.settings.built_image_limit:
+            return f"The built image is larger than {self.settings.built_image_limit / 1024**3:g} GiB"
+        self.transfer("cp", f"{name}:{BUILDER_HOME}/project.tar", str(workspace / "image.tar"))
         self.runner.check_judge()
-        self.docker.require("load", "--input", str(workspace / "image.tar"), timeout=300)
+        self.transfer("load", "--input", str(workspace / "image.tar"))
         self.runner.check_judge()
-        shutil.rmtree(workspace)
         return None
 
     def probe_registries(self, builder: tuple[str, str], proxy: str) -> None:
@@ -1954,6 +2106,9 @@ class WebApplication:
             "redis",
             "--memory",
             "256m",
+            # Instead of the image's volume: the application may tell Redis to write files, and nothing limits those.
+            "--tmpfs",
+            "/data:rw,nosuid,nodev,size=16m",
             command=("redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb"),
         )
         for name, _ in (postgres, redis):
@@ -1980,43 +2135,71 @@ class WebApplication:
         return answered, report
 
     def launch(self) -> str | None:
-        """Create and start the application's container; returns why the image cannot run, if it cannot.
+        """Replace the application's container with a fresh one; returns why the image cannot run, if it cannot.
 
         Raises:
-            DockerRejected: Docker refused for a reason that is not the image's.
+            DockerRejected: This host cannot run a container with these options, whatever its image.
         """
-        try:
-            self.create(
-                "web",
-                self.image,
-                "--platform",
-                "linux/amd64",
-                "--network",
-                self.network,
-                "--network-alias",
-                "app",
-                "--memory",
-                self.settings.memory,
-                "--security-opt",
-                "no-new-privileges",
-                "--cap-drop",
-                "ALL",
-                # What common images need to prepare their files, leave root and listen on port 80.
-                *(f"--cap-add={name}" for name in ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID")),
-                "--cap-add=NET_BIND_SERVICE",
-                "--no-healthcheck",
-                "--env",
-                f"DATABASE_URL=postgresql://app:{self.ledger['web_password']}@postgres:5432/app",
-                "--env",
-                "REDIS_URL=redis://redis:6379/0",
-            )
-            self.docker.require("start", self.web)
-        except DockerRejected as error:
-            # Docker names a missing command, program or user of the image; anything else is this host's failure.
-            if not any(reason in str(error) for reason in UNRUNNABLE_IMAGE):
-                raise
-            return f"The container could not start: {error}"
-        return None
+        self.ledger.update(web_writer=None, web_overwrote=False)
+        self.runner.save()
+        options = (
+            "--network",
+            self.network,
+            "--memory",
+            self.settings.memory,
+            "--security-opt",
+            "no-new-privileges",
+            "--security-opt",
+            f"seccomp={SECCOMP}",
+            "--cap-drop",
+            "ALL",
+            # What common images need to prepare their files, leave root and listen on port 80.
+            *(f"--cap-add={name}" for name in ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID")),
+            "--cap-add=NET_BIND_SERVICE",
+            "--no-healthcheck",
+            *(option for name in RESERVED_LABELS for option in ("--label", f"{name}=")),
+        )
+        refusal = ""
+        for _ in range(2):
+            self.discard(self.web)
+            try:
+                self.create(
+                    "web",
+                    self.image,
+                    "--platform",
+                    "linux/amd64",
+                    "--network-alias",
+                    "app",
+                    "--env",
+                    f"DATABASE_URL=postgresql://app:{self.ledger['web_password']}@postgres:5432/app",
+                    "--env",
+                    "REDIS_URL=redis://redis:6379/0",
+                    *options,
+                )
+                self.docker.require("start", self.web)
+            except DockerRejected as error:
+                refusal = str(error)
+                if "No such image" in refusal:
+                    raise
+                continue
+            self.ledger["web_writer"] = self.web
+            self.runner.save()
+            return None
+        # Docker has too many reasons to refuse an image to know them all, so one that runs shows whose fault it is.
+        probe, _ = self.create("probe", REDIS_IMAGE, *options, command=("true",))
+        self.docker.require("start", probe)
+        self.discard(probe)
+        return f"The container could not start: {refusal}"
+
+    def discard(self, name: str) -> None:
+        """Remove one container of the stack with its volumes, if it exists.
+
+        Raises:
+            DockerError: Docker could not remove it.
+        """
+        removed = self.docker.call("rm", "--force", "--volumes", name, timeout=120)
+        if removed.returncode and "No such container" not in removed.stderr:
+            raise DockerError("Web application container could not be removed")
 
     def await_html(self) -> tuple[bool, str]:
         """Ask for the entry page from the judge's sandbox until it is HTML, the container ends or time is up.
@@ -2039,7 +2222,8 @@ class WebApplication:
                 parse(self.docker.require("container", "inspect", self.web, "--format", "{{json .}}"))["State"]
             )
             if state["Running"] is not True:
-                return False, f"The application exited with status {state['ExitCode']} before answering on port 80"
+                ended = self.overwrote() or f"The application exited with status {state['ExitCode']}"
+                return False, f"{ended} before answering on port 80"
             if time.monotonic() >= end:
                 limit = f"{self.settings.start_seconds:g} seconds"
                 return False, f"No HTML answer on port 80 within {limit}: {answer}"
@@ -2057,6 +2241,8 @@ class WebApplication:
         """
         if self.ledger.get("web_removed") is True:
             return
+        self.ledger["web_writer"] = None
+        self.runner.save()
         if "web_state" in self.ledger and "web_log_kept" not in self.ledger:
             stdout, stderr = self.logs(LIMIT // 4)
             self.files.write_bytes(f"{self.runner.channel}/app.log", f"{stdout}\n--- stderr\n{stderr}".encode())
@@ -2084,6 +2270,35 @@ def builder_profile(restriction: Path = USERNS_RESTRICTION) -> str:
     except FileNotFoundError:
         restricted = False
     return BUILDER_PROFILE if restricted else "unconfined"
+
+
+def archive_builder_home(target: Path, user: str, token: str) -> None:
+    """Write a tar with the builder's user, its folders and the Docker Hub login that its image pulls use.
+
+    Build steps have their own file system and processes, so they cannot read the login.
+    """
+    subordinates = f"builder:{BUILDER_SUBORDINATES}:65536\n"
+    files = {
+        "etc/passwd": (0, f"builder:x:{BUILDER_UID}:{BUILDER_UID}::{BUILDER_HOME}:/bin/sh\n"),
+        "etc/group": (0, f"builder:x:{BUILDER_UID}:\n"),
+        "etc/subuid": (0, subordinates),
+        "etc/subgid": (0, subordinates),
+    }
+    home = BUILDER_HOME.removeprefix("/")
+    if user:
+        login = base64.b64encode(f"{user}:{token}".encode()).decode()
+        config = json.dumps({"auths": {"https://index.docker.io/v1/": {"auth": login}}})
+        files[f"{home}/.docker/config.json"] = (BUILDER_UID, config)
+    with tarfile.open(target, "w") as archive:
+        for path in ("", "/.docker", "/run", "/tmp", "/.local", "/.local/share", "/.local/share/buildkit"):
+            folder = tarfile.TarInfo(home + path)
+            folder.type, folder.mode, folder.uid, folder.gid = tarfile.DIRTYPE, 0o700, BUILDER_UID, BUILDER_UID
+            archive.addfile(folder)
+        for path, (owner, text) in files.items():
+            content = text.encode()
+            entry = tarfile.TarInfo(path)
+            entry.size, entry.mode, entry.uid, entry.gid = len(content), 0o600 if owner else 0o644, owner, owner
+            archive.addfile(entry, io.BytesIO(content))
 
 
 def archive_project(project: Path, target: Path) -> None:
@@ -2175,12 +2390,14 @@ class Executor:
             "--filter",
             "status=restarting",
             "--format",
-            '{{.Label "factory_horde.job_id"}}',
+            "{{.Names}}",
         )
         if result.returncode:
             raise DockerError("Workload containers cannot be listed")
+        # Names are the executor's own choice, while an image can bring any label.
+        jobs = re.findall(r"^factory-horde-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$", result.stdout, re.MULTILINE)
         # Rejected or cancelled starts stay `created` forever; a terminal ledger releases their slot.
-        holders = {job_id for job_id in result.stdout.split() if not self.terminal(job_id)}
+        holders = {job_id for job_id in jobs if not self.terminal(job_id)}
         if request.job_id in holders or len(holders) < self.settings.max_running_jobs:
             return True
         if request.job_id not in self.waiting_jobs:
@@ -2701,6 +2918,8 @@ def configure(argv: Sequence[str] | None = None) -> Settings:
         container_retention_hours=int(os.environ.get("EXECUTOR_CONTAINER_RETENTION_HOURS", "168")),
         registry_network=os.environ.get("EXECUTOR_REGISTRY_NETWORK", ""),
         build_seconds=int(os.environ.get("EXECUTOR_BUILD_SECONDS", "300")),
+        docker_hub_user=os.environ.get("EXECUTOR_DOCKER_HUB_USER", ""),
+        docker_hub_token=os.environ.get("EXECUTOR_DOCKER_HUB_TOKEN", ""),
         factory_network=os.environ.get("EXECUTOR_FACTORY_NETWORK", ""),
         inference_url=os.environ.get("EXECUTOR_INFERENCE_URL", "http://inference-proxy:8080"),
     )
@@ -2731,6 +2950,8 @@ def configure(argv: Sequence[str] | None = None) -> Settings:
         or re.fullmatch(r"https?://[A-Za-z0-9._:/-]+", settings.inference_url) is None
     ):
         parser.error("Require a simple /tmp size, a user-defined Docker network name and an HTTP(S) inference URL")
+    if bool(settings.docker_hub_user) != bool(settings.docker_hub_token):
+        parser.error("Require both EXECUTOR_DOCKER_HUB_USER and EXECUTOR_DOCKER_HUB_TOKEN, or neither")
     return settings
 
 
