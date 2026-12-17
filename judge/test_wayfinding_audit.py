@@ -379,25 +379,33 @@ def screen(text: str, *controls: tuple[str, str]) -> dict[str, object]:
 
 
 def untried(
-    history: list[tuple[dict[str, object], tuple[str, str]]],
+    history: list[tuple[dict[str, object], tuple[str, str] | int]],
     info: dict[str, object],
     failed: list[list[tuple[str, str]]] | None = None,
 ) -> list[str]:
     """Label/heading of each control on `info` that `tried_controls` leaves to be pressed.
 
-    `failed` lists, per step of `history`, the controls that could not be clicked on its screen.
+    A step's clicked control is a (label, heading) button or its position on the earlier screen. Equal controls
+    get their order on `info` appended, from 1. `failed` lists, per step of `history`, the controls that could not
+    be clicked on its screen.
     """
     key = wayfinding_audit.control_key
     failed = failed or [[] for _ in history]
     steps = [
-        wayfinding_audit.Step(earlier, key(button(*clicked)), {key(button(*c)) for c in not_clicked})
+        wayfinding_audit.Step(
+            earlier,
+            wayfinding_audit.control_keys(earlier)[clicked] if isinstance(clicked, int) else key(button(*clicked)),
+            {key(button(*c)) for c in not_clicked},
+        )
         for (earlier, clicked), not_clicked in zip(history, failed, strict=True)
     ]
     tried = wayfinding_audit.tried_controls(steps, info)
+    keys = wayfinding_audit.control_keys(info)
+    repeated = {k._replace(nth=0) for k in keys if k.nth}
     return [
-        f"{c['label']}/{c['parent_heading']}"
-        for c in cast(list[dict[str, object]], info["controls"])
-        if key(c) not in tried
+        f"{c['label']}/{c['parent_heading']}" + (f" ({k.nth + 1})" if k._replace(nth=0) in repeated else "")
+        for c, k in zip(cast(list[dict[str, object]], info["controls"]), keys, strict=True)
+        if k not in tried
     ]
 
 
@@ -453,6 +461,29 @@ def test_controls_that_could_not_be_clicked_are_not_tried() -> None:
     # A link that another earlier screen could click stays tried.
     terms_shown = screen("Shop\nTerms of sale", faq, terms)
     assert untried([(consent, accept), (shop, terms)], terms_shown, [[faq, terms], []]) == ["Terms/"]
+
+
+def test_buttons_shown_by_load_more_are_untried() -> None:
+    details, more = ("View details", ""), ("Load more", "")
+    six = screen("Amber lamps", *[details] * 6, more)
+    twelve = screen("Amber lamps\nBirch lamps", *[details] * 12, more)
+    assert untried([(six, more)], twelve) == [*(f"View details/ ({n})" for n in range(7, 13)), "Load more/"]
+
+
+def test_identical_add_buttons_press_only_the_one_just_clicked_again() -> None:
+    add = ("Add to cart", "")
+    shop = screen("Shop\nCart", add, add, add)
+    one = screen("Shop\nCart (1) Lamp 1", add, add, add)
+    again = screen("Shop\nCart (2) Lamp 1", add, add, add)
+    assert untried([(shop, 1)], one) == ["Add to cart/ (2)"]
+    assert untried([(shop, 1), (one, 1)], again) == []
+
+
+def test_an_identical_button_that_changed_its_label_is_the_only_new_one() -> None:
+    add = ("Add to cart", "")
+    shop = screen("Shop\nCart", add, add, add)
+    one = screen("Shop\nCart (1) Lamp 1", add, ("In cart, add another", ""), add)
+    assert untried([(shop, 1)], one) == ["In cart, add another/"]
 
 
 @browser
@@ -781,16 +812,25 @@ document.querySelectorAll('.add').forEach(b => b.onclick = () => {
 });
 go.onclick = () => { added.style.display = 'none'; };
 </script>"""
+NAMES = """<p id=cart></p><script>
+const items = () => JSON.parse(localStorage.items || '[]');
+const show = () => { cart.textContent = `Cart (${items().length}) ${[...new Set(items())].join(', ')}`; };
+show();
+document.querySelectorAll('.add').forEach(b => b.onclick = () => {
+  localStorage.items = JSON.stringify([...items(), b.closest('div').querySelector('h2').textContent]);
+  show();
+});
+</script>"""
 
 
-def build_shop(root: Path, cart: str) -> Path:
+def build_shop(root: Path, cart: str, card: str = "article") -> Path:
     """An eight-lamp shop whose product pages are linked from the landing page; lamp 5 states its runtime."""
     root.mkdir()
 
     def article(i: int) -> str:
         return (
-            f"<article><h2>Lamp {i}</h2><p><a href='lamp-{i}.html'>View lamp {i}</a></p>"
-            "<button class=add>Add to cart</button></article>"
+            f"<{card}><h2>Lamp {i}</h2><p><a href='lamp-{i}.html'>View lamp {i}</a></p>"
+            f"<button class=add>Add to cart</button></{card}>"
         )
 
     (root / "index.html").write_text(f"<!doctype html><h1>Shop</h1>{''.join(article(i) for i in range(8))}{cart}")
@@ -801,9 +841,13 @@ def build_shop(root: Path, cart: str) -> Path:
 
 
 @browser
-@pytest.mark.parametrize("cart", [COUNTER, DIALOG], ids=["count", "names-and-dialog"])
-def test_filling_a_cart_does_not_use_up_the_crawl(tmp_path: Path, cart: str) -> None:
-    summary = capture(IMAGE, build_shop(tmp_path / "shop", cart), tmp_path / "out")
+@pytest.mark.parametrize(
+    ("cart", "card"),
+    [(COUNTER, "article"), (DIALOG, "article"), (NAMES, "div")],
+    ids=["count", "names-and-dialog", "names-on-cards-without-headings"],
+)
+def test_filling_a_cart_does_not_use_up_the_crawl(tmp_path: Path, cart: str, card: str) -> None:
+    summary = capture(IMAGE, build_shop(tmp_path / "shop", cart, card), tmp_path / "out")
     assert summary["crawl_limit"] is None
 
 
@@ -830,6 +874,32 @@ def one_page(tmp_path: Path, body: str, fact: str) -> dict[str, object]:
         "topic_terms": ["TrailPro 600"],
     }
     return cast(list[dict[str, object]], capture(IMAGE, site, tmp_path / "out", [goal])["goal_outcomes"])[0]
+
+
+@browser
+def test_details_shown_by_load_more_are_found(tmp_path: Path) -> None:
+    body = """<div id=list></div><button id=more>Load more</button><script>
+let shown = 6;
+const draw = () => {
+  list.innerHTML = Array.from({length: shown}, (_, i) =>
+    `<div><p>Lamp ${i}</p><button onclick="details(${i})">View details</button></div>`).join('');
+  more.hidden = shown >= 24;
+};
+const details = i => { list.innerHTML = `<p>Lamp ${i} runtime ${10 + i} hours</p>`; more.hidden = true; };
+more.onclick = () => { shown += 6; draw(); };
+draw();
+</script>"""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>Lamps</h1>{body}")
+    goal: dict[str, object] = {
+        "id": "runtime",
+        "goal": "Find the runtime of lamp 23.",
+        "expected_fact": "33 hours",
+        "topic_terms": ["Lamp 23"],
+    }
+    outcome = cast(list[dict[str, object]], capture(IMAGE, site, tmp_path / "out", [goal])["goal_outcomes"])[0]
+    assert outcome["reachable"] is True and outcome["min_depth"] == 4
 
 
 @browser

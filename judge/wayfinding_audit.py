@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 import zlib
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
@@ -358,18 +358,33 @@ class GoalText(NamedTuple):
 
 
 class ControlKey(NamedTuple):
-    """A control as a visitor recognises it on another screen, ignoring numbers in its label."""
+    """A control as a visitor recognises it on another screen, ignoring numbers in its label.
+
+    `nth` tells equal controls of one screen apart by their order.
+    """
 
     tag: str
     label: str
     parent_heading: str
     href: str
+    nth: int = 0
 
 
 def control_key(ctrl: Mapping[str, object]) -> ControlKey:
-    """The recognisable identity of one extracted control."""
+    """The recognisable identity of one extracted control, without its order among equal ones."""
     label = DIGITS.sub("#", str(ctrl["label"]))
     return ControlKey(str(ctrl["tag"]), label, str(ctrl["parent_heading"]), str(ctrl["href"]))
+
+
+def control_keys(info: Mapping[str, object]) -> list[ControlKey]:
+    """The key of each control of a screen in order, counting equal controls."""
+    seen: Counter[ControlKey] = Counter()
+    keys: list[ControlKey] = []
+    for ctrl in cast(list[dict[str, object]], info["controls"]):
+        key = control_key(ctrl)
+        keys.append(key._replace(nth=seen[key]))
+        seen[key] += 1
+    return keys
 
 
 class Step(NamedTuple):
@@ -383,19 +398,25 @@ class Step(NamedTuple):
 def tried_controls(history: Sequence[Step], info: Mapping[str, object]) -> set[ControlKey]:
     """Controls already tried on an earlier screen of this page whose other controls this screen still shows.
 
-    The control clicked last counts as untried when more than numbers changed in the text, so "Next" keeps working
-    while "Add to cart" does not grow a cart counter forever. A control that could not be clicked on an earlier
-    screen, such as one under a dialog, is not tried there.
+    Equal controls are told apart by their order, so the nth one is tried if the nth one was, while the check that
+    the other controls are still shown counts them. The control clicked last counts as untried when more than
+    numbers changed in the text and it kept its label, so "Next" keeps working while "Add to cart" does not grow a
+    cart counter forever. A control that could not be clicked on an earlier screen, such as one under a dialog, is
+    not tried there.
     """
-    here = {control_key(c) for c in cast(list[dict[str, object]], info["controls"])}
+    here = control_keys(info)
+    counts = Counter(key._replace(nth=0) for key in here)
     tried: set[ControlKey] = set()
     for earlier, clicked, failed in history:
-        keys = {control_key(c) for c in cast(list[dict[str, object]], earlier["controls"])}
-        if keys - {clicked} <= here:
+        keys = set(control_keys(earlier))
+        if Counter(key._replace(nth=0) for key in keys - {clicked}) <= counts:
             tried |= keys - failed
     if history:
         last = history[-1]
-        if DIGITS.sub("#", str(last.info["visible_text"])) != DIGITS.sub("#", str(info["visible_text"])):
+        text_changed = DIGITS.sub("#", str(last.info["visible_text"])) != DIGITS.sub("#", str(info["visible_text"]))
+        clicked = last.clicked._replace(nth=0)
+        relabelled = counts[clicked] < sum(key._replace(nth=0) == clicked for key in control_keys(last.info))
+        if text_changed and not relabelled:
             tried.discard(last.clicked)
     return tried
 
@@ -673,7 +694,7 @@ def audit(
 
             queue: deque[str] = deque([root_id])
             # Controls skipped as already tried, pressed only once the crawl is done and goals are still missing.
-            deferred: deque[tuple[str, dict[str, object]]] = deque()
+            deferred: deque[tuple[str, dict[str, object], ControlKey]] = deque()
             missing = [text for text in map(GoalText.of, goals) if not text.shown_on(root_info)]
             seen_static_targets: dict[str, str] = {str(root_info["url"]): root_id}
             seen_nav_buttons: dict[tuple[str, str, str], str] = {}
@@ -691,7 +712,7 @@ def audit(
                     return "second pass"
                 return None
 
-            def follow(sid: str, ctrl: dict[str, object], tried: Collection[ControlKey]) -> bool:
+            def follow(sid: str, ctrl: dict[str, object], key: ControlKey, tried: Collection[ControlKey]) -> bool:
                 """Record, defer or press one control of a state; False when the state's page no longer loads."""
                 nonlocal second_pass_presses
                 st = states[sid]
@@ -725,11 +746,10 @@ def audit(
                     return True
                 if bool(ctrl["is_menu_toggle"]) and str(ctrl["label"]) in seen_menu_toggles and s_depth >= 1:
                     return True
-                key = control_key(ctrl)
                 # Shared with the steps of this state's children, which are queued before they are processed.
                 failed = cast(set[ControlKey], st["failed"])
                 if key in tried:
-                    deferred.append((sid, ctrl))
+                    deferred.append((sid, ctrl, key))
                     return True
 
                 if second_pass:
@@ -820,9 +840,11 @@ def audit(
                     sid = queue.popleft()
                     s_info = cast(dict[str, object], states[sid]["info"])
                     tried = tried_controls(cast(list[Step], states[sid]["history"]), s_info)
-                    for ctrl in cast(list[dict[str, object]], s_info["controls"]):
+                    for ctrl, key in zip(
+                        cast(list[dict[str, object]], s_info["controls"]), control_keys(s_info), strict=True
+                    ):
                         stop = limit_reached()
-                        if stop is not None or not follow(sid, ctrl, tried):
+                        if stop is not None or not follow(sid, ctrl, key, tried):
                             break
                 elif deferred and missing:
                     # A second pass for answers behind two controls that were both there from the start, such as
