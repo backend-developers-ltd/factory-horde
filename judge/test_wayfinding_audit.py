@@ -416,8 +416,7 @@ def test_a_cart_count_needs_no_more_presses() -> None:
     shop = screen("Shop\nLamp 0\nLamp 1\nCart", ADD_0, ADD_1)
     one = screen("Shop\nLamp 0\nLamp 1\nCart (1)", ADD_0, ADD_1)
     two = screen("Shop\nLamp 0\nLamp 1\nCart (2)", ADD_0, ADD_1)
-    # "Cart" becoming "Cart (1)" is more than a number, so the button is pressed once more.
-    assert untried([(shop, ADD_0)], one) == ["Add to cart/Lamp 0"]
+    assert untried([(shop, ADD_0)], one) == []
     assert untried([(shop, ADD_0), (one, ADD_0)], two) == []
     assert untried([(shop, ADD_0), (one, ADD_1)], two) == []
 
@@ -428,6 +427,21 @@ def test_a_cart_listing_names_presses_only_the_button_just_clicked_again() -> No
     again = screen("Shop\nCart (2) Lamp 0", ADD_0, ADD_1)
     assert untried([(shop, ADD_0)], one) == ["Add to cart/Lamp 0"]
     assert untried([(shop, ADD_0), (one, ADD_0)], again) == []
+
+
+def test_a_cart_repeating_names_already_shown_needs_no_more_presses() -> None:
+    shop = screen("Shop\nLamp 0\nLamp 1\nCart", ADD_0, ADD_1)
+    one = screen("Shop\nLamp 0\nLamp 1\nCart: Lamp 0", ADD_0, ADD_1)
+    two = screen("Shop\nLamp 0\nLamp 1\nCart: Lamp 0, Lamp 0", ADD_0, ADD_1)
+    assert untried([(shop, ADD_0)], one) == []
+    assert untried([(shop, ADD_0), (one, ADD_0)], two) == []
+
+
+def test_a_next_page_of_a_catalog_tries_its_equal_buttons() -> None:
+    details, nxt = ("View details", ""), ("Next page", "")
+    first = screen("Amber lamp\nBirch lamp", details, details, nxt)
+    second = screen("Cedar lamp\nDune lamp", details, details, nxt)
+    assert untried([(first, nxt)], second) == ["View details/ (1)", "View details/ (2)", "Next page/"]
 
 
 def test_a_page_whose_dialog_is_closed_again_is_recognised() -> None:
@@ -833,6 +847,8 @@ document.querySelectorAll('.add').forEach(b => b.onclick = () => {
   show();
 });
 </script>"""
+# Each addition lists the lamp's name once more, so only the count tells the screens apart.
+REPEATED = NAMES.replace("[...new Set(items())]", "items()").replace("closest('div')", "closest('article')")
 
 
 def build_shop(root: Path, cart: str, card: str = "article") -> Path:
@@ -855,8 +871,8 @@ def build_shop(root: Path, cart: str, card: str = "article") -> Path:
 @browser
 @pytest.mark.parametrize(
     ("cart", "card"),
-    [(COUNTER, "article"), (DIALOG, "article"), (NAMES, "div")],
-    ids=["count", "names-and-dialog", "names-on-cards-without-headings"],
+    [(COUNTER, "article"), (DIALOG, "article"), (NAMES, "div"), (REPEATED, "article")],
+    ids=["count", "names-and-dialog", "names-on-cards-without-headings", "repeated-names"],
 )
 def test_filling_a_cart_does_not_use_up_the_crawl(tmp_path: Path, cart: str, card: str) -> None:
     summary = capture(IMAGE, build_shop(tmp_path / "shop", cart, card), tmp_path / "out")
@@ -931,7 +947,7 @@ def test_a_screen_that_differs_only_in_a_number_is_kept(tmp_path: Path) -> None:
 
 @browser
 def test_choice_then_an_apply_button_that_was_always_there_is_found(tmp_path: Path) -> None:
-    body = """<p id=mode>Mode: none</p><p id=view>Overview</p>
+    body = """<p id=mode></p><p id=view>Overview</p>
 <button onclick="pick('Low')">Low</button><button onclick="pick('High')">High</button>
 <button onclick="apply()">Apply</button>
 <script>
@@ -951,3 +967,49 @@ const apply = () => { if (choice === 'High') view.textContent = 'Runtime 14 hour
     summary = capture(IMAGE, site, tmp_path / "out", [goal])
     outcome = cast(list[dict[str, object]], summary["goal_outcomes"])[0]
     assert outcome["min_depth"] == 2 and summary["crawl_limit"] is None
+
+
+@browser
+def test_a_shorter_way_behind_a_skipped_apply_button_is_found(tmp_path: Path) -> None:
+    # "Specs", "Details" and "Runtime" reach the goal in three clicks without a skipped control; "High" and the
+    # "Apply" button it leaves in place reach it in two.
+    body = """<p id=mode></p><div id=view>Overview</div>
+<button onclick="pick('Low')">Low</button><button onclick="pick('High')">High</button>
+<button onclick="apply()">Apply</button><button onclick="specs()">Specs</button>
+<script>
+let choice = '';
+const pick = c => { choice = c; mode.textContent = `${c} selected`; };
+const apply = () => { if (choice === 'High') view.textContent = 'Runtime 14 hours'; };
+const specs = () => { view.innerHTML = '<button onclick="details()">Details</button>'; };
+const details = () => { view.innerHTML = '<button onclick="runtime()">Runtime</button>'; };
+const runtime = () => { view.textContent = 'Runtime 14 hours'; };
+</script>"""
+    assert one_page(tmp_path, body, "14 hours")["min_depth"] == 2
+
+
+@browser
+def test_a_broken_details_page_on_a_second_catalog_page_is_found(tmp_path: Path) -> None:
+    # Both pages show their "View details" buttons in the same places, without headings or links.
+    body = """<div id=list></div><button id=next>Next page</button><script>
+const pages = [['Amber', 'Birch'], ['Cedar', 'Dune']];
+const draw = p => {
+  list.innerHTML = pages[p].map(name => `<div><p>${name} lamp</p>
+<button onclick="location.href = '${name.toLowerCase()}.html'">View details</button></div>`).join('');
+};
+next.onclick = () => draw(1);
+draw(0);
+</script>"""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>Lamps</h1>{body}")
+    for name in ("amber", "birch", "cedar"):
+        (site / f"{name}.html").write_text(f"<!doctype html><h1>{name} lamp</h1>")
+    # A goal the landing page shows leaves no reason for a second pass.
+    goal: dict[str, object] = {
+        "id": "amber",
+        "goal": "Find a lamp.",
+        "expected_fact": "Amber",
+        "topic_terms": ["Lamps"],
+    }
+    summary = capture(IMAGE, site, tmp_path / "out", [goal])
+    assert summary["broken_link_count"] == 1 and summary["crawl_limit"] is None

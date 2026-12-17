@@ -224,6 +224,7 @@ EXTRACT_JS = EXTRACT_TEMPLATE.replace("__LIMITS__", json.dumps(LIMITS, sort_keys
 CONTROL_LOCATOR = "a[href], button, [role='button'], [role='tab'], summary"
 SEARCH_LOCATOR = 'input[type="search"], input[name*="search" i], input[id*="search" i], input[placeholder*="search" i]'
 DIGITS = re.compile(r"\d+")
+WORD = re.compile(r"[^\W\d_]+")
 
 
 def site_root(root: Path) -> Path | None:
@@ -395,29 +396,39 @@ class Step(NamedTuple):
     failed: AbstractSet[ControlKey]
 
 
+def words(info: Mapping[str, object]) -> frozenset[str]:
+    """The words of a screen's visible text, without numbers and case."""
+    return frozenset(WORD.findall(str(info["visible_text"]).lower()))
+
+
 def tried_controls(history: Sequence[Step], info: Mapping[str, object]) -> set[ControlKey]:
     """Controls already tried on an earlier screen of this page whose other controls this screen still shows.
 
     Equal controls are told apart by their order, so the nth one is tried if the nth one was, while the check that
-    the other controls are still shown counts them. The control clicked last counts as untried when more than
-    numbers changed in the text and it kept its label, so "Next" keeps working while "Add to cart" does not grow a
-    cart counter forever. A control that could not be clicked on an earlier screen, such as one under a dialog, is
-    tried there only while the control clicked there is still shown, as when the same dialog is open again.
+    the other controls are still shown counts them. An earlier screen whose words this screen both drops and adds
+    to, as a next page of a catalog does, tries nothing here: its controls may now lead elsewhere. The control
+    clicked last counts as untried when the text gained a word and the control kept its label, so "Next" and "Load
+    more" keep working while "Add to cart" does not grow a cart forever by its count or by names already shown. A
+    control that could not be clicked on an earlier screen, such as one under a dialog, is tried there only while
+    the control clicked there is still shown, as when the same dialog is open again.
     """
     here = control_keys(info)
     counts = Counter(key._replace(nth=0) for key in here)
+    here_words = words(info)
     tried: set[ControlKey] = set()
     for earlier, clicked, failed in history:
+        earlier_words = words(earlier)
+        if here_words - earlier_words and earlier_words - here_words:
+            continue
         keys = set(control_keys(earlier))
         if Counter(key._replace(nth=0) for key in keys - {clicked}) <= counts:
             all_shown = Counter(key._replace(nth=0) for key in keys) <= counts
             tried |= keys if all_shown else keys - failed
     if history:
         last = history[-1]
-        text_changed = DIGITS.sub("#", str(last.info["visible_text"])) != DIGITS.sub("#", str(info["visible_text"]))
         clicked = last.clicked._replace(nth=0)
         relabelled = counts[clicked] < sum(key._replace(nth=0) == clicked for key in control_keys(last.info))
-        if text_changed and not relabelled:
+        if here_words - words(last.info) and not relabelled:
             tried.discard(last.clicked)
     return tried
 
@@ -694,9 +705,11 @@ def audit(
             }
 
             queue: deque[str] = deque([root_id])
-            # Controls skipped as already tried, pressed only once the crawl is done and goals are still missing.
+            # Controls skipped as already tried, pressed once the crawl is done if they may reach a goal sooner.
             deferred: deque[tuple[str, dict[str, object], ControlKey]] = deque()
-            missing = [text for text in map(GoalText.of, goals) if not text.shown_on(root_info)]
+            goal_texts = [GoalText.of(goal) for goal in goals]
+            # The fewest clicks by which the crawl has shown each goal so far; None while it is missing.
+            goal_depths: list[int | None] = [0 if text.shown_on(root_info) else None for text in goal_texts]
             seen_static_targets: dict[str, str] = {str(root_info["url"]): root_id}
             seen_nav_buttons: dict[tuple[str, str, str], str] = {}
             seen_menu_toggles: set[str] = set()
@@ -709,9 +722,13 @@ def audit(
                     return "states"
                 if time.monotonic() - t0 >= max_seconds:
                     return "seconds"
-                if second_pass and (not missing or second_pass_presses >= max_second_pass_presses):
+                if second_pass and second_pass_presses >= max_second_pass_presses:
                     return "second pass"
                 return None
+
+            def sooner(depth: int) -> bool:
+                """Whether a click on a state at this depth could show some goal in fewer clicks than known."""
+                return any(best is None or best > depth + 1 for best in goal_depths)
 
             def follow(sid: str, ctrl: dict[str, object], key: ControlKey, tried: Collection[ControlKey]) -> bool:
                 """Record, defer or press one control of a state; False when the state's page no longer loads."""
@@ -833,12 +850,17 @@ def audit(
                 }
                 edges.append({**edge_base, "to": target_id})
                 queue.append(target_id)
-                missing[:] = [text for text in missing if not text.shown_on(child_info)]
+                for i, text in enumerate(goal_texts):
+                    best = goal_depths[i]
+                    if text.shown_on(child_info) and (best is None or best > s_depth + 1):
+                        goal_depths[i] = s_depth + 1
                 return True
 
             while stop is None:
                 if queue:
                     sid = queue.popleft()
+                    if second_pass and not sooner(cast(int, states[sid]["depth"])):
+                        continue
                     s_info = cast(dict[str, object], states[sid]["info"])
                     tried = tried_controls(cast(list[Step], states[sid]["history"]), s_info)
                     for ctrl, key in zip(
@@ -847,13 +869,16 @@ def audit(
                         stop = limit_reached()
                         if stop is not None or not follow(sid, ctrl, key, tried):
                             break
-                elif deferred and missing:
+                elif deferred:
                     # A second pass for answers behind two controls that were both there from the start, such as
                     # a choice and an "Apply" button. Its own bound is no sign of a task too large for the crawl.
+                    sid, ctrl, key = deferred.popleft()
+                    if not sooner(cast(int, states[sid]["depth"])):
+                        continue
                     second_pass = True
                     stop = limit_reached()
                     if stop is None:
-                        follow(*deferred.popleft(), ())
+                        follow(sid, ctrl, key, ())
                 else:
                     break
             crawl_limit = None if second_pass else stop
