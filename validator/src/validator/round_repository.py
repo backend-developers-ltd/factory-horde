@@ -42,6 +42,7 @@ class RoundRepository:
             factory_job_id=member.factory_job_id,
             judge_job_id=member.judge_job_id,
             specification_sha256=task.specification_sha256 if task else plan.specification_sha256,
+            app_type=task.app_type if task else None,
         )
 
     def prepare_round(self, plan: RoundPlan, specification: str) -> RoundRecord:

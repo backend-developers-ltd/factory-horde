@@ -1,20 +1,23 @@
-"""A scripted website review through the real executor sandbox, file channel and browser image, without a model.
+"""Scripted website and web application reviews through the real executor, file channel and browser image.
 
-The model is fake, but every command runs in the executor's networkless application container with Chromium, and
-the controller exchanges requests, captures and screenshots with the executor only through the runner channel.
+The model is fake, but every command runs in the executor's application container with Chromium, and the controller
+exchanges requests, captures and screenshots with the executor only through the runner channel. The web application
+tests also build and run the project, and need FH_TEST_REGISTRY_NETWORK like executor/test_web_application.py.
 """
 
 import hashlib
 import json
+import os
 import threading
 from collections.abc import Generator
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from executor.executor import ApplicationRunner
+from executor.executor import WEB_APP, ApplicationRunner
 from executor.test_application_runner import BROWSER_IMAGE, application_runner
 from executor.test_application_runner import pytestmark as real_docker
 
@@ -126,23 +129,35 @@ VISUAL_TASK = {
 
 
 def open_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, page: str, task: dict[str, Any]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str], task: dict[str, Any]
 ) -> Generator[Session]:
-    """Serve a judge job for a one-page site and a task through a live executor runner."""
+    """Serve a judge job for a project and a task through a live executor runner."""
     if not BROWSER_IMAGE:
         pytest.skip("Set FH_RUNNER_BROWSER_IMAGE to a judge image with Chromium")
+    web_app = task.get("app_type") == WEB_APP
+    network = os.environ.get("FH_TEST_REGISTRY_NETWORK", "")
+    if web_app and not network:
+        pytest.skip("Requires a registry proxy on its configured template network")
     root = tmp_path.resolve()
-    runners = application_runner(root, BROWSER_IMAGE)
+    runners = application_runner(
+        root,
+        BROWSER_IMAGE,
+        registry_network=network if web_app else "",
+        ledger={"app_type": WEB_APP} if web_app else {},
+        duration=timedelta(minutes=10 if web_app else 3),
+    )
     runner = next(runners)
     submission = root / runner.request.output_dir
-    (submission / "index.html").write_text(page)
+    for name, content in files.items():
+        (submission / name).write_text(content)
     channel = root / runner.channel
     channel.mkdir(parents=True)
     specification = task["specification"].encode()
     inputs, report = root / "input", root / "report"
     inputs.mkdir()
     report.mkdir()
-    manifest = json.loads((REPO / "spec/fixtures/protocol-v1/input-manifest.json").read_text())
+    fixture = "input-manifest-web-app" if web_app else "input-manifest"
+    manifest = json.loads((REPO / f"spec/fixtures/protocol-v1/{fixture}.json").read_text())
     manifest["specification_sha256"] = hashlib.sha256(specification).hexdigest()
     (inputs / "task.json").write_text(json.dumps(manifest))
     (inputs / "specification.md").write_bytes(specification)
@@ -181,12 +196,12 @@ def open_session(
 @pytest.fixture
 def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Session]:
     task = json.loads((BEHAVIORAL / "site-task.json").read_text())
-    yield from open_session(tmp_path, monkeypatch, (BEHAVIORAL / "site.html").read_text(), task)
+    yield from open_session(tmp_path, monkeypatch, {"index.html": (BEHAVIORAL / "site.html").read_text()}, task)
 
 
 @pytest.fixture
 def visual_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Session]:
-    yield from open_session(tmp_path, monkeypatch, CLEAN, VISUAL_TASK)
+    yield from open_session(tmp_path, monkeypatch, {"index.html": CLEAN}, VISUAL_TASK)
 
 
 def checks(session: Session) -> list[str]:
@@ -270,3 +285,95 @@ def test_fixed_routine_audits_and_views_in_the_real_sandbox(visual_session: Sess
     widths = [as_object(observation(visual_session, number)["image"])["width"] for number in (2, 3, 4)]
     assert widths == [1280, 390, 1280]
     assert len(checks(visual_session)) == 5
+
+
+def guest_book(variant: str) -> dict[str, str]:
+    """A variant of the guest book, made from the fixture as its behavioral factory does."""
+    files = {path.name: path.read_text() for path in (BEHAVIORAL / "webapp").iterdir() if path.is_file()}
+    change = {
+        "working": ("", ""),
+        "partial": ("const store = postgres;", "const store = memory;"),
+        "broken": ("const port = 80;", "const port = 8080;"),
+    }[variant]
+    assert change[0] in files["server.js"]
+    return {**files, "server.js": files["server.js"].replace(*change)}
+
+
+@pytest.fixture
+def guest_book_session(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[Session]:
+    task = json.loads((BEHAVIORAL / "webapp-task.json").read_text())
+    task["check_weight"] = {"task-requirements": 1, "visual-v1": 1}
+    yield from open_session(tmp_path, monkeypatch, guest_book(request.param), task)
+
+
+SIGNED = """from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    ada, ben = browser.new_context().new_page(), browser.new_context().new_page()
+    ada.goto("http://localhost/")
+    print("secure", ada.evaluate("window.isSecureContext"))
+    ada.get_by_label("Name").fill("Ada")
+    ada.get_by_label("Message").fill("<b>hello</b>")
+    ada.get_by_role("button", name="Sign").click()
+    ben.goto("http://localhost/")
+    print("ben sees", ben.get_by_role("listitem").all_inner_texts())
+    ben.get_by_role("button", name="Sign").click()
+    print("refused", ben.get_by_role("alert").inner_text())
+    browser.close()
+"""
+LISTED = """from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    page = p.chromium.launch().new_page()
+    page.goto("http://localhost/")
+    print("after restart", page.get_by_role("listitem").all_inner_texts())
+"""
+YES = {
+    "structured_output": {
+        "answers": [{"id": q["id"], "answer": "yes", "observation": "seen"} for qs in rubric().values() for q in qs]
+    }
+}
+
+
+@pytest.mark.parametrize(
+    ("guest_book_session", "working"),
+    [("working", True), ("partial", False)],
+    indirect=["guest_book_session"],
+)
+def test_web_application_is_built_audited_and_tested_across_a_restart(
+    guest_book_session: Session, working: bool
+) -> None:
+    session = guest_book_session
+    verdicts = [
+        {"id": i, "verdict": "met", "reason": "seen", "evidence": "observed", "check_ids": ["step-6"]}
+        for i in range(1, 6)
+    ]
+    verdicts[4] |= {"verdict": "met" if working else "unmet", "check_ids": ["step-8"]}
+    model = FakeModel(
+        *[YES] * 5,
+        command(["timeout", "60", "python", "-"], SIGNED),
+        decision("app", argv=["restart"], purpose="Check that entries last"),
+        command(["timeout", "60", "python", "-"], LISTED),
+        decision("finish", requirements=verdicts),
+    )
+    assert session.evaluate(model) == 0
+    assert "status 200" in str(observation(session, 1)["stdout"])
+    audit = json.loads((session.report / "visual.json").read_text())["audit"]
+    assert audit["site"] == "http://localhost/" and audit["rendered"] is True and audit["defects"] == []
+    signed = str(observation(session, 6)["stdout"])
+    assert "secure True\nben sees ['Ada: <b>hello</b>']\nrefused Enter your name and a message.\n" == signed
+    entries = "['Ada: <b>hello</b>']" if working else "[]"
+    assert observation(session, 8)["stdout"] == f"after restart {entries}\n"
+    report = json.loads((session.report / "report.json").read_text())
+    assert report["categories"]["task-requirements"] == (1.0 if working else 0.8)
+
+
+@pytest.mark.parametrize("guest_book_session", ["broken"], indirect=True)
+def test_web_application_on_the_wrong_port_scores_zero_without_a_model_call(guest_book_session: Session) -> None:
+    model = FakeModel()
+    assert guest_book_session.evaluate(model) == 0
+    report = json.loads((guest_book_session.report / "report.json").read_text())
+    assert report["score"] == 0.0 and model.calls == []
+    reason = json.loads((guest_book_session.report / "review.json").read_text())["requirements"][0]["reason"]
+    assert "No HTML answer on port 80 within 90 seconds" in reason and "Guest book is ready" in reason

@@ -50,6 +50,7 @@ def repository(tmp_path: Path, plan: RoundPlan) -> RoundRepository:
         ("factory-request", JobRequest),
         ("judge-request", JobRequest),
         ("input-manifest", InputManifest),
+        ("input-manifest-web-app", InputManifest),
         ("stop", StopRequest),
         ("status", JobStatus),
         ("report", JudgeReport),

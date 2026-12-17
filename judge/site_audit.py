@@ -1,7 +1,8 @@
 #!/usr/local/bin/python3
-"""Render the submitted static site under pinned settings and print the scripted findings of visual-v1.
+"""Render the submitted site under pinned settings and print the scripted findings of visual-v1.
 
-Runs in the networkless application sandbox without arguments. Exit status 0 means the audit ran, whatever it
+Runs in the application sandbox: without arguments it serves and audits the project's static site, and with a URL
+it audits the web application that already answers there. Exit status 0 means the audit ran, whatever it
 found; any other status is a judge-side failure.
 """
 
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Protocol, cast
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Browser, Error, Page, sync_playwright
+from playwright.sync_api import Browser, Error, Page, Response, sync_playwright
 
 ROUTINE = "visual-v1"
 SUBMISSION = Path("/submission")
@@ -236,6 +237,12 @@ def isolated(page: Page) -> Run:
     return run
 
 
+def failed(response: Response) -> bool:
+    """A refused request; a script asking a web application who is signed in may be told that nobody is."""
+    asked = response.status == 401 and response.request.resource_type in ("fetch", "xhr")
+    return response.status >= 400 and not asked
+
+
 def open_view(
     browser: Browser, url: str, size: tuple[int, int], events: dict[str, list[str]], scale: float = 1
 ) -> tuple[Page, Run, int]:
@@ -252,7 +259,7 @@ def open_view(
     page = context.new_page()
     page.on("pageerror", lambda error: events["errors"].append(str(error)))
     page.on("requestfailed", lambda request: events["failed"].append(request.url))
-    page.on("response", lambda response: events["failed"].append(response.url) if response.status >= 400 else None)
+    page.on("response", lambda response: events["failed"].append(response.url) if failed(response) else None)
     status = 0
     try:
         response = page.goto(url, wait_until="load", timeout=15000)
@@ -286,21 +293,29 @@ def shoot(
 
 def relative(url: str, origin: str) -> str:
     """Same-site URLs as paths, so the report carries no port; every URL bounded."""
-    return ((urlsplit(url).path or "/") if url.startswith(origin) else url)[:200]
+    return ((urlsplit(url).path or "/") if urlsplit(url).netloc == urlsplit(origin).netloc else url)[:200]
 
 
-def audit() -> dict[str, object]:
-    """Produce the summary of one audit."""
-    summary: dict[str, object] = {"routine": ROUTINE, "site": None, "rendered": False, "defects": []}
+def audit(running: str | None = None) -> dict[str, object]:
+    """Produce the summary of one audit, of the project's static site or of a web application already running."""
+    summary: dict[str, object] = {"routine": ROUTINE, "site": running, "rendered": False, "defects": []}
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    if running is not None:
+        return visit(running, summary)
     root = site_root(SUBMISSION)
     if root is None:
         return summary
     summary["site"] = (root / "index.html").relative_to(SUBMISSION).as_posix()
-    OUTPUT.mkdir(parents=True, exist_ok=True)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(root)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    origin = f"http://127.0.0.1:{server.server_address[1]}"
-    url = origin + "/"
+    try:
+        return visit(f"http://127.0.0.1:{server.server_address[1]}/", summary)
+    finally:
+        server.shutdown()
+
+
+def visit(url: str, summary: dict[str, object]) -> dict[str, object]:
+    """Load the page at every viewport, measure it, save its screenshots and complete the summary."""
     axe = AXE.read_text()
     events: dict[str, list[str]] = {"errors": [], "failed": []}
     measured: dict[str, dict[str, object]] = {}
@@ -325,8 +340,7 @@ def audit() -> dict[str, object]:
             measured[label] = view
             page.context.close()
         browser.close()
-    server.shutdown()
-    failed = sorted({relative(u, origin) for u in events["failed"]} - {"/favicon.ico"})
+    requests = sorted({relative(u, url) for u in events["failed"]} - {"/favicon.ico"})
     primary = [measured[WIDE], measured[NARROW]]
     contrast: list[dict[str, float]] = []
     for view in primary:
@@ -336,7 +350,7 @@ def audit() -> dict[str, object]:
     blank = all(view["text_chars"] == 0 and view["candidates"] == 0 for view in primary)
     small_text, low_contrast = LIMITS["R4"], LIMITS["R5"]
     observed = {
-        "assets": bool(failed),
+        "assets": bool(requests),
         "overflow": any(view["overflow"] for view in measured.values()),
         "overlap": any(cast(int, view["overlaps"]) > 0 for view in primary),
         "small_text": any(cast(float, view["small_text_share"]) > small_text["max_share"] for view in primary),
@@ -351,8 +365,8 @@ def audit() -> dict[str, object]:
         rendered=not blank,
         blank=blank,
         page_errors=len(events["errors"]),
-        failed_requests=failed[:LISTED],
-        failed_request_count=len(failed),
+        failed_requests=requests[:LISTED],
+        failed_request_count=len(requests),
         overflow={label: view["overflow"] for label, view in sorted(measured.items())},
         overlaps={label: view["overlaps"] for label, view in sorted(measured.items()) if label != MID},
         small_text_share={label: view["small_text_share"] for label, view in sorted(measured.items()) if label != MID},
@@ -373,5 +387,5 @@ def audit() -> dict[str, object]:
 
 
 if __name__ == "__main__":
-    print(json.dumps(audit(), sort_keys=True))
+    print(json.dumps(audit(sys.argv[1] if len(sys.argv) > 1 else None), sort_keys=True))
     sys.exit(0)

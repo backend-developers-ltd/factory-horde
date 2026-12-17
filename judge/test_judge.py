@@ -1256,7 +1256,7 @@ def audit_runner(
             data = f"PNG of {command['id']}".encode()
             publish_image(channel, hashlib.sha256(data).hexdigest(), data)
             return screenshot_capture(command["id"], data)
-        if command.get("argv") == judge.AUDIT_ARGV:
+        if cast(list[str], command.get("argv"))[: len(judge.AUDIT_ARGV)] == judge.AUDIT_ARGV:
             return {**capture(command["id"]), "exit_code": exit_code, "stdout": json.dumps(audit)}
         return capture(command["id"])
 
@@ -2153,3 +2153,205 @@ def test_shared_site_check_note_appears_once_when_both_checks_enabled(directorie
     assert seen_instructions
     assert judge.VISUAL_NOTE in seen_instructions[0] and judge.WAYFINDING_NOTE in seen_instructions[0]
     assert seen_instructions[0].count(judge.SITE_CHECK_NOTE) == 1
+
+
+WEB_TASK = ["Saves a booking", "Other users see it"]
+RUNNING: dict[str, object] = {
+    "stdout": "GET / answered with status 200",
+    "app": {"action": "start", "state": "running"},
+}
+
+
+def web_app_policy(directories: Directories, **extra: object) -> None:
+    """Freeze a web application task."""
+    shutil.copy(FIXTURES / "input-manifest-web-app.json", directories[0] / "task.json")
+    (directories[1] / "Dockerfile").write_text("FROM scratch\n")
+    policy(directories[0], WEB_TASK, extra=extra)
+
+
+def web_app_runner(directories: Directories, *starts: dict[str, object]) -> FakeRunner:
+    """Answer the application's start, restart and logs with the given outcomes, and the audit as rendered."""
+    audits = audit_runner(directories, {**RENDERED, "site": judge.WEB_APP_URL})
+    answers_left = list(starts)
+
+    def run(command: dict[str, object]) -> dict[str, object]:
+        if "app" in command:
+            return {**capture(command["id"]), **answers_left.pop(0)}
+        return audits.respond(command)
+
+    return FakeRunner(audits.path, run)
+
+
+def app(action: str) -> dict[str, object]:
+    return decision("app", argv=[action])
+
+
+def both(verdict: str, *steps: str) -> dict[str, object]:
+    return decision(
+        "finish",
+        requirements=[{**HOURS, "id": i, "verdict": verdict, "check_ids": list(steps)} for i in (1, 2)],
+    )
+
+
+def test_web_application_is_started_before_the_agent_tests_it(directories: Directories) -> None:
+    web_app_policy(directories)
+    restarted = {**RUNNING, "app": {"action": "restart", "state": "running"}}
+    sandbox = web_app_runner(directories, RUNNING, restarted)
+    model = FakeModel(decision(), app("restart"), decision(), both("met", "step-2", "step-4"))
+    assert run_judge(directories, model, sandbox) == 0
+    sent = [request for request, _ in sandbox.requests]
+    assert sent[0] == {"id": "step-1", "app": "start", "observation": "Build the web application and run it"}
+    assert sent[2]["app"] == "restart" and [index for _, index in sandbox.requests] == [1, 2, 3, 4]
+    assert load(directories[2] / "report.json")["score"] == 1.0
+    instructions, data = model.calls[0]
+    assert judge.WEB_APP_RULES in instructions and judge.PROJECT_RULES not in instructions
+    assert judge.SITE_CHECK_NOTE in instructions and "# Web application evaluation" in instructions
+    assert "# Static website evaluation" not in instructions and "GET / answered with status 200" in data
+    schema = cast(dict[str, dict[str, dict[str, object]]], model.schemas[0])
+    assert schema["properties"]["kind"]["enum"] == ["command", "app", "view", "evidence", "finish"]
+
+
+def test_other_projects_keep_their_rules_and_actions(directories: Directories) -> None:
+    model = FakeModel(decision(), reply("met"))
+    assert run_judge(directories, model) == 0
+    instructions, _ = model.calls[0]
+    assert judge.PROJECT_RULES in instructions and judge.WEB_APP_RULES not in instructions
+    assert "# Web application evaluation" not in instructions and "{project_rules}" not in instructions
+    # The model call's own default, STEP_SCHEMA.
+    assert model.schemas[0] is None
+
+
+def test_visual_check_audits_the_running_web_application(directories: Directories) -> None:
+    web_app_policy(directories, check_weight=CHECKED)
+    sandbox = web_app_runner(directories, RUNNING)
+    model = FakeModel(*[answers() for _ in range(5)], decision(), both("met", "step-6"))
+    assert run_judge(directories, model, sandbox) == 0
+    assert sandbox.requests[1][0]["argv"] == [*judge.AUDIT_ARGV, "http://localhost/"]
+    assert [shot.step for shot in model.screenshots[0]] == ["step-3", "step-4", "step-5"]
+    assert verdicts(directories) == ["met"] * 6
+    assert judge.WEB_APP_VISUAL_NOTE in model.calls[5][0] and judge.VISUAL_NOTE not in model.calls[5][0]
+
+
+@pytest.mark.parametrize("state", ["build_failed", "not_answering"])
+def test_web_application_that_does_not_run_scores_zero_without_a_model_call(
+    directories: Directories, state: str
+) -> None:
+    web_app_policy(directories, check_weight=CHECKED)
+    log = "The build failed\n" + "noise\n" * 2000 + "error: no matching package\n"
+    failed: dict[str, object] = {"exit_code": 1, "stdout": log, "app": {"action": "start", "state": state}}
+    model = FakeModel()
+    assert run_judge(directories, model, web_app_runner(directories, failed)) == 0
+    report = load(directories[2] / "report.json")
+    assert report["score"] == 0.0 and report["failure"] is None
+    assert report["categories"] == {"task-requirements": 0.0, "visual-v1": 0.0}
+    assert verdicts(directories) == ["unmet"] * 6 and model.calls == []
+    reasons = {
+        item["reason"] for item in cast(list[dict[str, str]], load(directories[2] / "review.json")["requirements"])
+    }
+    (reason,) = reasons
+    assert reason.startswith("The web application did not run. The build failed\n")
+    assert reason.endswith("error: no matching package") and len(reason) <= judge.REASON_LIMIT
+    # A judge that stopped between its review and its report reaches the same result.
+    (directories[2] / "report.json").unlink()
+    assert run_judge(directories, model, web_app_runner(directories)) == 0
+    assert load(directories[2] / "report.json") == report
+
+
+def test_interrupted_web_application_review_is_concluded_from_the_retained_start(directories: Directories) -> None:
+    web_app_policy(directories)
+    failed: dict[str, object] = {
+        "exit_code": 1,
+        "stdout": "No HTML",
+        "app": {"action": "start", "state": "not_answering"},
+    }
+    assert run_judge(directories, FakeModel(), web_app_runner(directories, failed)) == 0
+    for name in ("report.json", "review.json", "execution.json"):
+        (directories[2] / name).unlink()
+    sandbox = web_app_runner(directories)
+    assert run_judge(directories, FakeModel(), sandbox) == 0
+    assert sandbox.requests == [] and load(directories[2] / "report.json")["score"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        ({"failure": "The package registries did not answer the image builder"}, "registries did not answer"),
+        (
+            {"timed_out": True, "budget_exhausted": True, "app": {"action": "start", "state": "unknown"}},
+            "sandbox budget ended before the web application ran",
+        ),
+        ({"app": {"action": "start", "state": "broken"}}, "Invalid web application capture"),
+        ({}, "Reply has no structured review"),
+    ],
+    ids=["host", "budget", "state", "no-state"],
+)
+def test_web_application_not_run_for_the_judges_own_reasons_is_unavailable(
+    directories: Directories, outcome: dict[str, object], reason: str
+) -> None:
+    web_app_policy(directories)
+    channel = directories[2].parent / "runner"
+    channel.mkdir()
+    request: dict[str, object] = {"id": "step-1", "app": "start", "observation": "Build the web application and run it"}
+    result = outcome if "failure" in outcome else {**capture("step-1"), **outcome}
+    (channel / "1.response.json").write_text(json.dumps({"command": request, "result": result}))
+    assert run_judge(directories, FakeModel(), RunnerChannel(channel)) == 75
+    failure = str(load(directories[2] / "report.json")["failure"])
+    assert failure.startswith("Review unavailable: ") and reason in failure
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        app("start"),
+        app("stop"),
+        decision("install", argv=["pypi", "requirements.txt"]),
+        decision("reject", purpose="cannot run"),
+    ],
+    ids=["start", "stop", "install", "reject"],
+)
+def test_web_application_decisions_are_asked_again(directories: Directories, refused: dict[str, object]) -> None:
+    web_app_policy(directories)
+    sandbox = web_app_runner(directories, RUNNING)
+    model = FakeModel(refused, decision(), both("unmet", "step-2"))
+    assert run_judge(directories, model, sandbox) == 0
+    assert len(sandbox.requests) == 2 and load(directories[2] / "report.json")["score"] == 0.0
+
+
+def test_app_action_is_only_for_web_applications(directories: Directories) -> None:
+    assert run_judge(directories, FakeModel(*[app("restart")] * judge.MODEL_ATTEMPTS)) == 75
+
+
+def test_unsafe_web_application_project_stays_an_invalid_submission(directories: Directories) -> None:
+    web_app_policy(directories)
+    (directories[1] / "link").symlink_to("/etc/passwd")
+    sandbox = web_app_runner(directories)
+    assert run_judge(directories, FakeModel(), sandbox) == 1
+    assert sandbox.requests == []
+    assert str(load(directories[2] / "report.json")["failure"]).startswith("Invalid submission: ")
+
+
+def test_unknown_app_type_in_the_manifest_is_refused(directories: Directories) -> None:
+    manifest = load(directories[0] / "task.json")
+    (directories[0] / "task.json").write_text(json.dumps({**manifest, "app_type": "mobile_app"}))
+    with pytest.raises(ValueError, match="manifest"):
+        judge.manifest_identity(directories[0])
+
+
+def test_validate_task_cli_knows_web_applications(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "task.json"
+    task: dict[str, object] = {
+        "specification": "Build a booking app.",
+        "requirements": ["Saves"],
+        "check_weight": CHECKED,
+    }
+
+    def validate(**fields: object) -> int:
+        path.write_text(json.dumps({**task, **fields}))
+        return judge.main(["--validate-task", str(path)])
+
+    assert validate(app_type=judge.WEB_APP) == 0
+    assert validate(app_type="static_website") == 1 and "app_type" in capsys.readouterr().err
+    goal = {"id": "hours", "goal": "Find the hours.", "expected_fact": "9 to 5", "topic_terms": ["hours"]}
+    goals: dict[str, object] = {"check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": [goal]}
+    assert validate(**goals) == 0
+    assert validate(app_type=judge.WEB_APP, **goals) == 1 and "static websites" in capsys.readouterr().err

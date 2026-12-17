@@ -16,6 +16,7 @@ from pydantic import UUID4, ConfigDict, Field, model_validator
 from validator.discovery import DiscoverySnapshot
 from validator.record_files import decode_record
 from validator.records import (
+    AppType,
     CohortMember,
     Deadlines,
     EvaluationPolicy,
@@ -92,6 +93,7 @@ class TaskDefinition(Record):
 
     model_config = ConfigDict(extra="allow", frozen=True, strict=True, revalidate_instances="always")
     specification: Annotated[str, Field(min_length=1, max_length=200_000)]
+    app_type: AppType | None = None
 
     @model_validator(mode="after")
     def _valid(self) -> Self:
@@ -223,6 +225,7 @@ class RoundCoordinator:
                                 filename=path.name,
                                 specification=task.specification,
                                 evaluation=task.policy(self.repository.judge_mode, self.judge_model),
+                                app_type=task.app_type,
                             )
                         )
                     specification, evaluation = tasks[0].specification, tasks[0].evaluation

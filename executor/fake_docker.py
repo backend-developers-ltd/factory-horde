@@ -32,9 +32,9 @@ home = Path(HOME)
 args = sys.argv[1:]
 if args[:1] == ["--config"]:
     args = args[2:]
-key = " ".join(args[:2]) if args[0] in ("container", "network") else args[0]
+key = " ".join(args[:2]) if args[0] in ("container", "network", "image") else args[0]
 ZERO = "0001-01-01T00:00:00Z"
-VALUELESS = ("--read-only", "--internal", "--force", "--all")
+VALUELESS = ("--read-only", "--internal", "--force", "--all", "--quiet", "--volumes")
 
 
 def stamp():
@@ -73,6 +73,7 @@ def run(state):
     if key == "info":
         return 0, "27.0.0", ""
     if key == "pull":
+        state["images"].append(args[-1])
         return 0, "", ""
     if key == "container inspect":
         _, container = find(state, args[2])
@@ -80,8 +81,12 @@ def run(state):
             return 1, "", "Error: No such container: " + args[2]
         return 0, json.dumps(container), ""
     if key == "ps":
-        filters = [value for name, value in options(args[1:])[0] if name == "--filter"]
+        pairs = options(args[1:])[0]
+        filters = [value for name, value in pairs if name == "--filter"]
         label = next(value[6:] for value in filters if value.startswith("label="))
+        if ("--quiet", "") in pairs:
+            label, value = label.split("=", 1)
+            return 0, "\\n".join(c["Id"] for c in containers.values() if c["Config"]["Labels"].get(label) == value), ""
         wanted = {value[7:] for value in filters if value.startswith("status=")}
         return 0, "\\n".join(
             container["Config"]["Labels"][label]
@@ -131,6 +136,24 @@ def run(state):
             code = 137 if signal_name == "KILL" else 143
             container["State"].update(Status="exited", Running=False, FinishedAt=stamp(), ExitCode=code)
         return 0, rest[0] if key == "kill" else "", ""
+    if key == "rm":
+        for reference in options(args[1:])[1]:
+            name, container = find(state, reference)
+            if container is None:
+                return missing(reference)
+            del containers[name]
+            for network in networks.values():
+                network["Containers"].pop(container["Id"], None)
+        return 0, "", ""
+    if key == "logs":
+        _, container = find(state, args[-1])
+        return missing(args[-1]) if container is None else (0, "log of " + args[-1], "")
+    if key in ("image inspect", "image rm"):
+        if args[-1] not in state["images"]:
+            return 1, "", "Error response from daemon: No such image: " + args[-1]
+        if key == "image rm":
+            state["images"].remove(args[-1])
+        return 0, args[-1], ""
     if key == "container prune":
         filters = [value for name, value in options(args[2:])[0] if name == "--filter"]
         label = next(value[6:] for value in filters if value.startswith("label="))
@@ -213,6 +236,7 @@ EMPTY: dict[str, Any] = {
     "calls": [],
     "containers": {},
     "networks": {},
+    "images": [],
     "failures": {},
     "interrupted": [],
     "offline": False,
@@ -353,6 +377,20 @@ class Daemon:
                 },
                 "NetworkSettings": {"Networks": {"none": {}}},
             }
+
+    def image(self, reference: str) -> None:
+        """An image that the daemon already has."""
+        with self.state() as state:
+            state["images"].append(reference)
+
+    def images(self) -> list[str]:
+        with self.state() as state:
+            return list(state["images"])
+
+    def names(self, kind: str) -> list[str]:
+        """The names of all "containers" or "networks"."""
+        with self.state() as state:
+            return sorted(state[kind])
 
     def network(self, name: str, *, proxy: str | None = None) -> None:
         """A Compose network, optionally with its proxy service's container connected."""

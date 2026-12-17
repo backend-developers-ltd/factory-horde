@@ -394,7 +394,8 @@ services:
             ThreadingHTTPServer(("", 9102), Handler).serve_forever()
 
   registry-proxy:
-    # Forward proxy for judge dependency installation; tunnels only to approved package registries.
+    # Forward proxy for judge dependency installation and web application builds; tunnels only to approved
+    # package registries. It cannot see inside the tunnels, so a build can also upload to them.
     # ubuntu/squid:6.10-24.10_beta
     image: docker.io/ubuntu/squid@sha256:c9f5212b147a766529c7b026e2bebed37b998d33d0066b658596af5eba7cc65c
     platform: linux/amd64
@@ -419,6 +420,9 @@ services:
         max_filedescriptors 4096
         pinger_enable off
         acl registries dstdomain pypi.org files.pythonhosted.org registry.npmjs.org
+        # Docker Hub's API, tokens and layers, as its allowlist documentation names them.
+        acl registries dstdomain registry-1.docker.io auth.docker.io
+        acl registries dstdomain production.cloudfront.docker.com production.cloudflare.docker.com
         acl SSL_ports port 443
         acl CONNECT method CONNECT
         http_access deny !SSL_ports
