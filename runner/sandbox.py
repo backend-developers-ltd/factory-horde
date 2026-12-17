@@ -12,6 +12,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import IO, cast
 
+from . import apps
 from .log import log
 
 HERE = Path(__file__).resolve().parent
@@ -39,6 +40,8 @@ PROXY_REMOVAL_SECONDS = 2.0
 PROXY_CALL_SECONDS = 60
 # How often a running workload is checked for its end while waiting for stop.
 WATCH_SECONDS = 0.1
+# Postgres and Redis of a full-stack build, db and cache of apps.FOLDER's compose.yaml, at their addresses.
+SERVICE_ADDRESSES = ("DATABASE_URL=postgres://app:app@db:5432/app", "REDIS_URL=redis://cache:6379")
 
 
 @dataclass(frozen=True)
@@ -136,14 +139,21 @@ def docker_environment() -> dict[str, str]:
     }
 
 
-def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subprocess.CompletedProcess[str]:
-    """Run one Docker CLI command and capture its text output.
+def docker(
+    *arguments: str, check: bool = True, timeout: float = 600, variables: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run one Docker CLI command, with variables added to its environment, and capture its text output.
 
     Raises:
         DockerError: The command failed and check is set.
     """
     result = subprocess.run(
-        ["docker", *arguments], capture_output=True, text=True, timeout=timeout, check=False, env=docker_environment()
+        ["docker", *arguments],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env=docker_environment() | (variables or {}),
     )
     if check and result.returncode != 0:
         raise DockerError(f"docker {arguments[0]} failed: {(result.stderr or result.stdout).strip()[:500]}")
@@ -350,8 +360,10 @@ class Sandbox:
         stop: threading.Event | None = None,
         api_key: str | None = None,
         stocks: bool = False,
+        services: bool = False,
     ) -> tuple[int, bool]:
-        """Run one container of the image image_id to its end, keeping its output in log_path.
+        """Run one container of the image image_id to its end, keeping its output in log_path. With services set (a
+        full-stack build) Postgres and Redis run next to it, see _run_behind.
 
         With an api_key, a customer's Claude Console API key or OpenRouter API key, or with stocks set (a build)
         while the runner has a stock key, the workload gets a proxy of its own, `<name>-proxy`, which is removed when
@@ -371,14 +383,14 @@ class Sandbox:
         stop = stop or threading.Event()
         keys = self._stocks if stocks else {}
         if api_key is None and not keys:
-            return self._run_behind(self.proxy, name, image_id, entrypoint, mounts, log_path, ends, stop)
+            return self._run_behind(self.proxy, name, image_id, entrypoint, mounts, log_path, ends, stop, services)
         kind = RUNNER_PROXY if api_key is None else proxy_kind(api_key)
         secret = os.environ.get(RUNNER_PROXY.variable, "") if api_key is None else api_key
         proxy = Proxy(f"{name}-proxy", kind, self.label, self.egress, self.reader_type, keys)
         try:
             if not proxy.start(secret, ends, stop):
                 return -1, not stop.is_set()
-            return self._run_behind(proxy.name, name, image_id, entrypoint, mounts, log_path, ends, stop)
+            return self._run_behind(proxy.name, name, image_id, entrypoint, mounts, log_path, ends, stop, services)
         finally:
             self._remove_proxy(proxy, ends, stop.is_set())
 
@@ -392,21 +404,29 @@ class Sandbox:
         log_path: Path,
         ends: float,
         stop: threading.Event,
+        services: bool,
     ) -> tuple[int, bool]:
         """The rest of run, once the workload's proxy runs. stop is only read, so the caller can still tell a
-        cancelled run from one that ended.
+        cancelled run from one that ended. With services, db and cache start on the workload's network within the
+        run's time and are removed with their data however the run ends.
 
         Raises:
-            DockerError: The workload's network could not be created.
+            DockerError: The workload's network could not be created, or the services could not start.
         """
         network = self._open_network(name, proxy)
         try:
+            left = ends - time.monotonic()
+            if services and left > 0 and not stop.is_set():
+                try:
+                    self._compose(name, network, "up", "--detach", "--wait", "db", "cache", timeout=left)
+                except subprocess.TimeoutExpired:
+                    pass  # the time is up: the check below ends the run
             # Checked last thing before the container starts: once stop is set, nothing starts.
             if stop.is_set():
                 return -1, False
             if time.monotonic() >= ends:
                 return -1, True
-            command = self._command(name, image_id, network, entrypoint, mounts)
+            command = self._command(name, image_id, network, entrypoint, mounts, services)
             timed_out = False
             with (
                 log_path.open("wb") as output,
@@ -426,11 +446,30 @@ class Sandbox:
                         pass
             code = process.returncode
         finally:
-            self._close_network(network, proxy)
+            try:
+                if services:
+                    self._compose(name, network, "down", "--volumes", check=False)
+            finally:
+                self._close_network(network, proxy)
         return code, timed_out
 
-    def _command(self, name: str, image_id: str, network: str, entrypoint: str, mounts: dict[str, Path]) -> list[str]:
-        """The flags of executor/executor.py, with Refinery's resource settings."""
+    def _compose(self, workload: str, network: str, *arguments: str, check: bool = True, timeout: float = 600) -> None:
+        """One `docker compose` command on the workload's db and cache, a Compose project named like the workload.
+
+        Raises:
+            DockerError: The command failed and check is set.
+        """
+        files = ("--file", str(apps.FOLDER / "compose.yaml"), "--file", str(apps.FOLDER / "services.yaml"))
+        variables = {"BUILD_NETWORK": network, "RUNNER_OWNER": self.owner}
+        docker(
+            "compose", "--project-name", workload, *files, *arguments, check=check, timeout=timeout, variables=variables
+        )
+
+    def _command(
+        self, name: str, image_id: str, network: str, entrypoint: str, mounts: dict[str, Path], services: bool
+    ) -> list[str]:
+        """The flags of executor/executor.py, with Refinery's resource settings, and the addresses of db and cache
+        with services."""
         command = ["docker", "run", "--rm", "--name", name, "--label", self.label, "--platform", "linux/amd64"]
         command += ["--network", network, "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g"]
         command += [
@@ -444,6 +483,8 @@ class Sandbox:
         command += ["--memory", "2g", "--cpus", "1", "--pids-limit", "512"]
         command += ["--env", "ANTHROPIC_BASE_URL=http://inference-proxy:8080"]
         command += ["--env", "CLAUDE_CODE_OAUTH_TOKEN=inference-proxy", "--entrypoint", entrypoint]
+        for address in SERVICE_ADDRESSES if services else ():
+            command += ["--env", address]
         for target, source in mounts.items():
             readonly = ",readonly" if target == "/input" else ""
             command += ["--mount", f"type=bind,src={source},dst={target}{readonly}"]

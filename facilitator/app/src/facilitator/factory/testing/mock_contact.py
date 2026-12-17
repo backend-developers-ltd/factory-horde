@@ -36,6 +36,7 @@ class StartBuildCall:
     specification: str
     credentials: BuildCredentials
     factory: Factory | None
+    app_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -130,9 +131,14 @@ class MockFactoryContact(FactoryContact):
             raise self.forget_conversation_errors.pop(0)
 
     def start_build(
-        self, build_id: BuildId, specification: str, credentials: BuildCredentials, factory: Factory | None
+        self,
+        build_id: BuildId,
+        specification: str,
+        credentials: BuildCredentials,
+        factory: Factory | None,
+        app_type: str | None = None,
     ) -> None:
-        self.calls.append(StartBuildCall(build_id, specification, credentials, factory))
+        self.calls.append(StartBuildCall(build_id, specification, credentials, factory, app_type))
         if self.start_build_error is not None:
             raise self.start_build_error
         self.build_states.setdefault(build_id, WAITING)

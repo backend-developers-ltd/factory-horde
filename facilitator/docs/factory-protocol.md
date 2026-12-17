@@ -55,7 +55,7 @@ read, the times are used as the runner sent them. `runner_clock_offset` in `tran
 | `next_interview_reply` | `POST /conversations/{project id}/turns`, then `GET /conversations/{project id}/turns/latest` until the turn ends |
 | `forget_conversation` | `DELETE /conversations/{project id}` |
 | `prepare_factory` | `POST /factories` with `{"image"}` |
-| `start_build` | `PUT /builds/{build id}` with `{"specification", "api_key", "factory"}` |
+| `start_build` | `PUT /builds/{build id}` with `{"specification", "api_key", "factory", "app_type"}` |
 | `start_change` | `PUT /builds/{build id}` with `{"change", "base", "api_key", "factory"}` |
 | `get_build_status` | `GET /builds/{build id}` |
 | `download_build_archive` | `GET /builds/{build id}/artifact` |
@@ -313,12 +313,15 @@ conversations stay on the runner.
 ### Starting a build
 
 ```json
-{"specification": "# Bakery website\n…", "api_key": "sk-…"}
+{"specification": "# Bakery website\n…", "api_key": "sk-…", "app_type": "static_website"}
 ```
 
 A build that [names its factory](#naming-the-factory) also carries `factory`; the runner runs that factory and
 reports it in the build's status.
 
+- `app_type` is the build's, from the brief: `static_website` or `full_stack_web_app`. The runner passes it on in
+  the factory's `task.json`; for a full-stack app it runs Postgres and Redis next to the factory, checks the
+  project and delivers a zip with `compose.yaml` and the project in `app/` (`runner/README.md`).
 - The specification is the accepted proposal's, followed by `## Additional details from the customer` and the
   brief changes recorded after a refusal, if any.
 - `api_key` is the key that pays for the build, an OpenRouter API key, such as `sk-or-v1-…`, or an Anthropic API
@@ -351,10 +354,10 @@ runner's message, the key the request carried and anything else that looks like 
 ### Starting a change
 
 `start_change` sends the customer's request as `change` and the build ID of the project's newest version as `base`,
-with `api_key` and `factory` as for a build; the change is recorded, settled and synced like a build. A 404
-(`this factory does not change projects`) is `FactoryNoChangesError`: nothing was started, the record is removed and
-the user reads "The factory in use right now can't change an existing project, so nothing was started. Check back
-later." Other answers read as for a build.
+with `api_key` and `factory` as for a build, but no `app_type`: the runner takes the base's. The change is recorded,
+settled and synced like a build. A 404 (`this factory does not change projects`) is `FactoryNoChangesError`: nothing
+was started, the record is removed and the user reads "The factory in use right now can't change an existing
+project, so nothing was started. Check back later." Other answers read as for a build.
 
 ### Build status
 

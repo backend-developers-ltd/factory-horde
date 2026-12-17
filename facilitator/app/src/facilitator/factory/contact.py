@@ -30,10 +30,15 @@ class FactoryContact(ABC):
 
     @abstractmethod
     def start_build(
-        self, build_id: BuildId, specification: str, credentials: BuildCredentials, factory: Factory | None
+        self,
+        build_id: BuildId,
+        specification: str,
+        credentials: BuildCredentials,
+        factory: Factory | None,
+        app_type: str | None = None,
     ) -> None:
-        """Start building the specification on `factory`, or on the runner's default factory with None; repeating
-        the call for the same build ID starts nothing new."""
+        """Start building the specification on `factory`, or on the runner's default factory with None, as an
+        `app_type` application when given; repeating the call for the same build ID starts nothing new."""
 
     @abstractmethod
     def start_change(

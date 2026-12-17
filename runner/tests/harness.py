@@ -58,6 +58,7 @@ QUESTION = {
 # also in its arguments or environment, in proxy-<name>.json. Then it
 # waits for the file `ready_hold` if the plan names one, says it is ready unless the plan stalls it, and runs until
 # the container is removed. Removing a proxy takes `rm_seconds` and fails the plan's `rm_failures` first times.
+# `docker compose ... up` fails while FAKE_DOCKER_DIR holds the file compose-up-fails.
 FAKE_DOCKER = f"""#!{sys.executable}
 import hashlib, json, os, sys, time
 from pathlib import Path
@@ -138,6 +139,8 @@ elif args[0] == "start":
         print({PROXY_READY!r}, flush=True)
     while container.exists():
         time.sleep(0.05)
+elif args[0] == "compose" and "up" in args and (home / "compose-up-fails").exists():
+    sys.exit("dependency failed to start: container db is unhealthy")
 elif args[0] == "run":
     name = args[args.index("--name") + 1]
     interview = args[args.index("--entrypoint") + 1].endswith("interview")
