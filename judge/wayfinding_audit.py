@@ -715,6 +715,9 @@ def audit(
             seen_menu_toggles: set[str] = set()
             second_pass = False
             second_pass_presses = 0
+            # Second-pass presses by the page they start from, which take turns so that one page's toggles do not
+            # use up the presses another page needs.
+            page_presses: Counter[str] = Counter()
             stop: str | None = None
 
             def limit_reached() -> str | None:
@@ -772,6 +775,7 @@ def audit(
 
                 if second_pass:
                     second_pass_presses += 1
+                    page_presses[str(st["anchor_url"])] += 1
                 try:
                     if not restore_state(page, st):
                         return False
@@ -872,9 +876,14 @@ def audit(
                 elif deferred:
                     # A second pass for answers behind two controls that were both there from the start, such as
                     # a choice and an "Apply" button. Its own bound is no sign of a task too large for the crawl.
-                    sid, ctrl, key = deferred.popleft()
-                    if not sooner(cast(int, states[sid]["depth"])):
+                    deferred = deque(entry for entry in deferred if sooner(cast(int, states[entry[0]]["depth"])))
+                    if not deferred:
                         continue
+                    # The page with the fewest presses goes next, each in the order its controls were skipped.
+                    anchors = [str(states[entry[0]]["anchor_url"]) for entry in deferred]
+                    pick = min(range(len(deferred)), key=lambda i: page_presses[anchors[i]])
+                    sid, ctrl, key = deferred[pick]
+                    del deferred[pick]
                     second_pass = True
                     stop = limit_reached()
                     if stop is None:

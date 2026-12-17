@@ -121,4 +121,4 @@ Found in review of the implementation and not resolved yet:
 
 - Transparent text, text in a transparent child element and text under an opaque cover count as visible ([#64](https://github.com/backend-developers-ltd/factory-horde/issues/64)).
 - A cart no longer grows without end ([#65](https://github.com/backend-developers-ltd/factory-horde/issues/65)), but each "Add to cart" still adds states, and controls below the fold under a dialog that covers the page are still listed and each costs a two-second failed click. A shop of 16 products whose "Added" dialog covers the page still reaches the time limit.
-- A goal behind two controls that were both there from the start, such as a choice and an "Apply" button, is found only by the second pass, which stops after 40 presses; on a shop with a cart these presses go first to the cart's own skipped buttons.
+- A goal behind two controls that were both there from the start, such as a choice and an "Apply" button, is found only by the second pass, which stops after 40 presses; pages take turns in it, but on the same page as a cart these presses can go first to the cart's own skipped buttons.

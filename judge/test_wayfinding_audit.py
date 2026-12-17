@@ -1013,3 +1013,28 @@ draw(0);
     }
     summary = capture(IMAGE, site, tmp_path / "out", [goal])
     assert summary["broken_link_count"] == 1 and summary["crawl_limit"] is None
+
+
+@browser
+def test_an_accordion_on_another_page_leaves_the_second_pass_to_an_apply_button(tmp_path: Path) -> None:
+    # Opening the questions two at a time would take every press of the second pass before the shop had its turn.
+    questions = "".join(f"<details><summary>Question {chr(65 + i)}</summary><p>Answer</p></details>" for i in range(8))
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>Acme</h1><a href='shop.html'>Shop</a>{questions}")
+    (site / "shop.html").write_text("""<!doctype html><h1>Find a tent</h1>
+<button onclick="pick('winter')">Winter</button><button onclick="pick('summer')">Summer</button>
+<button onclick="apply()">Apply</button><p id=sel></p><div id=out></div><script>
+let season = null;
+const pick = s => { season = s; sel.textContent = `Chosen season: ${s}`; };
+const apply = () => { out.textContent = season ? `The ${season} tent weighs 2.4 kg.` : 'Choose a season first.'; };
+</script>""")
+    goal: dict[str, object] = {
+        "id": "tent",
+        "goal": "Find the tent.",
+        "expected_fact": "weighs 2.4 kg",
+        "topic_terms": ["tent"],
+    }
+    summary = capture(IMAGE, site, tmp_path / "out", [goal])
+    outcome = cast(list[dict[str, object]], summary["goal_outcomes"])[0]
+    assert outcome["min_depth"] == 3 and summary["crawl_limit"] is None
