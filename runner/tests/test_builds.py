@@ -34,9 +34,11 @@ class BuildTests(RunnerCase):
         self.assertEqual(status, 200)
         with zipfile.ZipFile(BytesIO(data)) as archive:
             self.assertEqual(archive.read("index.html"), b"<h1>Bakery</h1>")
-            self.assertIn("assets/style.css", archive.namelist())
+            self.assertEqual(sorted(archive.namelist()), ["assets/", "assets/style.css", "index.html"])
         task = json.loads((self.root / "data" / "builds" / build_id / "input" / "task.json").read_text())
         self.assertEqual((task["factory_job_id"], task["miner_hotkey"]), (build_id, "5Fminer"))
+        self.assertNotIn("app_type", task)
+        self.assertNotIn("compose", [call[0] for call in self.calls()])
 
     def test_repeated_put_starts_no_second_build_and_another_specification_conflicts(self):
         self.start()

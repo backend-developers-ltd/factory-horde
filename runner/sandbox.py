@@ -3,6 +3,7 @@
 import math
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -12,6 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import IO, cast
 
+from . import apps
 from .log import log
 
 HERE = Path(__file__).resolve().parent
@@ -39,6 +41,15 @@ PROXY_REMOVAL_SECONDS = 2.0
 PROXY_CALL_SECONDS = 60
 # How often a running workload is checked for its end while waiting for stop.
 WATCH_SECONDS = 0.1
+# What the factory of a full-stack build gets from the services of apps.FOLDER's services.yaml: Postgres, Redis, and
+# PyPI and npm through registry-proxy, which pip and npm use without flags.
+SERVICE_ADDRESSES = (
+    "DATABASE_URL=postgres://app:app@db:5432/app",
+    "REDIS_URL=redis://cache:6379",
+    "PIP_PROXY=http://registry-proxy:3128",
+    "npm_config_https_proxy=http://registry-proxy:3128",
+)
+SERVICES = ("db", "cache", "registry-proxy")
 
 
 @dataclass(frozen=True)
@@ -350,8 +361,10 @@ class Sandbox:
         stop: threading.Event | None = None,
         api_key: str | None = None,
         stocks: bool = False,
+        services: bool = False,
     ) -> tuple[int, bool]:
-        """Run one container of the image image_id to its end, keeping its output in log_path.
+        """Run one container of the image image_id to its end, keeping its output in log_path. With services set (a
+        full-stack build) Postgres and Redis run next to it, see _run_behind.
 
         With an api_key, a customer's Claude Console API key or OpenRouter API key, or with stocks set (a build)
         while the runner has a stock key, the workload gets a proxy of its own, `<name>-proxy`, which is removed when
@@ -371,14 +384,14 @@ class Sandbox:
         stop = stop or threading.Event()
         keys = self._stocks if stocks else {}
         if api_key is None and not keys:
-            return self._run_behind(self.proxy, name, image_id, entrypoint, mounts, log_path, ends, stop)
+            return self._run_behind(self.proxy, name, image_id, entrypoint, mounts, log_path, ends, stop, services)
         kind = RUNNER_PROXY if api_key is None else proxy_kind(api_key)
         secret = os.environ.get(RUNNER_PROXY.variable, "") if api_key is None else api_key
         proxy = Proxy(f"{name}-proxy", kind, self.label, self.egress, self.reader_type, keys)
         try:
             if not proxy.start(secret, ends, stop):
                 return -1, not stop.is_set()
-            return self._run_behind(proxy.name, name, image_id, entrypoint, mounts, log_path, ends, stop)
+            return self._run_behind(proxy.name, name, image_id, entrypoint, mounts, log_path, ends, stop, services)
         finally:
             self._remove_proxy(proxy, ends, stop.is_set())
 
@@ -392,21 +405,25 @@ class Sandbox:
         log_path: Path,
         ends: float,
         stop: threading.Event,
+        services: bool,
     ) -> tuple[int, bool]:
         """The rest of run, once the workload's proxy runs. stop is only read, so the caller can still tell a
-        cancelled run from one that ended.
+        cancelled run from one that ended. With services, db, cache and registry-proxy start on the workload's
+        network within the run's time and are removed with their data however the run ends.
 
         Raises:
-            DockerError: The workload's network could not be created.
+            DockerError: The workload's network could not be created, or the services could not start.
         """
         network = self._open_network(name, proxy)
         try:
+            if services:
+                self._start_services(name, network, ends, stop)
             # Checked last thing before the container starts: once stop is set, nothing starts.
             if stop.is_set():
                 return -1, False
             if time.monotonic() >= ends:
                 return -1, True
-            command = self._command(name, image_id, network, entrypoint, mounts)
+            command = self._command(name, image_id, network, entrypoint, mounts, services)
             timed_out = False
             with (
                 log_path.open("wb") as output,
@@ -426,11 +443,81 @@ class Sandbox:
                         pass
             code = process.returncode
         finally:
-            self._close_network(network, proxy)
+            if services:
+                self._remove_services(name, network, proxy, ends)
+            else:
+                self._close_network(network, proxy)
         return code, timed_out
 
-    def _command(self, name: str, image_id: str, network: str, entrypoint: str, mounts: dict[str, Path]) -> list[str]:
-        """The flags of executor/executor.py, with Refinery's resource settings."""
+    def _compose(self, workload: str, network: str, *arguments: str) -> tuple[list[str], dict[str, str]]:
+        """A `docker compose` command on the workload's services, a Compose project named like the workload, and its
+        environment."""
+        files = ("--file", str(apps.FOLDER / "compose.yaml"), "--file", str(apps.FOLDER / "services.yaml"))
+        variables = {"BUILD_NETWORK": network, "EGRESS_NETWORK": self.egress, "RUNNER_OWNER": self.owner}
+        command = ["docker", "compose", "--project-name", workload, *files, *arguments]
+        return command, docker_environment() | variables
+
+    def _start_services(self, workload: str, network: str, ends: float, stop: threading.Event) -> None:
+        """Start db, cache and registry-proxy and wait until they are healthy. Once ends passes or stop is set, the
+        wait ends at once, as a running workload's does; what was created is left to _remove_services.
+
+        Raises:
+            DockerError: They could not start.
+        """
+        command, environment = self._compose(workload, network, "up", "--detach", "--wait", *SERVICES)
+        # A session of its own: killing it also kills the Compose plugin that the Docker CLI runs.
+        with subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=environment,
+            start_new_session=True,
+        ) as process:
+            while True:
+                try:
+                    output = process.communicate(timeout=WATCH_SECONDS)[0]
+                    break
+                except subprocess.TimeoutExpired:
+                    if stop.is_set() or time.monotonic() >= ends:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.communicate()
+                        return
+        if process.returncode != 0:
+            raise DockerError(f"docker compose failed: {output.strip()[:500]}")
+
+    def _remove_services(self, workload: str, network: str, proxy: str, ends: float) -> None:
+        """Remove the workload's services with their data, then its network. An attempt that does not confirm them
+        removed within the run's time and PROXY_CALL_SECONDS leaves them to a background thread, which tries again
+        every removal_seconds, as a workload's proxy is removed, so the run holds nothing past its time."""
+        if self._services_removed(workload, network, min(PROXY_CALL_SECONDS, ends - time.monotonic())):
+            self._close_network(network, proxy)
+            return
+        threading.Thread(target=self._keep_removing_services, args=(workload, network, proxy), daemon=True).start()
+
+    def _keep_removing_services(self, workload: str, network: str, proxy: str) -> None:
+        while not self._services_removed(workload, network, PROXY_CALL_SECONDS):
+            time.sleep(self.removal_seconds)
+        self._close_network(network, proxy)
+
+    def _services_removed(self, workload: str, network: str, timeout: float) -> bool:
+        """One `docker compose down --volumes` of the workload's services within timeout; True once it succeeds."""
+        command, environment = self._compose(workload, network, "down", "--volumes")
+        try:
+            if timeout > 0:
+                removed = subprocess.run(command, capture_output=True, timeout=timeout, check=False, env=environment)
+                if removed.returncode == 0:
+                    return True
+        except subprocess.TimeoutExpired, OSError:
+            pass
+        log("services_not_removed", project=workload)
+        return False
+
+    def _command(
+        self, name: str, image_id: str, network: str, entrypoint: str, mounts: dict[str, Path], services: bool
+    ) -> list[str]:
+        """The flags of executor/executor.py, with Refinery's resource settings, and the addresses of the services
+        with services."""
         command = ["docker", "run", "--rm", "--name", name, "--label", self.label, "--platform", "linux/amd64"]
         command += ["--network", network, "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g"]
         command += [
@@ -444,6 +531,8 @@ class Sandbox:
         command += ["--memory", "2g", "--cpus", "1", "--pids-limit", "512"]
         command += ["--env", "ANTHROPIC_BASE_URL=http://inference-proxy:8080"]
         command += ["--env", "CLAUDE_CODE_OAUTH_TOKEN=inference-proxy", "--entrypoint", entrypoint]
+        for address in SERVICE_ADDRESSES if services else ():
+            command += ["--env", address]
         for target, source in mounts.items():
             readonly = ",readonly" if target == "/input" else ""
             command += ["--mount", f"type=bind,src={source},dst={target}{readonly}"]

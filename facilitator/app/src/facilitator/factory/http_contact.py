@@ -128,14 +128,19 @@ class HttpFactoryContact(FactoryContact):
                     require_success(response)
 
     def start_build(
-        self, build_id: BuildId, specification: str, credentials: BuildCredentials, factory: Factory | None
+        self,
+        build_id: BuildId,
+        specification: str,
+        credentials: BuildCredentials,
+        factory: Factory | None,
+        app_type: str | None = None,
     ) -> None:
         with _observe(Operation.START_BUILD):
             response = self._transport.send(
                 "PUT",
                 f"/builds/{build_id}",
                 self._timeouts.start_build,
-                json=encode_build_request(specification, credentials.api_key.secret, factory),
+                json=encode_build_request(specification, credentials.api_key.secret, factory, app_type),
             )
             require_success(response)
 

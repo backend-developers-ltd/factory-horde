@@ -90,8 +90,13 @@ def encode_turn(turn: InterviewTurn) -> dict[str, Any]:
     return _with_factory(document, turn.factory)
 
 
-def encode_build_request(specification: str, api_key: str, factory: Factory | None) -> dict[str, Any]:
-    return _with_factory({"specification": specification, "api_key": api_key}, factory)
+def encode_build_request(
+    specification: str, api_key: str, factory: Factory | None, app_type: str | None = None
+) -> dict[str, Any]:
+    document = {"specification": specification, "api_key": api_key}
+    if app_type is not None:
+        document["app_type"] = app_type
+    return _with_factory(document, factory)
 
 
 def encode_change_request(request: str, base_id: str, api_key: str, factory: Factory | None) -> dict[str, Any]:

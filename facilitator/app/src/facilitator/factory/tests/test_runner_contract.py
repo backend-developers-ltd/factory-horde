@@ -550,7 +550,7 @@ def test_a_build_reports_its_progress_and_deadline_and_delivers_its_archive(cont
 
 
 def test_a_change_runs_the_change_command_on_the_project_of_a_completed_build(contact, real_runner, fake_docker):
-    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS, None)
+    contact.start_build(BUILD, SPECIFICATION, CREDENTIALS, None, "static_website")
     wait_for(lambda: contact.get_build_status(BUILD).status == RunnerBuildStatus.COMPLETED)
     fake_docker.plan_build(files={"/output/index.html": "<h1>Navy bakery</h1>"})
 
@@ -563,6 +563,7 @@ def test_a_change_runs_the_change_command_on_the_project_of_a_completed_build(co
     change = {"version": 1, "request": "Make it navy", "earlier_requests": []}
     assert json.loads((given / "change.json").read_text()) == change
     assert (given / "project" / "index.html").read_text() == "<h1>Bakery</h1>"
+    assert json.loads((given / "task.json").read_text())["app_type"] == "static_website"
     calls = [json.loads(line) for line in (fake_docker.directory / "calls.jsonl").read_text().splitlines()]
     run = [call for call in calls if call[0] == "run" and "--entrypoint" in call][-1]
     assert run[run.index("--entrypoint") + 1] == "/usr/local/bin/factory-horde-change"

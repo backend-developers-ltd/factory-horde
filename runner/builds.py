@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO, cast
 
-from . import files
+from . import apps, files
 from .factories import NO_DEFAULT_ERROR, BadFactory, Factories, Factory, NotPrepared, named_factory
 from .log import log
 from .sandbox import CHANGE, FACTORY, SUBSCRIPTION_TOKEN_PREFIX, Sandbox, key_kind
@@ -42,6 +42,7 @@ CHANGE_ERROR = "change must be a non-empty string"
 BASE_ERROR = "base must be the id of a build, a canonical UUID"
 BASE_UNAVAILABLE = "the base build is not available"
 NO_CHANGE = "this factory does not change projects"
+APP_TYPE_ERROR = f"app_type must be one of {', '.join(apps.APP_TYPES)}"
 # change.json is part of the change contract.
 CHANGE_VERSION = 1
 
@@ -111,11 +112,13 @@ def progress_text(line: bytes) -> str | None:
     return text.strip()[:PROGRESS_TEXT]
 
 
-def deliver(output: Path, artifact: Path) -> None:
-    """Zip the project the factory left in output.
+def deliver(output: Path, artifact: Path, app_name: str | None = None) -> None:
+    """Zip the project the factory left in output. A full-stack app, one with an app_name, must have a Dockerfile and
+    goes into app/, next to its compose.yaml and a copy of its README.md.
 
     Raises:
-        ProjectRejected: The project is empty or holds something other than plain files and folders.
+        ProjectRejected: The project is empty, holds something other than plain files and folders, or is a full-stack
+            app without a Dockerfile.
     """
     files.unlock(output)
     try:
@@ -124,8 +127,15 @@ def deliver(output: Path, artifact: Path) -> None:
         raise ProjectRejected(str(error)) from None
     if not any(stat.S_ISREG(info.st_mode) for _, info in entries):
         raise ProjectRejected("the factory left no project in /output")
+    top: dict[str, bytes] = {}
+    if app_name is not None:
+        if not (output / "Dockerfile").is_file():
+            raise ProjectRejected("it has no Dockerfile")
+        top["compose.yaml"] = apps.compose(app_name).encode()
+        if (output / "README.md").is_file():
+            top["README.md"] = (output / "README.md").read_bytes()
     try:
-        files.zip_entries(output, entries, artifact)
+        files.zip_entries(output, entries, artifact, "" if app_name is None else "app/", top)
     except OSError as error:
         raise ProjectRejected(f"it could not be packed: {error}") from error
 
@@ -150,6 +160,9 @@ class Build:
     # specification_sha256.
     base: str | None = None
     change_sha256: str | None = None
+    # A full-stack app's name, app- and the start of its first build's id, which every change keeps; None for any other
+    # build. Saved, but not in the view.
+    app_name: str | None = None
     # The customer's OpenRouter or Claude Console API key, kept only in memory until the run ends; None: the runner's
     # own key pays.
     api_key: str | None = field(default=None, repr=False)
@@ -175,6 +188,8 @@ class Build:
         record = {"id": self.id, "specification_sha256": self.specification_sha256, **self.view()}
         if self.change_sha256 is not None:
             record["change_sha256"] = self.change_sha256
+        if self.app_name is not None:
+            record["app_name"] = self.app_name
         partial = self.folder / ".status.json.partial"
         partial.write_text(json.dumps(record), encoding="utf-8")
         partial.replace(self.folder / "status.json")
@@ -227,6 +242,7 @@ class Build:
             paid_with=record.get("paid_with"),
             base=record.get("base"),
             change_sha256=record.get("change_sha256"),
+            app_name=record.get("app_name"),
         )
 
 
@@ -389,8 +405,9 @@ class Builds:
 
     def put(self, build_id: str, body: object) -> tuple[int, dict[str, object]]:
         """PUT /builds/{id}: a build of a specification, or a change on the completed build base. An optional api_key,
-        the customer's OpenRouter or Claude Console API key, pays for a new build, and an optional factory names what
-        it runs; a repeated request's key and factory are ignored. A Claude subscription token is refused."""
+        the customer's OpenRouter or Claude Console API key, pays for a new build, an optional factory names what it
+        runs and a build's optional app_type goes into its task.json; a repeated request's key, factory and app_type
+        are ignored. A Claude subscription token is refused."""
         fields = cast(dict[str, object], body) if isinstance(body, dict) else {}
         asked = build_request(fields)
         if isinstance(asked, str):
@@ -399,6 +416,9 @@ class Builds:
         key = fields.get("api_key")
         if key is not None and not isinstance(key, str):
             return 400, {"error": "api_key must be a string"}
+        app_type = fields.get("app_type")
+        if app_type is not None and app_type not in apps.APP_TYPES:
+            return 400, {"error": APP_TYPE_ERROR}
         try:
             named = named_factory(fields)
         except BadFactory as bad:
@@ -428,7 +448,7 @@ class Builds:
                 if prepared is not None and not prepared.changes:
                     return 404, {"error": NO_CHANGE}
             try:
-                build = self._create(build_id, text, base, factory, paid_with_for(api_key))
+                build = self._create(build_id, text, base, factory, paid_with_for(api_key), cast(str | None, app_type))
             except BaseUnavailable, BuildUnreadable:
                 return 409, {"error": BASE_UNAVAILABLE}
             except OSError as error:
@@ -524,17 +544,23 @@ class Builds:
                 log("build_not_saved", build=build.id, error=str(error))
         return build
 
-    def _create(self, build_id: str, text: str, base: str | None, factory: Factory, paid_with: str) -> Build:
+    def _create(
+        self, build_id: str, text: str, base: str | None, factory: Factory, paid_with: str, app_type: str | None
+    ) -> Build:
         """Write the build's input the way the validator does, and its first status. A change's input also holds its
-        base's project, the specification the base carries and change.json. Call with _guard held and only for an ID
-        with no folder: an existing build's files are never replaced. A folder left half written is removed.
+        base's project, the specification the base carries and change.json, and it takes its base's app_type and app
+        name instead of app_type. Call with _guard held and only for an ID with no folder: an existing build's files
+        are never replaced. A folder left half written is removed.
 
         Raises:
             BaseUnavailable: The change's base is not a completed build whose files are still there.
             BuildUnreadable: The base's status cannot be read.
             OSError: The build's folder could not be written.
         """
+        app_name = f"app-{build_id[:8]}" if app_type == apps.FULL_STACK else None
         specification, earlier = (text, []) if base is None else self._base(base)
+        if base is not None:
+            app_type, app_name = self._base_app(base)
         digest = hashlib.sha256(specification.encode("utf-8")).hexdigest()
         folder = self.folder / build_id
         folder.mkdir(parents=True)
@@ -550,9 +576,16 @@ class Builds:
                 "miner_hotkey": factory.miner_hotkey or PLACEHOLDER_HOTKEY,
                 "specification_sha256": digest,
             }
+            if app_type is not None:
+                task["app_type"] = app_type
             (folder / "input" / "task.json").write_text(json.dumps(task), encoding="utf-8")
             build = Build(
-                id=build_id, folder=folder, specification_sha256=digest, factory=factory.view(), paid_with=paid_with
+                id=build_id,
+                folder=folder,
+                specification_sha256=digest,
+                factory=factory.view(),
+                paid_with=paid_with,
+                app_name=app_name,
             )
             if base is not None:
                 shutil.copytree(self.folder / base / "output", folder / "input" / "project", symlinks=True)
@@ -582,6 +615,19 @@ class Builds:
             return specification, []
         change = json.loads((given / "change.json").read_text(encoding="utf-8"))
         return specification, [*change["earlier_requests"], change["request"]]
+
+    def _base_app(self, base_id: str) -> tuple[str | None, str | None]:
+        """The app_type in a change's base's task.json and the base's app name. Call after _base.
+
+        Raises:
+            BaseUnavailable: The base's task.json is not a JSON object.
+        """
+        base = self._builds[base_id]
+        try:
+            task = json.loads((base.folder / "input" / "task.json").read_text(encoding="utf-8"))
+            return task.get("app_type"), base.app_name
+        except ValueError, AttributeError:
+            raise BaseUnavailable from None
 
     def _run(self, build: Build, image: str) -> None:
         """Wait for a slot, get the factory's image ready, run the build command, or the change command for a
@@ -627,6 +673,7 @@ class Builds:
                     build.stop,
                     build.api_key,
                     stocks=True,
+                    services=build.app_name is not None,
                 )
             finally:
                 follower.finish()
@@ -636,7 +683,7 @@ class Builds:
                 build.finish("failed", f"the factory exited with code {code}")
             else:
                 try:
-                    deliver(build.folder / "output", build.folder / "artifact.zip")
+                    deliver(build.folder / "output", build.folder / "artifact.zip", build.app_name)
                 except ProjectRejected as rejection:
                     build.finish("failed", f"the project cannot be delivered: {rejection}")
                 else:

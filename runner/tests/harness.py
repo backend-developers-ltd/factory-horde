@@ -42,7 +42,8 @@ QUESTION = {
 # Records each call, and touches key-variable-seen when its environment holds OPENROUTER_API_KEY or a variable named
 # like a stock key (STOCK_..._API_KEY). A call is slow
 # while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its first two arguments joined by "-"
-# (like hold-network-create); it leaves held-<command> to show that it waits.
+# (like hold-network-create), or for docker compose "compose" and its subcommand (hold-compose-up); it leaves
+# held-<command> to show that it waits.
 # Images follow FAKE_IMAGES, which maps an image reference to {"id", "absent", "interviews"}; an image it does not
 # list, or a field it leaves out, has the ID FAKE_IMAGE_ID (default "first"), is on the host, and interviews
 # unless FAKE_NO_INTERVIEW is set. An absent image is on the host once pulled; `docker pull` fails while
@@ -58,6 +59,7 @@ QUESTION = {
 # also in its arguments or environment, in proxy-<name>.json. Then it
 # waits for the file `ready_hold` if the plan names one, says it is ready unless the plan stalls it, and runs until
 # the container is removed. Removing a proxy takes `rm_seconds` and fails the plan's `rm_failures` first times.
+# `docker compose ... up` fails while FAKE_DOCKER_DIR holds the file compose-up-fails.
 FAKE_DOCKER = f"""#!{sys.executable}
 import hashlib, json, os, sys, time
 from pathlib import Path
@@ -71,7 +73,7 @@ if any(name == "OPENROUTER_API_KEY" or name.startswith("STOCK_") and name.endswi
 proxy_plan = json.loads(os.environ.get("FAKE_PROXY", "{{}}"))
 images = json.loads(os.environ.get("FAKE_IMAGES", "{{}}"))
 default_id = os.environ.get("FAKE_IMAGE_ID", "first")
-command = "-".join(args[:2])
+command = "compose-" + args[7] if args[0] == "compose" else "-".join(args[:2])
 if (home / ("hold-" + command)).exists():
     (home / ("held-" + command)).touch()
     while (home / ("hold-" + command)).exists():
@@ -138,6 +140,8 @@ elif args[0] == "start":
         print({PROXY_READY!r}, flush=True)
     while container.exists():
         time.sleep(0.05)
+elif args[0] == "compose" and "up" in args and (home / "compose-up-fails").exists():
+    sys.exit("dependency failed to start: container db is unhealthy")
 elif args[0] == "run":
     name = args[args.index("--name") + 1]
     interview = args[args.index("--entrypoint") + 1].endswith("interview")

@@ -1,0 +1,74 @@
+# Over compose.yaml: db and cache next to a full-stack build's factory, on the build's own network, with limits and
+# their data in memory, and registry-proxy, through which the factory reaches PyPI and npm. The runner's label lets
+# its cleanup at start and stop remove them after a crash.
+services:
+  db:
+    user: postgres
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    pids_limit: 512
+    cpus: 1
+    mem_limit: 512m
+    volumes: !override []
+    tmpfs:
+      - /tmp:size=16m
+      - /var/run/postgresql:uid=999,gid=999,size=1m
+      - /var/lib/postgresql:uid=999,gid=999,size=256m
+    networks: [build]
+    labels: {fh-runner: "${RUNNER_OWNER}"}
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+  cache:
+    user: redis
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    pids_limit: 512
+    cpus: 1
+    mem_limit: 256m
+    tmpfs:
+      - /tmp:size=16m
+      - /data:uid=999,gid=999,size=64m
+    networks: [build]
+    labels: {fh-runner: "${RUNNER_OWNER}"}
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+  registry-proxy:
+    # A copy of the validator's registry-proxy in envs/deployed/docker-compose.yml: tunnels only to PyPI and npm.
+    # ubuntu/squid:6.10-24.10_beta
+    image: docker.io/ubuntu/squid@sha256:c9f5212b147a766529c7b026e2bebed37b998d33d0066b658596af5eba7cc65c
+    platform: linux/amd64
+    networks: [build, egress]
+    read_only: true
+    user: proxy
+    tmpfs:
+      - /tmp
+      - /var/spool/squid
+      - /var/log/squid
+      - /run
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        cat > /tmp/squid.conf <<'EOF'
+        http_port 3128
+        max_filedescriptors 4096
+        pinger_enable off
+        acl registries dstdomain pypi.org files.pythonhosted.org registry.npmjs.org
+        acl SSL_ports port 443
+        acl CONNECT method CONNECT
+        http_access deny !SSL_ports
+        http_access allow CONNECT registries
+        http_access deny all
+        cache deny all
+        access_log stdio:/proc/self/fd/1
+        cache_log stdio:/proc/self/fd/2
+        pid_filename none
+        EOF
+        exec squid -N -f /tmp/squid.conf
+    labels: {fh-runner: "${RUNNER_OWNER}"}
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+networks:
+  build: {external: true, name: "${BUILD_NETWORK}"}
+  egress: {external: true, name: "${EGRESS_NETWORK}"}

@@ -49,14 +49,23 @@ def plain_entries(folder: Path) -> list[tuple[Path, os.stat_result]]:
     return entries
 
 
-def zip_entries(folder: Path, entries: list[tuple[Path, os.stat_result]], archive: Path) -> None:
-    """Zip entries under their paths relative to folder, replacing archive in one step.
+def zip_entries(
+    folder: Path,
+    entries: list[tuple[Path, os.stat_result]],
+    archive: Path,
+    prefix: str = "",
+    top: dict[str, bytes] | None = None,
+) -> None:
+    """Zip the files of top, then entries under prefix and their paths relative to folder, replacing archive in one
+    step.
 
     Raises:
         OSError: An entry could not be read or the archive written.
     """
     partial = archive.with_name(f".{archive.name}.partial")
     with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as output:
+        for name, data in (top or {}).items():
+            output.writestr(name, data)
         for path, _ in entries:
-            output.write(path, path.relative_to(folder).as_posix())
+            output.write(path, prefix + path.relative_to(folder).as_posix())
     partial.replace(archive)

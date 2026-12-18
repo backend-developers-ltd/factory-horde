@@ -70,7 +70,7 @@ def _ask_runner(build: Build, credentials: BuildCredentials) -> None:
     contact = providers.factory_contact()
     try:
         if build.base_id is None:
-            contact.start_build(BuildId(build.id), build.specification, credentials, build.factory)
+            contact.start_build(BuildId(build.id), build.specification, credentials, build.factory, build.app_type)
         else:
             contact.start_change(
                 BuildId(build.id), BuildId(build.base_id), build.change_request, credentials, build.factory

@@ -52,7 +52,7 @@ def test_paying_with_an_own_key_starts_the_build(proposed, factory, ids):
     )
     assert response.json()["interview"]["can_send"] is False
     assert factory.calls[-1] == StartBuildCall(
-        BuildId(ids.build), SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None
+        BuildId(ids.build), SPECIFICATION, BuildCredentials(ApiKey(API_KEY)), None, "static_website"
     )
     assert started_builds("byok") == started_before + 1
 
