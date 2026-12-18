@@ -683,12 +683,15 @@ class Docker:
             str(self.settings.cpus),
             "--pids-limit",
             str(self.settings.pids),
+            # json-file with the job ID in every line, so the host's Alloy can ship the logs from disk.
             "--log-driver",
-            "local",
+            "json-file",
             "--log-opt",
             "max-size=10m",
             "--log-opt",
             "max-file=3",
+            "--log-opt",
+            "labels=factory_horde.job_id",
             "--label",
             f"factory_horde.job_id={request.job_id}",
             "--label",
@@ -1033,8 +1036,10 @@ class ApplicationRunner:
             f"type=bind,src={submission},dst=/submission,readonly",
             "--workdir",
             "/app",
+            # Home is a missing folder on the read-only root: what Node, Python and Chromium load from home
+            # (Node's ~/.node_modules, Python's user site, Chromium's ~/.pki) can never be a project file.
             "--env",
-            "HOME=/app",
+            "HOME=/nonexistent",
             "--env",
             "PYTHONPATH=/app/.deps",
             # Browser and font caches stay out of the evaluated project copy.

@@ -791,6 +791,12 @@ def test_judge_budget_is_frozen_once_with_a_reserve(settings: Settings, judge_re
     assert runner.sandbox_deadline() == judge_request.deadline - timedelta(seconds=60)
 
 
+def test_workloads_log_to_json_files_with_their_job_id(executor: Executor, judge_request: Request) -> None:
+    arguments = executor.docker.prepare(judge_request)
+    options = [arguments[index + 1] for index, value in enumerate(arguments) if value in ("--log-driver", "--log-opt")]
+    assert options == ["json-file", "max-size=10m", "max-file=3", "labels=factory_horde.job_id"]
+
+
 def test_reserve_never_exceeds_half_of_the_judge_duration(settings: Settings, judge_request: Request) -> None:
     executor = Executor(replace(settings, judge_reserve_seconds=86400))
     executor.docker.prepare(judge_request)

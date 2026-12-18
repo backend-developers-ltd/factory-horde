@@ -25,6 +25,11 @@ services:
     volumes:
       - "${HOST_WALLET_DIR:?}:/wallets:ro"
       - pylon-data:/data
+    # json-file with the Compose project and service in every line, which the alloy profile reads from disk.
+    logging:
+      driver: json-file
+      options:
+        labels: com.docker.compose.project,com.docker.compose.service
     healthcheck:
       test:
         - CMD
@@ -91,6 +96,11 @@ services:
       - /tmp
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    # json-file with the Compose project and service in every line, which the alloy profile reads from disk.
+    logging:
+      driver: json-file
+      options:
+        labels: com.docker.compose.project,com.docker.compose.service
     healthcheck:
       test:
         - CMD
@@ -160,12 +170,16 @@ services:
           - job_name: validator
             static_configs:
               - targets: ['validator:9101']
+          - job_name: openrouter-usage
+            static_configs:
+              - targets: ['openrouter-usage-exporter:9102']
         EOF
         exec /bin/prometheus --config.file=/tmp/prometheus.yml --storage.tsdb.path=/prometheus --storage.tsdb.retention.size=1GB
-    depends_on: [pylon, node-exporter]
+    depends_on: [pylon, node-exporter, openrouter-usage-exporter]
 
   # Optional push to the company monitoring stack, started only with COMPOSE_PROFILES=alloy in .env;
-  # that profile also needs METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD.
+  # that profile also needs METRICS_UPSTREAM_USER and METRICS_UPSTREAM_PASSWORD. Metrics go to the OTLP
+  # gateway, logs to Loki at LOKI_URL with the same login; without LOKI_URL no logs are sent.
   alloy:
     # alloy:v1.21.1
     image: docker.io/grafana/alloy@sha256:4039c971193053a84e53dd9ed3e7d4561c069256b024631cd3498a353ed7ece8
@@ -178,11 +192,23 @@ services:
       METRICS_UPSTREAM_PASSWORD: "${METRICS_UPSTREAM_PASSWORD:-}"
       PYLON_METRICS_TOKEN: "${PYLON_METRICS_TOKEN:?}"
       NODE_EXPORTER_PORT: "${NODE_EXPORTER_HOST_PORT:-9100}"
+      LOKI_URL: "${LOKI_URL:-}"
+      # Compose sets this to the project's name (--project-name), so Alloy keeps only this project's
+      # validator and pylon logs, not those of another project on the host.
+      COMPOSE_PROJECT_NAME: "${COMPOSE_PROJECT_NAME}"
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - ./alloy:/etc/alloy:ro
+      # Docker's json-file logs. No Docker socket: Alloy only reads files, but this directory also holds
+      # every container's settings, the inference proxy's OpenRouter key included.
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      # The executor's journal.
+      - /var/log/journal:/var/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      # Read positions, so after the recreate of every release activation Alloy resumes where it stopped.
+      - alloy-data:/var/lib/alloy/data
     command: [run, --storage.path=/var/lib/alloy/data, /etc/alloy/config.alloy]
-    depends_on: [pylon, node-exporter]
+    depends_on: [pylon, node-exporter, openrouter-usage-exporter]
 
   # Optional inference proxy, started only with COMPOSE_PROFILES=inference in .env. It holds the OpenRouter
   # API key and is the only service factories and judges can reach on the internal network that the
@@ -245,6 +271,128 @@ services:
       retries: 12
       start_period: 10s
 
+  # OpenRouter budget for the dashboard, read once a minute from GET /api/v1/key with the proxy's key.
+  # That endpoint needs no management key. Without OPENROUTER_API_KEY it runs but
+  # exports nothing. Separate from the validator, which never holds the key.
+  openrouter-usage-exporter:
+    # python:3.13-alpine
+    image: docker.io/library/python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+    platform: linux/amd64
+    restart: unless-stopped
+    environment:
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint:
+      - python
+      - -c
+      - |
+        import calendar, json, os, threading, time, urllib.error, urllib.request
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        KEY = os.environ.get("OPENROUTER_API_KEY", "")
+        URL = "https://openrouter.ai/api/v1/key"
+        STATES = ("ok", "exhausted", "rejected", "unreachable")
+        PERIODS = ("daily", "weekly", "monthly")
+        current = {"text": ""}
+
+
+        def poll(url, key):
+            """Return one snapshot, including failures so a stale success never survives a failed read."""
+            status = 0
+            try:
+                request = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+                with urllib.request.urlopen(request, timeout=15) as response:
+                    status = response.status
+                    return render(status, json.load(response)["data"])
+            except urllib.error.HTTPError as error:
+                return render(error.code, None)
+            except Exception as error:
+                # Keep the only polling thread alive. Never log response bodies or request credentials.
+                print("OpenRouter poll failed", type(error).__name__, flush=True)
+                return render(status, None)
+
+
+        def labels(budget):
+            interval = budget["reset_interval"] or "lifetime"
+            return 'scope="%s",reset_interval="%s"' % (budget["scope"], interval)
+
+
+        def render(status, data):
+            if data is None:
+                state = "rejected" if status in (401, 402, 403) else "unreachable"
+            else:
+                budgets = data["budgets"]
+                effective = labels(data["effective_budget"]) if data["effective_budget"] else None
+                remaining = data.get("limit_remaining")
+                exhausted = any(b["remaining_usd"] <= 0 for b in budgets)
+                state = "exhausted" if exhausted or (remaining is not None and remaining <= 0) else "ok"
+            lines = [
+                "# HELP openrouter_key_state Whether the key accepts requests (ok), has spent a budget (exhausted), is refused (rejected) or OpenRouter could not be asked (unreachable).",
+                "# TYPE openrouter_key_state gauge",
+                *('openrouter_key_state{state="%s"} %d' % (s, s == state) for s in STATES),
+                "# HELP openrouter_key_response_status HTTP status of the last key read; 0 without a response.",
+                "# TYPE openrouter_key_response_status gauge",
+                "openrouter_key_response_status %d" % status,
+                "# HELP openrouter_key_observed_timestamp_seconds When the key was last read.",
+                "# TYPE openrouter_key_observed_timestamp_seconds gauge",
+                "openrouter_key_observed_timestamp_seconds %f" % time.time(),
+            ]
+            if data is None:
+                return lines
+            lines += ["# HELP openrouter_key_usage_usd Credits the key used in the current UTC period.", "# TYPE openrouter_key_usage_usd gauge"]
+            lines += ['openrouter_key_usage_usd{period="%s"} %s' % (p, float(data.get("usage_" + p) or 0)) for p in PERIODS]
+            for name, field, help_text in (
+                ("limit_usd", "limit_usd", "Budget that applies to the key, by scope and reset interval."),
+                ("spend_usd", "spend_usd", "Spend counted against the budget in its current window."),
+                ("remaining_usd", "remaining_usd", "Budget left in its current window."),
+            ):
+                lines += ["# HELP openrouter_budget_%s %s" % (name, help_text), "# TYPE openrouter_budget_%s gauge" % name]
+                lines += [
+                    'openrouter_budget_%s{%s} %s' % (name, labels(b), float(b[field]))
+                    for b in budgets
+                ]
+            lines += ["# HELP openrouter_budget_reset_timestamp_seconds When the budget's window resets.", "# TYPE openrouter_budget_reset_timestamp_seconds gauge"]
+            for b in budgets:
+                if b.get("resets_at"):
+                    reset = calendar.timegm(time.strptime(b["resets_at"][:19], "%Y-%m-%dT%H:%M:%S"))
+                    lines.append('openrouter_budget_reset_timestamp_seconds{%s} %d' % (labels(b), reset))
+            lines += [
+                "# HELP openrouter_budget_effective 1 for the budget that blocks requests first.",
+                "# TYPE openrouter_budget_effective gauge",
+                *('openrouter_budget_effective{%s} %d' % (labels(b), labels(b) == effective) for b in budgets),
+            ]
+            return lines
+
+
+        def loop():
+            while True:
+                current["text"] = "\n".join(poll(URL, KEY)) + "\n"
+                time.sleep(60)
+
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/metrics":
+                    self.send_error(404)
+                    return
+                body = current["text"].encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+
+        if __name__ == "__main__":
+            if KEY:
+                threading.Thread(target=loop, daemon=True).start()
+            ThreadingHTTPServer(("", 9102), Handler).serve_forever()
+
   registry-proxy:
     # Forward proxy for judge dependency installation; tunnels only to approved package registries.
     # ubuntu/squid:6.10-24.10_beta
@@ -300,5 +448,6 @@ networks:
 volumes:
   pylon-data:
   prometheus-data:
+  alloy-data:
 
 # Tracing is deliberately disabled. Only the opt-in alloy profile needs upstream credentials.

@@ -1,10 +1,14 @@
-// Pushes the validator host's metrics to the company monitoring stack.
+// Pushes the validator host's metrics and logs to the company monitoring stack.
 //
-// Alloy scrapes the same targets as the local Prometheus and sends them as OTLP to
+// Metrics: Alloy scrapes the same targets as the local Prometheus and sends them as OTLP to
 // METRICS_UPSTREAM_URL (the OTLP gateway in front of Mimir). The gateway authenticates the login
 // and stamps client_server_group, environment, host and the other identity labels from its own
 // inventory, so nothing here sets them. Each job name becomes service.name, so series arrive as
 // job="factory-horde/<job>" with the target address as instance.
+//
+// Logs: this Compose project's validator and pylon, the factory and judge containers the executor
+// runs (service_name "workload", the job ID in structured metadata) and the executor's journal go to
+// Loki (LOKI_URL) with the same login, from which Loki takes the server group and env.
 
 prometheus.scrape "node_exporter" {
 	targets    = [{__address__ = "host.docker.internal:" + sys.env("NODE_EXPORTER_PORT")}]
@@ -26,6 +30,13 @@ prometheus.scrape "pylon" {
 prometheus.scrape "validator" {
 	targets    = [{__address__ = "validator:9101"}]
 	job_name   = "validator"
+	forward_to = [otelcol.receiver.prometheus.default.receiver]
+}
+
+// OpenRouter budget read with the inference proxy's key.
+prometheus.scrape "openrouter_usage" {
+	targets    = [{__address__ = "openrouter-usage-exporter:9102"}]
+	job_name   = "openrouter-usage"
 	forward_to = [otelcol.receiver.prometheus.default.receiver]
 }
 
@@ -52,5 +63,129 @@ otelcol.exporter.otlphttp "metrics_upstream" {
 	client {
 		endpoint = sys.env("METRICS_UPSTREAM_URL")
 		auth     = otelcol.auth.basic.metrics_upstream.handler
+	}
+}
+
+// Docker's json-file logs, read from disk without the Docker socket. A stopped container's file stays
+// until the executor's retention removes the container, so short jobs are read after they end too.
+local.file_match "containers" {
+	path_targets = [{__path__ = "/var/lib/docker/containers/*/*-json.log"}]
+	sync_period  = "5s"
+}
+
+loki.source.file "containers" {
+	targets    = local.file_match.containers.targets
+	forward_to = [loki.process.containers.receiver]
+}
+
+// Keeps this project's validator and pylon (Compose labels the validator and pylon services write into
+// each line) and the executor's factory and judge containers (the job ID it writes); everything else
+// on the host is dropped. Docker labels don't tell factory from judge, so both are "workload". The
+// labels come from Docker's attrs, never from what the container prints.
+loki.process "containers" {
+	forward_to = [loki.process.logs.receiver]
+
+	stage.json {
+		expressions = {
+			output  = "log",
+			time    = "time",
+			project = "attrs.\"com.docker.compose.project\"",
+			service = "attrs.\"com.docker.compose.service\"",
+			job_id  = "attrs.\"factory_horde.job_id\"",
+		}
+	}
+
+	stage.template {
+		source   = "service_name"
+		template = "{{ if .job_id }}workload{{ else if eq .project \"" + sys.env("COMPOSE_PROJECT_NAME") + "\" }}{{ if or (eq .service \"validator\") (eq .service \"pylon\") }}{{ .service }}{{ end }}{{ end }}"
+	}
+
+	stage.drop {
+		source     = "service_name"
+		expression = "^$"
+	}
+
+	stage.timestamp {
+		source = "time"
+		format = "RFC3339Nano"
+	}
+
+	stage.template {
+		source   = "output"
+		template = "{{ TrimSuffix .Value \"\\n\" }}"
+	}
+
+	stage.output {
+		source = "output"
+	}
+
+	stage.labels {
+		values = {service_name = ""}
+	}
+
+	// Structured metadata, not a label: a label per job would blow up Loki's stream count.
+	stage.structured_metadata {
+		values = {job_id = ""}
+	}
+}
+
+// Journal matches are exact, so the factory-horde-*.service units are selected by relabelling.
+loki.relabel "executor" {
+	forward_to = []
+
+	rule {
+		source_labels = ["__journal__systemd_unit"]
+		regex         = "factory-horde-.*\\.service"
+		action        = "keep"
+	}
+}
+
+loki.source.journal "executor" {
+	path          = "/var/log/journal"
+	relabel_rules = loki.relabel.executor.rules
+	labels        = {service_name = "executor"}
+	forward_to    = [loki.process.logs.receiver]
+}
+
+// A level becomes a label only when it is a known one, since workload output is miners' code.
+loki.process "logs" {
+	forward_to = [loki.write.default.receiver]
+
+	stage.json {
+		expressions = {level = "level"}
+	}
+
+	stage.regex {
+		source     = "level"
+		expression = "^(?P<known_level>(?i:trace|debug|info|notice|warn|warning|error|critical|fatal))$"
+	}
+
+	stage.template {
+		source   = "known_level"
+		template = "{{ ToLower .Value }}"
+	}
+
+	stage.labels {
+		values = {level = "known_level"}
+	}
+
+	// The file and journal sources add these; streams are told apart by service_name.
+	stage.label_drop {
+		values = ["filename", "job"]
+	}
+}
+
+loki.write "default" {
+	endpoint {
+		url = sys.env("LOKI_URL") + "/loki/api/v1/push"
+
+		basic_auth {
+			username = sys.env("METRICS_UPSTREAM_USER")
+			password = sys.env("METRICS_UPSTREAM_PASSWORD")
+		}
+	}
+
+	external_labels = {
+		service_namespace = "factory-horde",
 	}
 }

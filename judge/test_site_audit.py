@@ -35,7 +35,7 @@ def capture(image: str, site: Path, out: Path) -> dict[str, object]:
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--user", f"{os.getuid()}:{os.getgid()}", "--memory", "2g", "--pids-limit", "512",
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m",
-            "--env", "HOME=/tmp/home", "--env", "XDG_CACHE_HOME=/tmp/.cache",
+            "--env", "HOME=/nonexistent", "--env", "XDG_CACHE_HOME=/tmp/.cache",
             "--mount", f"type=bind,src={site.resolve()},dst=/submission,readonly",
             "--mount", f"type=bind,src={out.resolve()},dst=/out",
             "--entrypoint", "/bin/sh", image, "-c", SCRIPT,

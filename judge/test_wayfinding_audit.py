@@ -71,7 +71,7 @@ def capture(image: str, site: Path, out: Path, goals: list[dict[str, object]] | 
             "--tmpfs",
             "/tmp:rw,exec,nosuid,nodev,size=256m",
             "--env",
-            "HOME=/tmp/home",
+            "HOME=/nonexistent",
             "--env",
             "XDG_CACHE_HOME=/tmp/.cache",
             "--mount",
