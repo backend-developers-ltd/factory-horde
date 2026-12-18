@@ -73,7 +73,7 @@ EXAMPLE_MINERS = [
 def without_categories(body: dict[str, Any]) -> dict[str, Any]:
     """The report as a validator that does not report categories sends it."""
     for miner in body["miners"]:
-        del miner["categories"]
+        miner.pop("categories", None)
     return body
 
 
