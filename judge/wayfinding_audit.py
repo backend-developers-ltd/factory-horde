@@ -19,8 +19,9 @@ import sys
 import threading
 import time
 import zlib
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import NamedTuple, Protocol, cast
 from urllib.parse import urljoin, urlsplit
@@ -222,6 +223,8 @@ MOBILE_NAV_JS = """(() => {
 EXTRACT_JS = EXTRACT_TEMPLATE.replace("__LIMITS__", json.dumps(LIMITS, sort_keys=True), 1)
 CONTROL_LOCATOR = "a[href], button, [role='button'], [role='tab'], summary"
 SEARCH_LOCATOR = 'input[type="search"], input[name*="search" i], input[id*="search" i], input[placeholder*="search" i]'
+DIGITS = re.compile(r"\d+")
+WORD = re.compile(r"[^\W\d_]+")
 
 
 def site_root(root: Path) -> Path | None:
@@ -333,6 +336,101 @@ def unique_candidates(info: Mapping[str, object]) -> list[list[str]]:
             seen.add(key)
             deduped.append([key[0], key[1]])
     return deduped
+
+
+class GoalText(NamedTuple):
+    """A goal's expected fact and topic terms, normalized for matching rendered text."""
+
+    fact: str
+    terms: tuple[str, ...]
+
+    @classmethod
+    def of(cls, goal: Mapping[str, object]) -> GoalText:
+        """The normalized text of one frozen goal."""
+        return cls(
+            normalize(str(goal["expected_fact"])),
+            tuple(normalize(str(t)) for t in cast(list[object], goal["topic_terms"])),
+        )
+
+    def shown_on(self, info: Mapping[str, object]) -> bool:
+        """Whether a screen shows the fact together with at least one topic term."""
+        text = normalize(str(info["visible_text"]))
+        return self.fact in text and any(term in text for term in self.terms)
+
+
+class ControlKey(NamedTuple):
+    """A control as a visitor recognises it on another screen, ignoring numbers in its label.
+
+    `nth` tells equal controls of one screen apart by their order.
+    """
+
+    tag: str
+    label: str
+    parent_heading: str
+    href: str
+    nth: int = 0
+
+
+def control_key(ctrl: Mapping[str, object]) -> ControlKey:
+    """The recognisable identity of one extracted control, without its order among equal ones."""
+    label = DIGITS.sub("#", str(ctrl["label"]))
+    return ControlKey(str(ctrl["tag"]), label, str(ctrl["parent_heading"]), str(ctrl["href"]))
+
+
+def control_keys(info: Mapping[str, object]) -> list[ControlKey]:
+    """The key of each control of a screen in order, counting equal controls."""
+    seen: Counter[ControlKey] = Counter()
+    keys: list[ControlKey] = []
+    for ctrl in cast(list[dict[str, object]], info["controls"]):
+        key = control_key(ctrl)
+        keys.append(key._replace(nth=seen[key]))
+        seen[key] += 1
+    return keys
+
+
+class Step(NamedTuple):
+    """An earlier screen of the same page, the control clicked on it and those that could not be clicked there."""
+
+    info: Mapping[str, object]
+    clicked: ControlKey
+    failed: AbstractSet[ControlKey]
+
+
+def words(info: Mapping[str, object]) -> frozenset[str]:
+    """The words of a screen's visible text, without numbers and case."""
+    return frozenset(WORD.findall(str(info["visible_text"]).lower()))
+
+
+def tried_controls(history: Sequence[Step], info: Mapping[str, object]) -> set[ControlKey]:
+    """Controls already tried on an earlier screen of this page whose other controls this screen still shows.
+
+    Equal controls are told apart by their order, so the nth one is tried if the nth one was, while the check that
+    the other controls are still shown counts them. An earlier screen whose words this screen both drops and adds
+    to, as a next page of a catalog does, tries nothing here: its controls may now lead elsewhere. The control
+    clicked last counts as untried when the text gained a word and the control kept its label, so "Next" and "Load
+    more" keep working while "Add to cart" does not grow a cart forever by its count or by names already shown. A
+    control that could not be clicked on an earlier screen, such as one under a dialog, is tried there only while
+    the control clicked there is still shown, as when the same dialog is open again.
+    """
+    here = control_keys(info)
+    counts = Counter(key._replace(nth=0) for key in here)
+    here_words = words(info)
+    tried: set[ControlKey] = set()
+    for earlier, clicked, failed in history:
+        earlier_words = words(earlier)
+        if here_words - earlier_words and earlier_words - here_words:
+            continue
+        keys = set(control_keys(earlier))
+        if Counter(key._replace(nth=0) for key in keys - {clicked}) <= counts:
+            all_shown = Counter(key._replace(nth=0) for key in keys) <= counts
+            tried |= keys if all_shown else keys - failed
+    if history:
+        last = history[-1]
+        clicked = last.clicked._replace(nth=0)
+        relabelled = counts[clicked] < sum(key._replace(nth=0) == clicked for key in control_keys(last.info))
+        if here_words - words(last.info) and not relabelled:
+            tried.discard(last.clicked)
+    return tried
 
 
 def state_fingerprint(info: Mapping[str, object]) -> str:
@@ -505,6 +603,7 @@ def audit(
     t0 = time.monotonic()
     max_states = int(LIMITS["max_states"])
     max_seconds = float(LIMITS["max_seconds"])
+    max_second_pass_presses = int(LIMITS["max_second_pass_presses"])
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(root)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -520,7 +619,6 @@ def audit(
     broken_assets: dict[str, int] = {}
     failed_loads: list[str] = []
     edges: list[dict[str, object]] = []
-    crawl_limit: str | None = None
     mobile_check: dict[str, object] = {"overflow": False, "nav_above_fold": False}
     search_probe: dict[str, object] = {"present": False, "works": None}
     status = 0
@@ -601,133 +699,198 @@ def audit(
                 "anchor_url": root_info["url"],
                 "fingerprint": root_fp,
                 "replay_actions": [],
+                "history": [],
+                "failed": set(),
                 "info": root_info,
             }
 
             queue: deque[str] = deque([root_id])
+            # Controls skipped as already tried, pressed once the crawl is done if they may reach a goal sooner.
+            deferred: deque[tuple[str, dict[str, object], ControlKey]] = deque()
+            goal_texts = [GoalText.of(goal) for goal in goals]
+            # The fewest clicks by which the crawl has shown each goal so far; None while it is missing.
+            goal_depths: list[int | None] = [0 if text.shown_on(root_info) else None for text in goal_texts]
             seen_static_targets: dict[str, str] = {str(root_info["url"]): root_id}
             seen_nav_buttons: dict[tuple[str, str, str], str] = {}
             seen_menu_toggles: set[str] = set()
+            second_pass = False
+            second_pass_presses = 0
+            # Second-pass presses by the page they start from, which take turns so that one page's toggles do not
+            # use up the presses another page needs.
+            page_presses: Counter[str] = Counter()
+            stop: str | None = None
 
             def limit_reached() -> str | None:
                 if len(states) >= max_states:
                     return "states"
-                return "seconds" if time.monotonic() - t0 >= max_seconds else None
+                if time.monotonic() - t0 >= max_seconds:
+                    return "seconds"
+                if second_pass and second_pass_presses >= max_second_pass_presses:
+                    return "second pass"
+                return None
 
-            while queue and crawl_limit is None:
-                sid = queue.popleft()
+            def sooner(depth: int) -> bool:
+                """Whether a click on a state at this depth could show some goal in fewer clicks than known."""
+                return any(best is None or best > depth + 1 for best in goal_depths)
+
+            def follow(sid: str, ctrl: dict[str, object], key: ControlKey, tried: Collection[ControlKey]) -> bool:
+                """Record, defer or press one control of a state; False when the state's page no longer loads."""
+                nonlocal second_pass_presses
                 st = states[sid]
                 s_info = cast(dict[str, object], st["info"])
                 s_url = str(st["url"])
                 s_depth = cast(int, st["depth"])
-                controls = cast(list[dict[str, object]], s_info["controls"])
+                href = str(ctrl["href"])
+                link_target = classify_href(s_url, href)
+                target_url = link_target.url
+                if target_url and not target_url.startswith(origin):
+                    return True
+                is_static_url = link_target.is_static
+                is_nav_memo = (
+                    (not href or link_target.is_fragment) and bool(ctrl["in_nav"]) and not bool(ctrl["is_menu_toggle"])
+                )
+                edge_base = {
+                    "from": sid,
+                    "label": ctrl["label"],
+                    "parent_heading": ctrl["parent_heading"],
+                    "y": ctrl["y"],
+                    "in_nav": bool(ctrl["in_nav"]),
+                }
+                if is_static_url and target_url in seen_static_targets:
+                    edges.append({**edge_base, "to": seen_static_targets[target_url]})
+                    return True
+                if is_static_url and target_url in broken_links:
+                    return True
+                nav_key = (str(ctrl["tag"]), str(ctrl["label"]), href)
+                if is_nav_memo and nav_key in seen_nav_buttons:
+                    edges.append({**edge_base, "to": seen_nav_buttons[nav_key]})
+                    return True
+                if bool(ctrl["is_menu_toggle"]) and str(ctrl["label"]) in seen_menu_toggles and s_depth >= 1:
+                    return True
+                # Shared with the steps of this state's children, which are queued before they are processed.
+                failed = cast(set[ControlKey], st["failed"])
+                if key in tried:
+                    deferred.append((sid, ctrl, key))
+                    return True
 
-                for ctrl in controls:
-                    crawl_limit = limit_reached()
-                    if crawl_limit is not None:
-                        break
-                    href = str(ctrl["href"])
-                    link_target = classify_href(s_url, href)
-                    target_url = link_target.url
-                    if target_url and not target_url.startswith(origin):
-                        continue
-                    is_static_url = link_target.is_static
-                    is_nav_memo = (
-                        (not href or link_target.is_fragment)
-                        and bool(ctrl["in_nav"])
-                        and not bool(ctrl["is_menu_toggle"])
-                    )
-                    edge_base = {
-                        "from": sid,
-                        "label": ctrl["label"],
-                        "parent_heading": ctrl["parent_heading"],
-                        "y": ctrl["y"],
-                        "in_nav": bool(ctrl["in_nav"]),
-                    }
-                    if is_static_url and target_url in seen_static_targets:
-                        edges.append({**edge_base, "to": seen_static_targets[target_url]})
-                        continue
-                    if is_static_url and target_url in broken_links:
-                        continue
-                    nav_key = (str(ctrl["tag"]), str(ctrl["label"]), href)
-                    if is_nav_memo and nav_key in seen_nav_buttons:
-                        edges.append({**edge_base, "to": seen_nav_buttons[nav_key]})
-                        continue
-                    if bool(ctrl["is_menu_toggle"]) and str(ctrl["label"]) in seen_menu_toggles and s_depth >= 1:
-                        continue
+                if second_pass:
+                    second_pass_presses += 1
+                    page_presses[str(st["anchor_url"])] += 1
+                try:
+                    if not restore_state(page, st):
+                        return False
+                except Error:
+                    failed.add(key)
+                    return True  # the site does not repeat its own behaviour, so this state cannot be tried further
+                link = target_url or f"{sid}#{ctrl['dom_index']}"
 
-                    try:
-                        if not restore_state(page, st):
-                            break  # its page fails to load, so none of its controls can be tried
-                    except Error:
-                        continue  # the site does not repeat its own behaviour, so this state cannot be tried further
-                    link = target_url or f"{sid}#{ctrl['dom_index']}"
-
-                    failed_loads.clear()
-                    try:
-                        click_control_and_wait(page, cast(int, ctrl["dom_index"]), is_link=bool(href))
-                        if bool(ctrl["is_menu_toggle"]):
-                            probe_after = cast(dict[str, object], isolated(page, EXTRACT_JS))
-                            if state_fingerprint(probe_after) == state_fingerprint(s_info):
-                                loc = page.locator(CONTROL_LOCATOR).nth(cast(int, ctrl["dom_index"]))
-                                loc.hover(timeout=1500)
-                                page.wait_for_timeout(40)
-                                act_kind = "hover"
-                            else:
-                                act_kind = "click"
+                failed_loads.clear()
+                try:
+                    click_control_and_wait(page, cast(int, ctrl["dom_index"]), is_link=bool(href))
+                    if bool(ctrl["is_menu_toggle"]):
+                        probe_after = cast(dict[str, object], isolated(page, EXTRACT_JS))
+                        if state_fingerprint(probe_after) == state_fingerprint(s_info):
+                            loc = page.locator(CONTROL_LOCATOR).nth(cast(int, ctrl["dom_index"]))
+                            loc.hover(timeout=1500)
+                            page.wait_for_timeout(40)
+                            act_kind = "hover"
                         else:
                             act_kind = "click"
-                    except Error:
-                        continue  # a control that cannot be clicked is not followed, but is no broken link
+                    else:
+                        act_kind = "click"
+                except Error:
+                    failed.add(key)
+                    return True  # a control that cannot be clicked is not followed, but is no broken link
 
-                    checked_links.add(link)
-                    if failed_loads:
-                        broken_links.setdefault(link, {"from": sid, "label": ctrl["label"], "load": failed_loads[0]})
-                        continue
+                checked_links.add(link)
+                if failed_loads:
+                    broken_links.setdefault(link, {"from": sid, "label": ctrl["label"], "load": failed_loads[0]})
+                    return True
 
-                    child_info = cast(dict[str, object], isolated(page, EXTRACT_JS))
-                    child_fp = state_fingerprint(child_info)
-                    if child_fp in fp_to_id:
-                        target_id = fp_to_id[child_fp]
-                        if is_static_url:
-                            seen_static_targets[target_url] = target_id
-                        if is_nav_memo:
-                            seen_nav_buttons[nav_key] = target_id
-                        edges.append({**edge_base, "to": target_id})
-                        continue
-
-                    if bool(ctrl["is_menu_toggle"]):
-                        seen_menu_toggles.add(str(ctrl["label"]))
-
-                    target_id = f"S{len(states)}"
-                    fp_to_id[child_fp] = target_id
-                    child_url = str(child_info["url"])
+                child_info = cast(dict[str, object], isolated(page, EXTRACT_JS))
+                child_fp = state_fingerprint(child_info)
+                if child_fp in fp_to_id:
+                    target_id = fp_to_id[child_fp]
                     if is_static_url:
                         seen_static_targets[target_url] = target_id
                     if is_nav_memo:
                         seen_nav_buttons[nav_key] = target_id
-                    if urlsplit(child_url)._replace(fragment="") != urlsplit(s_url)._replace(fragment=""):
-                        seen_static_targets.setdefault(child_url, target_id)
-                        anchor_url = child_url
-                        replay_actions: list[tuple[str, int]] = []
-                    else:
-                        anchor_url = str(st["anchor_url"])
-                        replay_actions = [
-                            *cast(list[tuple[str, int]], st["replay_actions"]),
-                            (act_kind, cast(int, ctrl["dom_index"])),
-                        ]
-
-                    states[target_id] = {
-                        "state_id": target_id,
-                        "depth": s_depth + 1,
-                        "url": child_url,
-                        "anchor_url": anchor_url,
-                        "fingerprint": child_fp,
-                        "replay_actions": replay_actions,
-                        "info": child_info,
-                    }
                     edges.append({**edge_base, "to": target_id})
-                    queue.append(target_id)
+                    return True
+
+                if bool(ctrl["is_menu_toggle"]):
+                    seen_menu_toggles.add(str(ctrl["label"]))
+
+                target_id = f"S{len(states)}"
+                fp_to_id[child_fp] = target_id
+                child_url = str(child_info["url"])
+                if is_static_url:
+                    seen_static_targets[target_url] = target_id
+                if is_nav_memo:
+                    seen_nav_buttons[nav_key] = target_id
+                if urlsplit(child_url)._replace(fragment="") != urlsplit(s_url)._replace(fragment=""):
+                    seen_static_targets.setdefault(child_url, target_id)
+                    anchor_url = child_url
+                    replay_actions: list[tuple[str, int]] = []
+                    history: list[Step] = []
+                else:
+                    anchor_url = str(st["anchor_url"])
+                    replay_actions = [
+                        *cast(list[tuple[str, int]], st["replay_actions"]),
+                        (act_kind, cast(int, ctrl["dom_index"])),
+                    ]
+                    history = [*cast(list[Step], st["history"]), Step(s_info, key, failed)]
+
+                states[target_id] = {
+                    "state_id": target_id,
+                    "depth": s_depth + 1,
+                    "url": child_url,
+                    "anchor_url": anchor_url,
+                    "fingerprint": child_fp,
+                    "replay_actions": replay_actions,
+                    "history": history,
+                    "failed": set(),
+                    "info": child_info,
+                }
+                edges.append({**edge_base, "to": target_id})
+                queue.append(target_id)
+                for i, text in enumerate(goal_texts):
+                    best = goal_depths[i]
+                    if text.shown_on(child_info) and (best is None or best > s_depth + 1):
+                        goal_depths[i] = s_depth + 1
+                return True
+
+            while stop is None:
+                if queue:
+                    sid = queue.popleft()
+                    if second_pass and not sooner(cast(int, states[sid]["depth"])):
+                        continue
+                    s_info = cast(dict[str, object], states[sid]["info"])
+                    tried = tried_controls(cast(list[Step], states[sid]["history"]), s_info)
+                    for ctrl, key in zip(
+                        cast(list[dict[str, object]], s_info["controls"]), control_keys(s_info), strict=True
+                    ):
+                        stop = limit_reached()
+                        if stop is not None or not follow(sid, ctrl, key, tried):
+                            break
+                elif deferred:
+                    # A second pass for answers behind two controls that were both there from the start, such as
+                    # a choice and an "Apply" button. Its own bound is no sign of a task too large for the crawl.
+                    deferred = deque(entry for entry in deferred if sooner(cast(int, states[entry[0]]["depth"])))
+                    if not deferred:
+                        continue
+                    # The page with the fewest presses goes next, each in the order its controls were skipped.
+                    anchors = [str(states[entry[0]]["anchor_url"]) for entry in deferred]
+                    pick = min(range(len(deferred)), key=lambda i: page_presses[anchors[i]])
+                    sid, ctrl, key = deferred[pick]
+                    del deferred[pick]
+                    second_pass = True
+                    stop = limit_reached()
+                    if stop is None:
+                        follow(sid, ctrl, key, ())
+                else:
+                    break
+            crawl_limit = None if second_pass else stop
 
             ctx.close()
             browser.close()
@@ -789,13 +952,11 @@ def score_crawl(
     goal_outcomes: list[dict[str, object]] = []
 
     for g in goals:
-        fact = normalize(str(g["expected_fact"]))
-        terms = [normalize(str(t)) for t in cast(list[object], g["topic_terms"])]
+        fact, terms = text = GoalText.of(g)
         matching_states: list[tuple[int, float, bool, str]] = []
         for sid, st in states.items():
             s_info = cast(dict[str, object], st["info"])
-            vis = normalize(str(s_info["visible_text"]))
-            if fact in vis and any(term in vis for term in terms):
+            if text.shown_on(s_info):
                 y_pos = 0
                 structured = True
                 for blk in cast(list[dict[str, object]], s_info["blocks"]):

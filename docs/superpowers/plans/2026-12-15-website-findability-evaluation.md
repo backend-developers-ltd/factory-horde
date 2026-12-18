@@ -62,7 +62,7 @@ FactoryHorde adds its own constraints. The audit runs in a networkless, CPU-only
 
 - checks the landing page at 390x844 for horizontal overflow and visible navigation;
 - types the first word of the first goal's first topic term into the first *visible* search box on the landing page, if there is one, waits up to 1.5 seconds for a visible result, and otherwise presses Enter and waits again;
-- explores breadth-first at 1280x800 by clicking every enabled link, button, tab and summary, treating each distinct screen as a state, clicking `#`, `#!` and `javascript:` controls by DOM index rather than skipping them as static self-URLs, skipping static URLs already visited or known to be broken, and starting every step as a first visit with empty cookies and storage while verifying that the restored `state_fingerprint` matches after reload and click replay;
+- explores breadth-first at 1280x800 by clicking every enabled link, button, tab and summary, treating each distinct screen as a state, except controls already tried on an earlier screen of the same page (pressed in a bounded second pass when they could still show a missing goal or a goal in fewer clicks, see `judge/README.md`), clicking `#`, `#!` and `javascript:` controls by DOM index rather than skipping them as static self-URLs, skipping static URLs already visited or known to be broken, and starting every step as a first visit with empty cookies and storage while verifying that the restored `state_fingerprint` matches after reload and click replay;
 - finds the states that show each goal's fact and the shortest click path to them;
 - prints the metrics and, for each decision screen on a shortest path, its headings, its options and the options that lead on, compressed to fit the 16 KiB the executor captures.
 
@@ -120,4 +120,5 @@ These figures come from the prototype, not the shipped code. They predate the cu
 Found in review of the implementation and not resolved yet:
 
 - Transparent text, text in a transparent child element and text under an opaque cover count as visible ([#64](https://github.com/backend-developers-ltd/factory-horde/issues/64)).
-- A cart that shows a running count creates a new state for each "Add to cart" click, so a small shop can reach the state limit.
+- A cart no longer grows without end ([#65](https://github.com/backend-developers-ltd/factory-horde/issues/65)), but each "Add to cart" still adds states, and controls below the fold under a dialog that covers the page are still listed and each costs a two-second failed click. A shop of 16 products whose "Added" dialog covers the page still reaches the time limit.
+- A goal behind two controls that were both there from the start, such as a choice and an "Apply" button, is found only by the second pass, which stops after 40 presses; pages take turns in it, but on the same page as a cart these presses can go first to the cart's own skipped buttons.

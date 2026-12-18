@@ -368,6 +368,150 @@ def test_score_crawl_min_depth_zero_deduplicates_landing_controls() -> None:
     assert out["on_page_efficiency"] == expected_eff
 
 
+def button(label: str, heading: str) -> dict[str, object]:
+    """One extracted button without a link."""
+    return {"tag": "BUTTON", "label": label, "parent_heading": heading, "href": ""}
+
+
+def screen(text: str, *controls: tuple[str, str]) -> dict[str, object]:
+    """Extracted info of one screen with its visible text and (label, parent heading) buttons."""
+    return {"visible_text": text, "controls": [button(*control) for control in controls]}
+
+
+def untried(
+    history: list[tuple[dict[str, object], tuple[str, str] | int]],
+    info: dict[str, object],
+    failed: list[list[tuple[str, str]]] | None = None,
+) -> list[str]:
+    """Label/heading of each control on `info` that `tried_controls` leaves to be pressed.
+
+    A step's clicked control is a (label, heading) button or its position on the earlier screen. Equal controls
+    get their order on `info` appended, from 1. `failed` lists, per step of `history`, the controls that could not
+    be clicked on its screen.
+    """
+    key = wayfinding_audit.control_key
+    failed = failed or [[] for _ in history]
+    steps = [
+        wayfinding_audit.Step(
+            earlier,
+            wayfinding_audit.control_keys(earlier)[clicked] if isinstance(clicked, int) else key(button(*clicked)),
+            {key(button(*c)) for c in not_clicked},
+        )
+        for (earlier, clicked), not_clicked in zip(history, failed, strict=True)
+    ]
+    tried = wayfinding_audit.tried_controls(steps, info)
+    keys = wayfinding_audit.control_keys(info)
+    repeated = {k._replace(nth=0) for k in keys if k.nth}
+    return [
+        f"{c['label']}/{c['parent_heading']}" + (f" ({k.nth + 1})" if k._replace(nth=0) in repeated else "")
+        for c, k in zip(cast(list[dict[str, object]], info["controls"]), keys, strict=True)
+        if k not in tried
+    ]
+
+
+ADD_0, ADD_1 = ("Add to cart", "Lamp 0"), ("Add to cart", "Lamp 1")
+
+
+def test_a_cart_count_needs_no_more_presses() -> None:
+    shop = screen("Shop\nLamp 0\nLamp 1\nCart", ADD_0, ADD_1)
+    one = screen("Shop\nLamp 0\nLamp 1\nCart (1)", ADD_0, ADD_1)
+    two = screen("Shop\nLamp 0\nLamp 1\nCart (2)", ADD_0, ADD_1)
+    assert untried([(shop, ADD_0)], one) == []
+    assert untried([(shop, ADD_0), (one, ADD_0)], two) == []
+    assert untried([(shop, ADD_0), (one, ADD_1)], two) == []
+
+
+def test_a_cart_listing_names_presses_only_the_button_just_clicked_again() -> None:
+    shop = screen("Shop\nCart", ADD_0, ADD_1)
+    one = screen("Shop\nCart (1) Lamp 0", ADD_0, ADD_1)
+    again = screen("Shop\nCart (2) Lamp 0", ADD_0, ADD_1)
+    assert untried([(shop, ADD_0)], one) == ["Add to cart/Lamp 0"]
+    assert untried([(shop, ADD_0), (one, ADD_0)], again) == []
+
+
+def test_a_cart_repeating_names_already_shown_needs_no_more_presses() -> None:
+    shop = screen("Shop\nLamp 0\nLamp 1\nCart", ADD_0, ADD_1)
+    one = screen("Shop\nLamp 0\nLamp 1\nCart: Lamp 0", ADD_0, ADD_1)
+    two = screen("Shop\nLamp 0\nLamp 1\nCart: Lamp 0, Lamp 0", ADD_0, ADD_1)
+    assert untried([(shop, ADD_0)], one) == []
+    assert untried([(shop, ADD_0), (one, ADD_0)], two) == []
+
+
+def test_a_next_page_of_a_catalog_tries_its_equal_buttons() -> None:
+    details, nxt = ("View details", ""), ("Next page", "")
+    first = screen("Amber lamp\nBirch lamp", details, details, nxt)
+    second = screen("Cedar lamp\nDune lamp", details, details, nxt)
+    assert untried([(first, nxt)], second) == ["View details/ (1)", "View details/ (2)", "Next page/"]
+
+
+def test_a_page_whose_dialog_is_closed_again_is_recognised() -> None:
+    shop = screen("Shop\nCart", ADD_0, ADD_1)
+    dialog = screen("Added", ("Continue shopping", ""))
+    back = screen("Shop\nCart (1) Lamp 0", ("In cart, add another", "Lamp 0"), ADD_1)
+    continued = ("Continue shopping", "")
+    assert untried([(shop, ADD_0), (dialog, continued)], back) == ["In cart, add another/Lamp 0"]
+    # Compared with the dialog alone, every button of the page would look new.
+    assert len(untried([(dialog, continued)], back)) == 2
+
+
+def test_a_next_button_stays_untried_while_the_text_changes() -> None:
+    nxt = ("Next", "")
+    overview, weight = screen("Overview", nxt), screen("Weight 120 g", nxt)
+    assert untried([(overview, nxt)], weight) == ["Next/"]
+
+
+def test_a_click_that_opens_a_different_view_tries_everything() -> None:
+    tabs = screen("Product", ("Overview", ""), ("Specs", ""))
+    specs = screen("Specs\nWeight 120 g", ("Specs", ""), ("Back", ""), ("Buy", ""))
+    assert untried([(tabs, ("Specs", ""))], specs) == ["Specs/", "Back/", "Buy/"]
+
+
+def test_controls_that_could_not_be_clicked_are_not_tried() -> None:
+    accept, faq, terms = ("Accept cookies", ""), ("FAQ", ""), ("Terms", "")
+    consent = screen("Cookies?\nShop", accept, faq, terms)
+    shop = screen("Shop", faq, terms)
+    # The dialog covered both links, so closing it leaves them to be pressed.
+    assert untried([(consent, accept)], shop, [[faq, terms]]) == ["FAQ/", "Terms/"]
+    # A link that another earlier screen could click stays tried.
+    terms_shown = screen("Shop\nTerms of sale", faq, terms)
+    assert untried([(consent, accept), (shop, terms)], terms_shown, [[faq, terms], []]) == ["Terms/"]
+
+
+def test_buttons_shown_by_load_more_are_untried() -> None:
+    details, more = ("View details", ""), ("Load more", "")
+    six = screen("Amber lamps", *[details] * 6, more)
+    twelve = screen("Amber lamps\nBirch lamps", *[details] * 12, more)
+    assert untried([(six, more)], twelve) == [*(f"View details/ ({n})" for n in range(7, 13)), "Load more/"]
+
+
+def test_identical_add_buttons_press_only_the_one_just_clicked_again() -> None:
+    add = ("Add to cart", "")
+    shop = screen("Shop\nCart", add, add, add)
+    one = screen("Shop\nCart (1) Lamp 1", add, add, add)
+    again = screen("Shop\nCart (2) Lamp 1", add, add, add)
+    assert untried([(shop, 1)], one) == ["Add to cart/ (2)"]
+    assert untried([(shop, 1), (one, 1)], again) == []
+
+
+def test_an_identical_button_that_changed_its_label_is_the_only_new_one() -> None:
+    add = ("Add to cart", "")
+    shop = screen("Shop\nCart", add, add, add)
+    one = screen("Shop\nCart (1) Lamp 1", add, ("In cart, add another", ""), add)
+    assert untried([(shop, 1)], one) == ["In cart, add another/"]
+
+
+def test_controls_under_a_dialog_shown_again_stay_tried() -> None:
+    faq, continued = ("FAQ", ""), ("Continue shopping", "")
+    shop = screen("Shop\nCart", ADD_0, ADD_1, faq)
+    dialog = screen("Added\nCart Lamp 0", continued, faq)
+    back = screen("Shop\nCart Lamp 0", ADD_0, ADD_1, faq)
+    again = screen("Added\nCart Lamp 0, Lamp 1", continued, faq)
+    # The dialog covered the link; nothing suggests it can be clicked while the same dialog is open again.
+    assert untried([(shop, ADD_0), (dialog, continued), (back, ADD_1)], again, [[], [faq], []]) == []
+    # Once the dialog is closed, the link that no other step clicked is left to be pressed.
+    assert untried([(dialog, continued)], back, [[faq]]) == ["Add to cart/Lamp 0", "Add to cart/Lamp 1", "FAQ/"]
+
+
 @browser
 def test_wayfinding_audit_repeats_cleanly_and_ignores_hidden_links(tmp_path: Path) -> None:
     project = build_clean_site(tmp_path / "project", hidden_links=True)
@@ -443,6 +587,28 @@ def test_control_that_cannot_be_clicked_is_not_broken(tmp_path: Path) -> None:
     summary = capture(IMAGE, site, tmp_path / "out")
     assert summary["broken_link_count"] == 0
     assert cast(dict[str, float], summary["metrics"])["site_health"] == 1.0
+
+
+@browser
+def test_links_under_a_dialog_shown_on_load_are_followed_once_it_is_closed(tmp_path: Path) -> None:
+    # The links lie below the viewport, so they are listed while the dialog still covers the page.
+    links = "".join(f"<p><a href='missing-{i}.html'>Missing {i}</a></p>" for i in range(2))
+    body = (
+        f"<p>Runtime 14 hours</p><div style='margin-top:1200px'>{links}</div>"
+        "<div id=consent style='position:fixed;inset:0;background:#fff'>"
+        "<button onclick='consent.remove()'>Accept cookies</button></div>"
+    )
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>TrailPro 600</h1>{body}")
+    goal: dict[str, object] = {
+        "id": "runtime",
+        "goal": "Find the runtime.",
+        "expected_fact": "14 hours",
+        "topic_terms": ["TrailPro 600"],
+    }
+    summary = capture(IMAGE, site, tmp_path / "out", [goal])
+    assert summary["broken_link_count"] == 2
 
 
 @browser
@@ -651,3 +817,224 @@ def test_pushstate_query_view_that_does_not_reload_is_not_explored(tmp_path: Pat
     assert summary["broken_link_count"] == 0 and summary["broken_asset_count"] == 0
     assert cast(dict[str, float], summary["metrics"])["site_health"] == 1.0
     assert summary["states_crawled"] == 2 and summary["edges_discovered"] == 3
+
+
+COUNTER = """<p id=cart>Cart</p><script>
+const n = () => +(localStorage.n || 0);
+const show = () => { cart.textContent = n() ? `Cart (${n()})` : 'Cart'; };
+show();
+document.querySelectorAll('.add').forEach(b => b.onclick = () => { localStorage.n = n() + 1; show(); });
+</script>"""
+DIALOG = """<p id=cart></p>
+<div id=added style="display:none;position:fixed;inset:0;background:#fff">
+<h2>Added</h2><button id=go>Continue shopping</button></div>
+<script>
+const items = () => JSON.parse(localStorage.items || '[]');
+const show = () => { cart.textContent = `Cart (${items().length}) ${[...new Set(items())].join(', ')}`; };
+show();
+document.querySelectorAll('.add').forEach(b => b.onclick = () => {
+  localStorage.items = JSON.stringify([...items(), b.closest('article').querySelector('h2').textContent]);
+  show(); b.textContent = 'In cart, add another'; added.style.display = 'block';
+});
+go.onclick = () => { added.style.display = 'none'; };
+</script>"""
+NAMES = """<p id=cart></p><script>
+const items = () => JSON.parse(localStorage.items || '[]');
+const show = () => { cart.textContent = `Cart (${items().length}) ${[...new Set(items())].join(', ')}`; };
+show();
+document.querySelectorAll('.add').forEach(b => b.onclick = () => {
+  localStorage.items = JSON.stringify([...items(), b.closest('div').querySelector('h2').textContent]);
+  show();
+});
+</script>"""
+# Each addition lists the lamp's name once more, so only the count tells the screens apart.
+REPEATED = NAMES.replace("[...new Set(items())]", "items()").replace("closest('div')", "closest('article')")
+
+
+def build_shop(root: Path, cart: str, card: str = "article") -> Path:
+    """An eight-lamp shop whose product pages are linked from the landing page; lamp 5 states its runtime."""
+    root.mkdir()
+
+    def article(i: int) -> str:
+        return (
+            f"<{card}><h2>Lamp {i}</h2><p><a href='lamp-{i}.html'>View lamp {i}</a></p>"
+            f"<button class=add>Add to cart</button></{card}>"
+        )
+
+    (root / "index.html").write_text(f"<!doctype html><h1>Shop</h1>{''.join(article(i) for i in range(8))}{cart}")
+    for i in range(8):
+        spec = "<p>Runtime 14 hours</p>" if i == 5 else ""
+        (root / f"lamp-{i}.html").write_text(f"<!doctype html><h1>Lamp {i} details</h1>{spec}{article(i)}{cart}")
+    return root
+
+
+@browser
+@pytest.mark.parametrize(
+    ("cart", "card"),
+    [(COUNTER, "article"), (DIALOG, "article"), (NAMES, "div"), (REPEATED, "article")],
+    ids=["count", "names-and-dialog", "names-on-cards-without-headings", "repeated-names"],
+)
+def test_filling_a_cart_does_not_use_up_the_crawl(tmp_path: Path, cart: str, card: str) -> None:
+    summary = capture(IMAGE, build_shop(tmp_path / "shop", cart, card), tmp_path / "out")
+    assert summary["crawl_limit"] is None
+
+
+@browser
+def test_a_goal_missing_from_a_shop_with_a_cart_raises_no_alert(tmp_path: Path) -> None:
+    goals: list[dict[str, object]] = [
+        {"id": "runtime", "goal": "Find the runtime.", "expected_fact": "14 hours", "topic_terms": ["Lamp 5"]},
+        {"id": "absent", "goal": "Find the warranty.", "expected_fact": "99 years", "topic_terms": ["Lamp 5"]},
+    ]
+    summary = capture(IMAGE, build_shop(tmp_path / "shop", COUNTER), tmp_path / "out", goals)
+    runtime, absent = cast(list[dict[str, object]], summary["goal_outcomes"])
+    assert summary["crawl_limit"] is None
+    assert runtime["min_depth"] == 1 and absent["reachable"] is False
+
+
+def one_page(tmp_path: Path, body: str, fact: str) -> dict[str, object]:
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>TrailPro 600</h1>{body}")
+    goal: dict[str, object] = {
+        "id": "runtime",
+        "goal": "Find the runtime.",
+        "expected_fact": fact,
+        "topic_terms": ["TrailPro 600"],
+    }
+    return cast(list[dict[str, object]], capture(IMAGE, site, tmp_path / "out", [goal])["goal_outcomes"])[0]
+
+
+@browser
+def test_details_shown_by_load_more_are_found(tmp_path: Path) -> None:
+    body = """<div id=list></div><button id=more>Load more</button><script>
+let shown = 6;
+const draw = () => {
+  list.innerHTML = Array.from({length: shown}, (_, i) =>
+    `<div><p>Lamp ${i}</p><button onclick="details(${i})">View details</button></div>`).join('');
+  more.hidden = shown >= 24;
+};
+const details = i => { list.innerHTML = `<p>Lamp ${i} runtime ${10 + i} hours</p>`; more.hidden = true; };
+more.onclick = () => { shown += 6; draw(); };
+draw();
+</script>"""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>Lamps</h1>{body}")
+    goal: dict[str, object] = {
+        "id": "runtime",
+        "goal": "Find the runtime of lamp 23.",
+        "expected_fact": "33 hours",
+        "topic_terms": ["Lamp 23"],
+    }
+    outcome = cast(list[dict[str, object]], capture(IMAGE, site, tmp_path / "out", [goal])["goal_outcomes"])[0]
+    assert outcome["reachable"] is True and outcome["min_depth"] == 4
+
+
+@browser
+def test_a_next_button_is_pressed_repeatedly(tmp_path: Path) -> None:
+    body = """<p id=view>Overview</p><button onclick="view.textContent = pages[++i % 4]">Next</button>
+<script>let i = 0; const pages = ['Overview', 'Weight and size', 'Beam', 'Runtime 14 hours'];</script>"""
+    assert one_page(tmp_path, body, "14 hours")["min_depth"] == 3
+
+
+@browser
+def test_a_screen_that_differs_only_in_a_number_is_kept(tmp_path: Path) -> None:
+    body = (
+        """<p id=view>Runtime 14 hours</p><button onclick="view.textContent = 'Runtime 9 hours'">High mode</button>"""
+    )
+    assert one_page(tmp_path, body, "9 hours")["min_depth"] == 1
+
+
+@browser
+def test_choice_then_an_apply_button_that_was_always_there_is_found(tmp_path: Path) -> None:
+    body = """<p id=mode></p><p id=view>Overview</p>
+<button onclick="pick('Low')">Low</button><button onclick="pick('High')">High</button>
+<button onclick="apply()">Apply</button>
+<script>
+let choice = '';
+const pick = c => { choice = c; mode.textContent = `Mode: ${c} selected`; };
+const apply = () => { if (choice === 'High') view.textContent = 'Runtime 14 hours'; };
+</script>"""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>TrailPro 600</h1>{body}")
+    goal: dict[str, object] = {
+        "id": "runtime",
+        "goal": "Find the runtime.",
+        "expected_fact": "14 hours",
+        "topic_terms": ["TrailPro 600"],
+    }
+    summary = capture(IMAGE, site, tmp_path / "out", [goal])
+    outcome = cast(list[dict[str, object]], summary["goal_outcomes"])[0]
+    assert outcome["min_depth"] == 2 and summary["crawl_limit"] is None
+
+
+@browser
+def test_a_shorter_way_behind_a_skipped_apply_button_is_found(tmp_path: Path) -> None:
+    # "Specs", "Details" and "Runtime" reach the goal in three clicks without a skipped control; "High" and the
+    # "Apply" button it leaves in place reach it in two.
+    body = """<p id=mode></p><div id=view>Overview</div>
+<button onclick="pick('Low')">Low</button><button onclick="pick('High')">High</button>
+<button onclick="apply()">Apply</button><button onclick="specs()">Specs</button>
+<script>
+let choice = '';
+const pick = c => { choice = c; mode.textContent = `${c} selected`; };
+const apply = () => { if (choice === 'High') view.textContent = 'Runtime 14 hours'; };
+const specs = () => { view.innerHTML = '<button onclick="details()">Details</button>'; };
+const details = () => { view.innerHTML = '<button onclick="runtime()">Runtime</button>'; };
+const runtime = () => { view.textContent = 'Runtime 14 hours'; };
+</script>"""
+    assert one_page(tmp_path, body, "14 hours")["min_depth"] == 2
+
+
+@browser
+def test_a_broken_details_page_on_a_second_catalog_page_is_found(tmp_path: Path) -> None:
+    # Both pages show their "View details" buttons in the same places, without headings or links.
+    body = """<div id=list></div><button id=next>Next page</button><script>
+const pages = [['Amber', 'Birch'], ['Cedar', 'Dune']];
+const draw = p => {
+  list.innerHTML = pages[p].map(name => `<div><p>${name} lamp</p>
+<button onclick="location.href = '${name.toLowerCase()}.html'">View details</button></div>`).join('');
+};
+next.onclick = () => draw(1);
+draw(0);
+</script>"""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>Lamps</h1>{body}")
+    for name in ("amber", "birch", "cedar"):
+        (site / f"{name}.html").write_text(f"<!doctype html><h1>{name} lamp</h1>")
+    # A goal the landing page shows leaves no reason for a second pass.
+    goal: dict[str, object] = {
+        "id": "amber",
+        "goal": "Find a lamp.",
+        "expected_fact": "Amber",
+        "topic_terms": ["Lamps"],
+    }
+    summary = capture(IMAGE, site, tmp_path / "out", [goal])
+    assert summary["broken_link_count"] == 1 and summary["crawl_limit"] is None
+
+
+@browser
+def test_an_accordion_on_another_page_leaves_the_second_pass_to_an_apply_button(tmp_path: Path) -> None:
+    # Opening the questions two at a time would take every press of the second pass before the shop had its turn.
+    questions = "".join(f"<details><summary>Question {chr(65 + i)}</summary><p>Answer</p></details>" for i in range(8))
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>Acme</h1><a href='shop.html'>Shop</a>{questions}")
+    (site / "shop.html").write_text("""<!doctype html><h1>Find a tent</h1>
+<button onclick="pick('winter')">Winter</button><button onclick="pick('summer')">Summer</button>
+<button onclick="apply()">Apply</button><p id=sel></p><div id=out></div><script>
+let season = null;
+const pick = s => { season = s; sel.textContent = `Chosen season: ${s}`; };
+const apply = () => { out.textContent = season ? `The ${season} tent weighs 2.4 kg.` : 'Choose a season first.'; };
+</script>""")
+    goal: dict[str, object] = {
+        "id": "tent",
+        "goal": "Find the tent.",
+        "expected_fact": "weighs 2.4 kg",
+        "topic_terms": ["tent"],
+    }
+    summary = capture(IMAGE, site, tmp_path / "out", [goal])
+    outcome = cast(list[dict[str, object]], summary["goal_outcomes"])[0]
+    assert outcome["min_depth"] == 3 and summary["crawl_limit"] is None
