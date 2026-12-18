@@ -851,8 +851,8 @@ document.querySelectorAll('.add').forEach(b => b.onclick = () => {
 REPEATED = NAMES.replace("[...new Set(items())]", "items()").replace("closest('div')", "closest('article')")
 
 
-def build_shop(root: Path, cart: str, card: str = "article") -> Path:
-    """An eight-lamp shop whose product pages are linked from the landing page; lamp 5 states its runtime."""
+def build_shop(root: Path, cart: str, card: str = "article", count: int = 8) -> Path:
+    """A lamp shop whose product pages are linked from the landing page; lamp 5 states its runtime."""
     root.mkdir()
 
     def article(i: int) -> str:
@@ -861,8 +861,8 @@ def build_shop(root: Path, cart: str, card: str = "article") -> Path:
             f"<button class=add>Add to cart</button></{card}>"
         )
 
-    (root / "index.html").write_text(f"<!doctype html><h1>Shop</h1>{''.join(article(i) for i in range(8))}{cart}")
-    for i in range(8):
+    (root / "index.html").write_text(f"<!doctype html><h1>Shop</h1>{''.join(article(i) for i in range(count))}{cart}")
+    for i in range(count):
         spec = "<p>Runtime 14 hours</p>" if i == 5 else ""
         (root / f"lamp-{i}.html").write_text(f"<!doctype html><h1>Lamp {i} details</h1>{spec}{article(i)}{cart}")
     return root
@@ -889,6 +889,19 @@ def test_a_goal_missing_from_a_shop_with_a_cart_raises_no_alert(tmp_path: Path) 
     runtime, absent = cast(list[dict[str, object]], summary["goal_outcomes"])
     assert summary["crawl_limit"] is None
     assert runtime["min_depth"] == 1 and absent["reachable"] is False
+
+
+@browser
+def test_a_dialog_covering_the_page_after_each_add_does_not_use_up_the_crawl(tmp_path: Path) -> None:
+    # Products below the fold stay listed under the dialog; each of their clicks would wait two seconds.
+    goal: dict[str, object] = {
+        "id": "shop",
+        "goal": "Find the shop.",
+        "expected_fact": "Lamp 0",
+        "topic_terms": ["Shop"],
+    }
+    summary = capture(IMAGE, build_shop(tmp_path / "shop", DIALOG, count=16), tmp_path / "out", [goal])
+    assert summary["crawl_limit"] is None
 
 
 def one_page(tmp_path: Path, body: str, fact: str) -> dict[str, object]:
@@ -1038,3 +1051,71 @@ const apply = () => { out.textContent = season ? `The ${season} tent weighs 2.4 
     summary = capture(IMAGE, site, tmp_path / "out", [goal])
     outcome = cast(list[dict[str, object]], summary["goal_outcomes"])[0]
     assert outcome["min_depth"] == 3 and summary["crawl_limit"] is None
+
+
+OVERLAY = "<div id=busy style='position:fixed;inset:0;background:#fff'>Loading</div>"
+SHOW_RUNTIME = (
+    "<div style='margin-top:1200px'><button onclick=\"view.textContent = 'Runtime 14 hours'\">Runtime</button></div>"
+)
+
+
+@browser
+@pytest.mark.parametrize(
+    ("body", "depth"),
+    [
+        (
+            f"<p id=view>Overview</p>{SHOW_RUNTIME}{OVERLAY}<script>setTimeout(() => busy.remove(), 1000)</script>",
+            1,
+        ),
+        (
+            """<p id=view>Overview</p><button onclick="open_()">Options</button><div id=more></div><script>
+const open_ = () => {
+  more.innerHTML = `<div style='margin-top:1200px'><button onclick="view.textContent = 'Colour red'">Colour</button>
+<button onclick="view.textContent = 'Runtime 14 hours'">Runtime</button></div>`;
+  busy.hidden = false;
+  setTimeout(() => { busy.hidden = true; }, 1000);
+};
+</script><div id=busy hidden style='position:fixed;inset:0;background:#fff'>Busy</div>""",
+            2,
+        ),
+    ],
+    ids=["on-load", "after-a-click"],
+)
+def test_controls_under_an_overlay_that_goes_away_are_clicked(tmp_path: Path, body: str, depth: int) -> None:
+    outcome = one_page(tmp_path, body, "14 hours")
+    assert outcome["reachable"] is True and outcome["min_depth"] == depth
+
+
+@browser
+def test_a_control_clear_of_a_fixed_bar_is_clicked_after_a_covered_one(tmp_path: Path) -> None:
+    body = (
+        "<p id=view>Overview</p><div style='position:relative;margin-top:1200px'><a href='about.html'>About us</a>"
+        "<div style='position:absolute;inset:0;background:#fff'></div></div>"
+        f"{SHOW_RUNTIME}<div style='height:1200px'></div>"
+        "<div style='position:fixed;bottom:0;left:0;right:0;height:200px;background:#eee'>Free shipping</div>"
+    )
+    assert one_page(tmp_path, body, "14 hours")["min_depth"] == 1
+
+
+@browser
+def test_a_link_whose_first_line_is_clear_of_a_fixed_bar_is_clicked_after_a_covered_one(tmp_path: Path) -> None:
+    # At the end of the page the link's middle stays under the bar, while Playwright clicks its first line.
+    body = (
+        "<style>body{margin:0}</style><p id=view>Overview</p>"
+        "<div style='position:relative;margin-top:1200px'><a href='about.html'>About us</a>"
+        "<div style='position:absolute;inset:0;background:#fff'></div></div><div style='height:1200px'></div>"
+        "<p style='width:90px;margin:0'><a href='runtime.html'>Read the full runtime table</a></p>"
+        "<div style='position:fixed;bottom:0;left:0;right:0;height:25px;background:#eee'>Free shipping</div>"
+    )
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(f"<!doctype html><h1>TrailPro 600</h1>{body}")
+    (site / "runtime.html").write_text("<!doctype html><h1>TrailPro 600</h1><p>Runtime 14 hours</p>")
+    goal: dict[str, object] = {
+        "id": "runtime",
+        "goal": "Find the runtime.",
+        "expected_fact": "14 hours",
+        "topic_terms": ["TrailPro 600"],
+    }
+    outcome = cast(list[dict[str, object]], capture(IMAGE, site, tmp_path / "out", [goal])["goal_outcomes"])[0]
+    assert outcome["reachable"] is True and outcome["min_depth"] == 1

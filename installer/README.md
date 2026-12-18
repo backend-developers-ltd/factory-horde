@@ -376,7 +376,7 @@ Because factories see only `specification`, every assumption of `visual-v1`, `wa
    - Include **all** concrete catalog, specification, pricing, schedule and policy facts directly in `specification` so every compliant site renders each `expected_fact` alongside its `topic_terms`.
    - Ask for clear multi-page or categorized navigation visible above the fold on both desktop and mobile (not hidden behind a desktop hamburger drawer or dumped onto one unnavigated page).
    - Ask for structured presentation — headings (`h1`–`h3`), product cards, tables and bullet/definition lists (`< 280` chars per text block) — rather than prose walls.
-   - Keep the implied state graph well within **150 states** and **180 seconds**. Every distinct page, tab, accordion, dropdown and dialog adds states; a cart counter or list no longer makes states without end, but each "Add to cart" still adds a few, and a dialog that covers the page after each click slows the crawl, so keep catalogs with a cart small.
+   - Keep the implied state graph well within **150 states** and **180 seconds**. Every distinct page, tab, accordion, dropdown and dialog adds states; a cart counter or list no longer makes states without end, but each "Add to cart" still adds a few, and a dialog that covers the page after each click slows the crawl, so keep catalogs with a cart small: each product of a shop with such a dialog adds about 7 states, which reaches the 150-state limit at about 21 products.
    - If you ask for a landing-page search input, state clearly that typing or pressing Enter filters or navigates cleanly to matching items.
 
 3. **Writing `wayfinding_goals`**:

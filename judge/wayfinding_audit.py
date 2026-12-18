@@ -222,6 +222,18 @@ MOBILE_NAV_JS = """(() => {
 
 EXTRACT_JS = EXTRACT_TEMPLATE.replace("__LIMITS__", json.dumps(LIMITS, sort_keys=True), 1)
 CONTROL_LOCATOR = "a[href], button, [role='button'], [role='tab'], summary"
+# Whether another element is on top of control __INDEX__, also once it is scrolled to the middle of the viewport.
+# Each line of a control that wraps is a box of its own, any of which a click can hit.
+COVERED_TEMPLATE = """(() => {
+  const el = document.querySelectorAll(__LOCATOR__)[__INDEX__];
+  const covered = () => [...el.getClientRects()].filter(r => r.width >= 1 && r.height >= 1).every(r => {
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return Boolean(top && !el.contains(top) && !top.contains(el));
+  });
+  if (!el || !covered()) return false;
+  el.scrollIntoView({block: 'center', behavior: 'instant'});
+  return covered();
+})()""".replace("__LOCATOR__", json.dumps(CONTROL_LOCATOR), 1)
 SEARCH_LOCATOR = 'input[type="search"], input[name*="search" i], input[id*="search" i], input[placeholder*="search" i]'
 DIGITS = re.compile(r"\d+")
 WORD = re.compile(r"[^\W\d_]+")
@@ -481,10 +493,23 @@ def restore_state(page: Page, state: Mapping[str, object]) -> bool:
     return state_fingerprint(cast(dict[str, object], isolated(page, EXTRACT_JS))) == str(state["fingerprint"])
 
 
-def click_control_and_wait(page: Page, dom_index: int, is_link: bool) -> None:
-    """Click a control and let page navigation or client-side updates settle."""
+def covered(page: Page, dom_index: int) -> bool:
+    """Whether another element covers a control; False when that cannot be measured."""
+    try:
+        return bool(isolated(page, COVERED_TEMPLATE.replace("__INDEX__", str(dom_index), 1)))
+    except Error, RuntimeError:
+        return False
+
+
+def click_control_and_wait(page: Page, dom_index: int, is_link: bool, skip_covered: bool = False) -> bool:
+    """Click a control and let page navigation or client-side updates settle.
+
+    Returns False without clicking when `skip_covered` is set and the control is covered.
+    """
     locator = page.locator(CONTROL_LOCATOR).nth(dom_index)
     locator.scroll_into_view_if_needed(timeout=1500)
+    if skip_covered and covered(page, dom_index):
+        return False
     locator.click(timeout=2000)
     if is_link:
         try:
@@ -492,6 +517,7 @@ def click_control_and_wait(page: Page, dom_index: int, is_link: bool) -> None:
         except Error:
             pass
     page.wait_for_timeout(35)
+    return True
 
 
 def probe_search(page: Page, probe_term: str) -> dict[str, object]:
@@ -718,6 +744,8 @@ def audit(
             # Second-pass presses by the page they start from, which take turns so that one page's toggles do not
             # use up the presses another page needs.
             page_presses: Counter[str] = Counter()
+            # States where a click failed under a covering element; their other covered controls are skipped at once.
+            covered_states: set[str] = set()
             stop: str | None = None
 
             def limit_reached() -> str | None:
@@ -785,12 +813,17 @@ def audit(
                 link = target_url or f"{sid}#{ctrl['dom_index']}"
 
                 failed_loads.clear()
+                dom_index = cast(int, ctrl["dom_index"])
                 try:
-                    click_control_and_wait(page, cast(int, ctrl["dom_index"]), is_link=bool(href))
+                    if not click_control_and_wait(
+                        page, dom_index, is_link=bool(href), skip_covered=sid in covered_states
+                    ):
+                        failed.add(key)
+                        return True
                     if bool(ctrl["is_menu_toggle"]):
                         probe_after = cast(dict[str, object], isolated(page, EXTRACT_JS))
                         if state_fingerprint(probe_after) == state_fingerprint(s_info):
-                            loc = page.locator(CONTROL_LOCATOR).nth(cast(int, ctrl["dom_index"]))
+                            loc = page.locator(CONTROL_LOCATOR).nth(dom_index)
                             loc.hover(timeout=1500)
                             page.wait_for_timeout(40)
                             act_kind = "hover"
@@ -800,6 +833,8 @@ def audit(
                         act_kind = "click"
                 except Error:
                     failed.add(key)
+                    if sid not in covered_states and covered(page, dom_index):
+                        covered_states.add(sid)
                     return True  # a control that cannot be clicked is not followed, but is no broken link
 
                 checked_links.add(link)
