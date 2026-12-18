@@ -392,7 +392,7 @@ def report_exit_code(report: dict[str, object], identity: dict[str, object]) -> 
         ValueError: Report fields, attribution or score/failure classification are invalid.
     """
     fields = {*identity, "checked_files", "score", "failure"}
-    if not fields <= set(report) <= {*fields, "categories", "alert"}:
+    if not fields <= set(report) <= {*fields, "categories", "category_weights", "alert"}:
         raise ValueError("Invalid existing report fields")
     alert = report.get("alert")
     if "alert" in report and (not isinstance(alert, str) or not 1 <= len(alert) <= 512):
@@ -407,6 +407,16 @@ def report_exit_code(report: dict[str, object], identity: dict[str, object]) -> 
         )
     ):
         raise ValueError("Invalid existing report categories")
+    weights = report.get("category_weights")
+    if ("category_weights" in report) != ("categories" in report) or (
+        "category_weights" in report
+        and (
+            not isinstance(weights, dict)
+            or set(cast(dict[object, object], weights)) != set(cast(dict[object, object], categories))
+            or not all(valid_weight(value) for value in cast(dict[object, object], weights).values())
+        )
+    ):
+        raise ValueError("Invalid existing report category weights")
     if type(report["protocol_version"]) is not int or any(report[key] != value for key, value in identity.items()):
         raise ValueError("Existing report attribution mismatch")
     checked = report["checked_files"]
@@ -2206,6 +2216,7 @@ def evaluate_locked(
     failure: str | None = None
     score: float | None = None
     categories: dict[str, float] | None = None
+    weights: dict[str, int] = {}
     alert: str | None = None
     try:
         specification = read_regular(input_dir / "specification.md")
@@ -2220,6 +2231,7 @@ def evaluate_locked(
             score, categories, alert = review(
                 specification, checked, policy, report_dir / "review.json", identity, call, sandbox
             )
+            weights = {category.name: category.weight for category in policy.categories}
     except InvalidSubmission as error:
         failure = f"Invalid submission: {error}"[:512]
     except ValueError as error:
@@ -2227,6 +2239,7 @@ def evaluate_locked(
     report: dict[str, object] = {**identity, "checked_files": checked, "score": score, "failure": failure}
     if categories is not None:
         report["categories"] = categories
+        report["category_weights"] = weights
     if alert is not None:
         report["alert"] = alert
     return report_exit_code(publish_json(path, report), identity)

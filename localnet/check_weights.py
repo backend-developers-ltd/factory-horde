@@ -6,6 +6,7 @@ import math
 import subprocess
 import time
 from datetime import UTC, datetime
+from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
 from typing import Protocol, cast
@@ -75,6 +76,8 @@ class Accepted(BaseModel):
     round_id: UUID
     miner_hotkey: str
     score: float = Field(ge=0, le=1, allow_inf_nan=False)
+    categories: dict[str, float] | None = None
+    category_weights: dict[str, int] | None = None
 
 
 class Decision(BaseModel):
@@ -159,7 +162,7 @@ def verify(root: Path, current: ChainSnapshot, previous: ChainSnapshot, calculat
             if plan.tasks
             else [round_path / hotkey / "result.json"]
         )
-        task_scores: list[float] = []
+        accepted: list[Accepted] = []
         for path in paths:
             result = Decision.model_validate_json(path.read_bytes())
             if (
@@ -169,8 +172,21 @@ def verify(root: Path, current: ChainSnapshot, previous: ChainSnapshot, calculat
                 or result.accepted.miner_hotkey != hotkey
             ):
                 raise RuntimeError("A weight recipient lacks a linked accepted task score")
-            task_scores.append(result.accepted.score)
-        scores[hotkey] = math.fsum(task_scores) / len(task_scores)
+            accepted.append(result.accepted)
+        if any(item.categories is None or item.category_weights is None for item in accepted):
+            # Without category weights (fixture mode, judges before them) the round score is the task mean.
+            scores[hotkey] = math.fsum(item.score for item in accepted) / len(accepted)
+            continue
+        # A category's score is its exact task-weighted mean; the round score is the plain mean of the categories.
+        categories: dict[str, list[tuple[float, int]]] = {}
+        for item in accepted:
+            for name, score in (item.categories or {}).items():
+                categories.setdefault(name, []).append((score, (item.category_weights or {})[name]))
+        means = [
+            float(sum((Fraction(s) * w for s, w in pairs), Fraction()) / sum(w for _, w in pairs))
+            for pairs in categories.values()
+        ]
+        scores[hotkey] = math.fsum(means) / len(means)
     if len(scores) != 5:
         raise RuntimeError("This acceptance run requires five registered successful baseline miners")
     maximum = max(scores.values())

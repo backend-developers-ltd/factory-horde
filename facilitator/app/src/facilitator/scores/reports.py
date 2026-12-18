@@ -25,6 +25,8 @@ class MinerReport:
     image: str
     score: float | None
     outcome: MinerOutcome
+    # its score by category name; None for a miner reported without categories
+    categories: dict[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -44,8 +46,16 @@ class RoundReport:
     miners: tuple[MinerReport, ...]
 
     def digest(self) -> str:
-        """A SHA-256 of the content, independent of the JSON's formatting and key order."""
-        canonical = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"), default=str)
+        """A SHA-256 of the content, independent of the JSON's formatting and key order.
+
+        Miners without categories leave the key out, so a report without them keeps the digest it had before
+        validators reported categories.
+        """
+        content = asdict(self)
+        for miner in content["miners"]:
+            if miner["categories"] is None:
+                del miner["categories"]
+        canonical = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -115,6 +125,7 @@ def _store(report: RoundReport, digest: str) -> None:
             uid=miner.uid,
             image=miner.image,
             score=miner.score,
+            categories=miner.categories,
             outcome=miner.outcome,
         )
         for miner in report.miners

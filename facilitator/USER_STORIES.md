@@ -12,8 +12,8 @@ As a visitor, I can see how the subnet's factories score, so that I know which f
 
 - When the facilitator follows a chain, the home page shows the factory that builds my app, with its miner, its share of the incentive and its score in the latest round.
 - I can see which miners won the past rounds and how often.
-- A chart shows each miner's score over the past rounds and marks when a miner sent a new version of their factory; pointing at a round lists every miner's score in it.
-- The latest round lists every miner with its factory, score and result, the unscored ones last, and marks its winner; miners with equal scores share a rank, and the factory in use, which builds my app, is marked as such.
+- A chart shows each miner's score over the past rounds, either its total or its score in one check I choose, and marks when a miner sent a new version of their factory; pointing at a round lists every miner's score in it.
+- The latest round lists every miner with its factory, total score, its score in each check and its result, the unscored ones last, and marks its winner; miners with equal scores share a rank, and the factory in use, which builds my app, is marked as such.
 - The page names the validator whose scores it shows, warns when those scores are random test scores or out of date, and refreshes on its own as new rounds arrive.
 - "Try it out" opens the wizard; when I already have a project, the button reads "Continue your project" instead.
 

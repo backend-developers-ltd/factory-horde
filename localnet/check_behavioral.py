@@ -15,7 +15,7 @@ from miner.miner import submit
 from validator.records import request_for
 from validator.result_repository import ResultRepository
 from validator.round_repository import RoundRepository
-from validator.weighing import mean_task_scores
+from validator.weighing import round_scores
 
 from .check import Registrations
 from .check_rounds import wait_for
@@ -84,7 +84,7 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
         if selected is None or len(selected[1]) != 5 * max(1, len(selected[0].tasks)):
             raise RuntimeError("Behavioral round has unavailable or missing evaluations")
         plan, accepted = selected
-    scores = {str(key): score for key, score in mean_task_scores(accepted).items()}
+    scores = {str(key): score.score for key, score in round_scores(accepted).items()}
     working = [score for hotkey, score in scores.items() if variants[hotkey] == 0]
     defective = [score for hotkey, score in scores.items() if variants[hotkey] != 0]
     if not adversarial and min(working) <= max(defective):

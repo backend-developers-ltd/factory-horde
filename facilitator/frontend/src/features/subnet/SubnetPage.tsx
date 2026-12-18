@@ -2,7 +2,7 @@ import { lazy, Suspense } from "react";
 import { describeError } from "../../api/errorMessages";
 import type { Scores } from "../../api/types";
 import { shortHotkey } from "../../domain/factory";
-import { factoryInUse, roundsWon, scoreChartData } from "../../domain/scores";
+import { factoryInUse, roundsWon } from "../../domain/scores";
 import { formatDateTime } from "../../domain/time";
 import { PageShell } from "../../layout/PageShell";
 import { SiteHeader } from "../../layout/SiteHeader";
@@ -90,7 +90,7 @@ function SubnetScores() {
           </p>
         }
       >
-        <ScoreChart data={scoreChartData(subnet.data)} />
+        <ScoreChart subnet={subnet.data} />
       </Suspense>
       {winners.length > 0 && <RoundsWonCard winners={winners} rounds={subnet.data.history.length} />}
       <MinersTable round={latest} inUse={inUse} />

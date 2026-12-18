@@ -37,7 +37,7 @@ from validator.health import ExecutorHealth, ExecutorMetrics, Readiness, fresh
 from validator.records import Record, RoundPlan, StopRequest, is_job_filename
 from validator.result_records import JobResult, ResultProjection
 from validator.result_repository import ResultRepository
-from validator.weighing import WeightCalculation, mean_category_scores, mean_task_scores
+from validator.weighing import WeightCalculation, round_scores
 
 _logger = structlog.get_logger(__name__)
 _events = Counter("factory_horde_health_checks_total", "Application readiness observations", ("outcome",))
@@ -293,6 +293,7 @@ class HealthSampler:
                     self.repository.authorize(result.request)
                     self.projections.add(name)
             usable = self.repository.latest_usable_round()
+            scored = {str(key): score for key, score in round_scores(usable[1]).items()} if usable else None
             completed_at = next((r.completed_at for r in rounds if usable and r.plan == usable[0]), None)
             snapshot = snapshot.model_copy(
                 update={
@@ -300,7 +301,7 @@ class HealthSampler:
                     "active_jobs": active,
                     "unresolved_jobs": unresolved,
                     "blocked_next_round": blocked,
-                    "usable_scores": len(mean_task_scores(usable[1])) if usable else 0,
+                    "usable_scores": len(scored or ()),
                     "usable_round_completed_at": completed_at,
                 }
             )
@@ -311,9 +312,11 @@ class HealthSampler:
                     start=rounds[-1].plan.deadlines.start,
                     end=rounds[-1].plan.deadlines.round_end,
                     usable_sequence=usable[0].sequence if usable else None,
-                    scores={str(key): score for key, score in mean_task_scores(usable[1]).items()} if usable else None,
+                    scores={key: score.score for key, score in scored.items()} if scored is not None else None,
                     factories=factory_names(usable[0]) if usable else None,
-                    categories={str(k): v for k, v in mean_category_scores(usable[1]).items()} if usable else None,
+                    categories={k: s.categories for k, s in scored.items() if s.categories is not None}
+                    if scored is not None
+                    else None,
                 )
                 if rounds
                 else None
@@ -435,12 +438,15 @@ class HealthCollector:
             if view.usable_sequence is not None and view.scores is not None:
                 yield gauge("usable_round_sequence", "Round that supplies current scores", view.usable_sequence)
                 yield by_factory(
-                    "usable_score", "Accepted score in the latest usable round", view.scores, view.factories or {}
+                    "usable_score",
+                    "Round score in the latest usable round: the mean of its category scores, else of its task scores",
+                    view.scores,
+                    view.factories or {},
                 )
             if view.categories:
                 family = GaugeMetricFamily(
                     "factory_horde_usable_category_score",
-                    "Accepted category score in the latest usable round, averaged over tasks",
+                    "Category score in the latest usable round, averaged over tasks by their category weights",
                     labels=["miner_hotkey", "factory", "category"],
                 )
                 for hotkey, scores in sorted(view.categories.items()):

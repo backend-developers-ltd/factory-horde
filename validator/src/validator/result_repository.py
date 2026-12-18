@@ -169,6 +169,7 @@ class ResultRepository:
                 factory_job_id=request.factory_job_id,
                 score=report.score,
                 categories=report.categories,
+                category_weights=report.category_weights,
                 accepted_at=datetime.now(UTC),
                 report_sha256=sha256(encode_record(report)).hexdigest(),
                 result_id=request.projection_id,

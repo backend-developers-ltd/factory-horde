@@ -20,6 +20,22 @@ export function isInUse(miner: SubnetMiner, inUse: BuildFactory | undefined): bo
   return inUse?.miner_hotkey === miner.hotkey && inUse.image === miner.factory.image;
 }
 
+/** The category the validator scores every task's written requirements in. */
+export const REQUIREMENTS_CATEGORY = "task-requirements";
+
+/** A category's name for people: `visual-v1` reads "Visual v1". */
+export function categoryLabel(category: string): string {
+  const words = category.replaceAll("-", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** The categories any of these scores has: the written requirements first, then the checks by name. */
+export function scoreCategories(scores: readonly { categories: Record<string, number> | null }[]): string[] {
+  const names = new Set(scores.flatMap((score) => Object.keys(score.categories ?? {})));
+  const checks = [...names].filter((name) => name !== REQUIREMENTS_CATEGORY).sort();
+  return names.has(REQUIREMENTS_CATEGORY) ? [REQUIREMENTS_CATEGORY, ...checks] : checks;
+}
+
 export const OUTCOME_LABELS: Record<MinerOutcome, string> = {
   scored: "Scored",
   submission_rejected: "Factory failed",
@@ -50,7 +66,7 @@ export interface ScoreSeries {
   color: string;
 }
 
-/** One chart row per round: each drawn miner's score, keyed by hotkey, and the miners with a new factory version. */
+/** One chart row per round: each drawn miner's score (the total or the chosen category's), keyed by hotkey, and the miners with a new factory version. */
 export interface ScoreRow {
   sequence: number;
   completed_at: string;
@@ -63,6 +79,8 @@ export interface ScoreChartData {
   rows: ScoreRow[];
   /** Miners that took part in the shown rounds but are not drawn. */
   hidden: number;
+  /** The categories scored in the shown rounds, in the order `scoreCategories` gives. */
+  categories: string[];
 }
 
 /** How far back from the latest round the score chart reaches. */
@@ -74,8 +92,9 @@ export const SCORE_CHART_PERIOD_MS = 7 * 24 * 60 * 60 * 1000;
  * order, so a miner keeps its colour while the same miners are drawn, whatever their ranks.
  *
  * The week ends at the latest round, a time the validator reported, because the visitor's clock may be wrong.
+ * With a `category`, the rows hold each miner's score in that category instead of its total.
  */
-export function scoreChartData(subnet: Scores): ScoreChartData {
+export function scoreChartData(subnet: Scores, category?: string): ScoreChartData {
   const newest = subnet.history.at(-1);
   const since = newest === undefined ? 0 : Date.parse(newest.completed_at) - SCORE_CHART_PERIOD_MS;
   const history = subnet.history.filter((round) => Date.parse(round.completed_at) >= since);
@@ -93,11 +112,15 @@ export function scoreChartData(subnet: Scores): ScoreChartData {
       sequence: round.sequence,
       completed_at: round.completed_at,
       scores: Object.fromEntries(
-        drawn.map((hotkey) => [hotkey, round.scores.find((score) => score.hotkey === hotkey)?.score ?? null]),
+        drawn.map((hotkey) => {
+          const score = round.scores.find((other) => other.hotkey === hotkey);
+          return [hotkey, (category === undefined ? score?.score : score?.categories?.[category]) ?? null];
+        }),
       ),
       newVersions: round.scores.filter((score) => score.new_version).map((score) => score.hotkey),
     })),
     hidden: everyone.length - drawn.length,
+    categories: scoreCategories(history.flatMap((round) => round.scores)),
   };
 }
 

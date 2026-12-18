@@ -10,12 +10,14 @@ import httpx
 import structlog
 from nexus.v1 import ActorBuilder, Context, ContextStore, Hotkey, PipeToBus, Transform, TransformActor
 from prometheus_client import Counter, Histogram
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from validator.records import (
+    CohortMember,
     ImageReference,
     JudgeMode,
     MinerHotkey,
+    Name,
     NonnegativeInt,
     Record,
     RoundRecord,
@@ -25,7 +27,7 @@ from validator.records import (
     is_job_filename,
 )
 from validator.result_repository import ResultRepository, RoundOutcome
-from validator.weighing import mean_task_scores, select_winner
+from validator.weighing import RoundScore, round_scores, select_winner
 
 _logger = structlog.get_logger(__name__)
 _events = Counter("factory_horde_score_reports_total", "Round score report outcomes", ("outcome",))
@@ -39,7 +41,10 @@ type MinerOutcome = Literal["scored", "submission_rejected", "evaluation_unavail
 
 
 class MinerReport(BaseModel):
-    """One miner's result in a round; `score` is the mean over tasks, absent unless every task was scored."""
+    """One miner's result in a round; `score` is absent unless every task was scored.
+
+    `categories` is left out for an unscored miner and for one scored by its task scores alone.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -47,6 +52,7 @@ class MinerReport(BaseModel):
     uid: NonnegativeInt
     image: ImageReference
     score: Score | None
+    categories: dict[Name, Score] | None = Field(default=None, exclude_if=lambda v: v is None)
     outcome: MinerOutcome
 
 
@@ -97,7 +103,7 @@ def build_report(record: RoundRecord, outcome: RoundOutcome, identity: ReportIde
     if record.completed_at is None:
         raise ValueError("Only a completed round can be reported")
     plan = record.plan
-    scores = mean_task_scores(outcome.scores)
+    scores = round_scores(outcome.scores)
     members = {member.miner_hotkey: member for member in plan.cohort}
     return RoundReport(
         validator_hotkey=identity.validator_hotkey,
@@ -109,17 +115,21 @@ def build_report(record: RoundRecord, outcome: RoundOutcome, identity: ReportIde
         end=plan.deadlines.round_end,
         completed_at=record.completed_at,
         judge_mode=plan.evaluation.mode if plan.evaluation is not None else "fixture",
-        winner=select_winner(scores, plan.round_id) if scores else None,
+        winner=select_winner({key: s.score for key, s in scores.items()}, plan.round_id) if scores else None,
         miners=tuple(
-            MinerReport(
-                hotkey=hotkey,
-                uid=member.uid,
-                image=member.image,
-                score=scores.get(Hotkey(hotkey)),
-                outcome="scored" if Hotkey(hotkey) in scores else _excluded(outcome, hotkey),
-            )
-            for hotkey, member in sorted(members.items())
+            _miner(hotkey, member, scores.get(Hotkey(hotkey)), outcome) for hotkey, member in sorted(members.items())
         ),
+    )
+
+
+def _miner(hotkey: str, member: CohortMember, score: RoundScore | None, outcome: RoundOutcome) -> MinerReport:
+    return MinerReport(
+        hotkey=hotkey,
+        uid=member.uid,
+        image=member.image,
+        score=score.score if score is not None else None,
+        categories=dict(score.categories) if score is not None and score.categories is not None else None,
+        outcome="scored" if score is not None else _excluded(outcome, hotkey),
     )
 
 

@@ -151,7 +151,14 @@ def test_latest_usable_round_includes_successful_zero_scores(sampler: HealthSamp
     fixture.coordinator().tick(plan.deadlines.evaluation_start, BEAT)
     judge = request_for(plan, member, "judge")
     fixture.status(judge)
-    report = sampler.repository.rounds.report(judge).model_copy(update={"categories": {"task-requirements": 0.0}})
+    # The task weighs visual-v1 three times (score 0.75); the round score is the plain category mean, 0.5.
+    report = sampler.repository.rounds.report(judge).model_copy(
+        update={
+            "score": 0.75,
+            "categories": {"task-requirements": 0.0, "visual-v1": 1.0},
+            "category_weights": {"task-requirements": 1, "visual-v1": 3},
+        }
+    )
     sampler.repository.files.replace(f"{judge.report_dir}/report.json", report)
     completed = plan.deadlines.round_end - timedelta(seconds=1)
     fixture.coordinator().tick(completed, BEAT)
@@ -184,13 +191,14 @@ def test_latest_usable_round_includes_successful_zero_scores(sampler: HealthSamp
     label = f'{{miner_hotkey="{member.miner_hotkey}"}}'
     factory = f'{{factory="example/factory",miner_hotkey="{member.miner_hotkey}"}}'
     assert sampler.round_view is not None and sampler.round_view.scores is not None
-    score = sampler.round_view.scores[member.miner_hotkey]
+    assert sampler.round_view.scores[member.miner_hotkey] == 0.5
     for line in (
         f"factory_horde_round_sequence {float(plan.sequence)}",
         "factory_horde_round_miners 1.0",
         f"factory_horde_usable_round_sequence {float(plan.sequence)}",
-        f"factory_horde_usable_score{factory} {score}",
+        f"factory_horde_usable_score{factory} 0.5",
         f'factory_horde_usable_category_score{{category="task-requirements",{factory[1:]} 0.0',
+        f'factory_horde_usable_category_score{{category="visual-v1",{factory[1:]} 1.0',
         f"factory_horde_calculated_weight{factory} 1.0",
         "factory_horde_chain_validator_permit 1.0",
         "factory_horde_chain_validator_last_update_block 5.0",

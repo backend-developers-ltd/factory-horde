@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from django.urls import reverse
@@ -344,6 +345,9 @@ class ChangeRequestSerializer(BuildRequestSerializer):
 
 HOTKEY_PATTERN = r"^[1-9A-HJ-NP-Za-km-z]{48}\Z"
 IMAGE_PATTERN = r"^ghcr\.io/[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+@sha256:[0-9a-f]{64}\Z"
+CATEGORY_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
+CATEGORY_MAX_LENGTH = 64
+MAX_CATEGORIES = 32
 
 
 class MinerReportSerializer(serializers.Serializer):
@@ -351,7 +355,30 @@ class MinerReportSerializer(serializers.Serializer):
     uid = serializers.IntegerField(min_value=0)
     image = serializers.RegexField(IMAGE_PATTERN, max_length=IMAGE_MAX_LENGTH)
     score = serializers.FloatField(min_value=0, max_value=1, allow_null=True)
+    # left out by validators that do not report categories
+    categories = serializers.DictField(
+        child=serializers.FloatField(min_value=0, max_value=1), allow_null=True, required=False
+    )
     outcome = serializers.ChoiceField(choices=MinerOutcome.choices)
+
+    def validate_categories(self, categories: dict[str, float] | None) -> dict[str, float] | None:
+        if categories is None:
+            return None
+        if len(categories) > MAX_CATEGORIES:
+            raise serializers.ValidationError(f"A miner can have at most {MAX_CATEGORIES} categories.")
+        for name in categories:
+            if len(name) > CATEGORY_MAX_LENGTH or not CATEGORY_PATTERN.match(name):
+                raise serializers.ValidationError(f"{name!r} is not a valid category name.")
+        return categories
+
+
+def _categories_fit_score(miner: dict[str, Any]) -> bool:
+    """Reported categories are null for an unscored miner and a non-empty object for a scored one."""
+    if "categories" not in miner:
+        return True
+    if miner["score"] is None:
+        return miner["categories"] is None
+    return bool(miner["categories"])
 
 
 class RoundReportSerializer(serializers.Serializer):
@@ -376,6 +403,8 @@ class RoundReportSerializer(serializers.Serializer):
             raise serializers.ValidationError({"miners": "Each miner may appear only once."})
         if any((miner["score"] is None) != (miner["outcome"] != MinerOutcome.SCORED) for miner in miners):
             raise serializers.ValidationError({"miners": "Exactly the scored miners have a score."})
+        if not all(_categories_fit_score(miner) for miner in miners):
+            raise serializers.ValidationError({"miners": "Exactly the scored miners have categories, if any."})
         scored = {miner["hotkey"] for miner in miners if miner["score"] is not None}
         winner = attrs["winner"]
         if (winner is None and scored) or (winner is not None and winner not in scored):
@@ -402,6 +431,7 @@ class RoundReportSerializer(serializers.Serializer):
                     image=miner["image"],
                     score=miner["score"],
                     outcome=MinerOutcome(miner["outcome"]),
+                    categories=miner.get("categories"),
                 )
                 for miner in data["miners"]
             ),
@@ -418,6 +448,7 @@ class SubnetMinerSerializer(serializers.Serializer):
     uid = serializers.IntegerField()
     factory = SubnetFactorySerializer()
     score = serializers.FloatField(allow_null=True)
+    categories = serializers.DictField(child=serializers.FloatField(), allow_null=True)
     outcome = serializers.CharField()
     new_version = serializers.BooleanField()
 
@@ -437,6 +468,7 @@ class ScoreSerializer(serializers.Serializer):
     hotkey = serializers.CharField()
     factory = serializers.CharField()
     score = serializers.FloatField(allow_null=True)
+    categories = serializers.DictField(child=serializers.FloatField(), allow_null=True)
     new_version = serializers.BooleanField()
 
 

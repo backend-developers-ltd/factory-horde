@@ -34,6 +34,8 @@ class Miner:
     uid: int
     factory: Factory
     score: float | None
+    # its score by category name; None when unscored or reported without categories
+    categories: dict[str, float] | None
     outcome: str
     # its factory image differs from the one it had in its previous shown round
     new_version: bool
@@ -58,6 +60,7 @@ class Score:
     hotkey: str
     factory: str
     score: float | None
+    categories: dict[str, float] | None
     new_version: bool
 
 
@@ -143,6 +146,7 @@ def _miner(result: MinerResult, new_version: bool) -> Miner:
         uid=result.uid,
         factory=factory_of(result.image),
         score=result.score,
+        categories=result.categories,
         outcome=result.outcome,
         new_version=new_version,
     )
@@ -158,6 +162,7 @@ def _past(stored: Round, new_versions: set[tuple[int, str]]) -> PastRound:
                 hotkey=miner.hotkey,
                 factory=factory_of(miner.image).name,
                 score=miner.score,
+                categories=miner.categories,
                 new_version=(stored.pk, miner.hotkey) in new_versions,
             )
             for miner in sorted(stored.miners.all(), key=lambda miner: miner.hotkey)

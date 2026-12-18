@@ -777,6 +777,7 @@ def test_task_without_checks_scores_one_category(directories: Directories) -> No
     assert run_judge(directories, FakeModel(decision(), reply("met", "unmet"))) == 0
     report = load(directories[2] / "report.json")
     assert report["score"] == 0.75 and report["categories"] == {"task-requirements": 0.75}
+    assert report["category_weights"] == {"task-requirements": 1}
     assert load(directories[2] / "review.json")["categories"] == [
         {"name": "task-requirements", "check": None, "weight": 1, "requirements": [1, 2], "score": 0.75}
     ]
@@ -785,12 +786,12 @@ def test_task_without_checks_scores_one_category(directories: Directories) -> No
 def test_fixture_and_failed_reports_have_no_categories(directories: Directories) -> None:
     policy(directories[0], ["Print greeting"], "fixture", extra={"check_weight": CHECKED})
     assert run_judge(directories, FakeModel()) == 0
-    assert "categories" not in load(directories[2] / "report.json")
+    assert not {"categories", "category_weights"} & set(load(directories[2] / "report.json"))
     for path in directories[2].iterdir():
         path.unlink()
     policy(directories[0], ["Add"])
     assert run_judge(directories, FakeModel(*[ReviewError("overloaded")] * judge.MODEL_ATTEMPTS)) == 75
-    assert "categories" not in load(directories[2] / "report.json")
+    assert not {"categories", "category_weights"} & set(load(directories[2] / "report.json"))
 
 
 @pytest.mark.parametrize(
@@ -848,6 +849,37 @@ def test_existing_report_with_invalid_categories_is_refused(directories: Directo
     (directories[2] / "report.json").write_text(json.dumps({**report, "categories": categories}))
     with pytest.raises(ValueError, match="categories"):
         run_judge(directories, FakeModel())
+
+
+@pytest.mark.parametrize(
+    "weights",
+    [None, {}, {"task-requirements": 0}, {"task-requirements": 1001}, {"task-requirements": True}, {"other": 1}, [1]],
+)
+def test_existing_report_with_invalid_category_weights_is_refused(directories: Directories, weights: object) -> None:
+    assert run_judge(directories, FakeModel(decision(), reply("met"))) == 0
+    report = load(directories[2] / "report.json")
+    assert report["category_weights"] == {"task-requirements": 1}
+    assert run_judge(directories, FakeModel()) == 0
+    if weights is None:
+        report.pop("category_weights")
+    else:
+        report["category_weights"] = weights
+    (directories[2] / "report.json").write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="Invalid existing report category weights"):
+        run_judge(directories, FakeModel())
+
+
+def test_existing_report_with_weights_but_no_categories_is_refused(directories: Directories) -> None:
+    identity, _ = judge.manifest_identity(directories[0])
+    report: dict[str, object] = {
+        **identity,
+        "checked_files": ["index.html"],
+        "score": 1.0,
+        "failure": None,
+        "category_weights": {"task-requirements": 1},
+    }
+    with pytest.raises(ValueError, match="Invalid existing report category weights"):
+        judge.report_exit_code(report, identity)
 
 
 @pytest.mark.parametrize("weights", [[1], [1, 0], [1, 1.5], [1, 1001], [1, True], "x"])
@@ -1355,6 +1387,7 @@ def test_categories_score_the_weighted_mean(directories: Directories, capsys: py
     report = load(directories[2] / "report.json")
     scores = {"task-requirements": 0.5, "visual-v1": 0.875}
     assert report["categories"] == scores and report["score"] == review["score"]
+    assert report["category_weights"] == {"task-requirements": 3, "visual-v1": 1}
     logged = [json.loads(line) for line in capsys.readouterr().out.splitlines() if "judge_reviewed" in line]
     assert [event["categories"] for event in logged] == [scores]
 
@@ -1951,6 +1984,7 @@ def test_wayfinding_check_grades_with_visual_and_recovers_cleanly(directories: D
     report = load(directories[2] / "report.json")
     cats = cast(dict[str, float], report["categories"])
     assert cats == {"task-requirements": 1.0, "visual-v1": 1.0, "wayfinding-v1": wf_record["score"]}
+    assert report["category_weights"] == {"task-requirements": 1, "visual-v1": 1, "wayfinding-v1": 2}
     assert "alert" not in report
     assert report["score"] == pytest.approx((1.0 + 1.0 + 2.0 * cast(float, wf_record["score"])) / 4.0)
     # Replay without report.json re-verifies retained wayfinding.json with zero model/sandbox calls

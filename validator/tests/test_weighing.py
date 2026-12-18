@@ -3,6 +3,7 @@
 import math
 from dataclasses import dataclass, field
 from datetime import timedelta
+from fractions import Fraction
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,20 +23,23 @@ from pylon_client.artanis.v1 import GetNeuronsResponse
 
 from validator.main import Settings, Validator
 from validator.record_files import decode_record
-from validator.records import AcceptedResult, RoundPlan, RoundRecord
+from validator.records import AcceptedResult, RoundPlan, RoundRecord, request_for
 from validator.result_repository import ResultRepository
 from validator.result_store import FileTaskResultStore
+from validator.round_repository import RoundRepository
 from validator.weighing import (
     Membership,
     NoUsableScores,
     RegistrationChanged,
+    RoundScore,
     Weigher,
     WeightCalculation,
-    mean_category_scores,
+    round_scores,
     winner_weights,
 )
 from validator.weight_gate import WeightGate
 
+from .test_coordinator import Fixture
 from .test_results import BEAT, FIXTURES, Pair
 from .test_results import pair as pair
 
@@ -237,16 +241,113 @@ def test_graph_wires_same_mechanism_and_store(tmp_path: Path) -> None:
     assert gate.weigher.store is validator.tasks.store_provider.get_task_result_store()
 
 
-def _result(miner: Hotkey, score: float, categories: dict[str, float] | None) -> AcceptedResult:
+def _result(
+    miner: Hotkey, score: float, categories: dict[str, float] | None, weights: dict[str, int] | None = None
+) -> AcceptedResult:
     base = decode_record((FIXTURES / "accepted.json").read_bytes(), AcceptedResult)
     return AcceptedResult.model_validate(
-        base.model_dump() | {"miner_hotkey": miner, "score": score, "categories": categories}
+        base.model_dump()
+        | {"miner_hotkey": miner, "score": score, "categories": categories, "category_weights": weights}
     )
 
 
-def test_category_scores_average_over_the_tasks_that_have_them() -> None:
-    one = _result(A, 0.9, {"task-requirements": 1.0, "visual-v1": 0.5})
-    two = _result(A, 0.5, {"task-requirements": 0.5})
-    legacy = _result(B, 0.5, None)
-    assert mean_category_scores([one, two, legacy]) == {A: {"task-requirements": 0.75, "visual-v1": 0.5}}
-    assert mean_category_scores([legacy]) == {}
+def test_round_score_is_the_mean_of_task_weighted_category_scores() -> None:
+    tasks = [
+        _result(A, 0.9, {"task-requirements": 0.9, "visual-v1": 0.7}, {"task-requirements": 1, "visual-v1": 2}),
+        _result(A, 0.7, {"task-requirements": 0.7, "visual-v1": 0.85}, {"task-requirements": 3, "visual-v1": 1}),
+        _result(A, 0.5, {"task-requirements": 0.6, "wayfinding-v1": 0.5}, {"task-requirements": 1, "wayfinding-v1": 5}),
+    ]
+    scored = round_scores(tasks)[A]
+    assert scored.categories == {
+        "task-requirements": pytest.approx(0.72),
+        "visual-v1": pytest.approx(0.75),
+        "wayfinding-v1": 0.5,
+    }
+    assert list(scored.categories or ()) == ["task-requirements", "visual-v1", "wayfinding-v1"]
+    assert scored.score == pytest.approx(0.6567, abs=5e-5)
+    assert scored.score == pytest.approx((Fraction(18, 25) + Fraction(3, 4) + Fraction(1, 2)) / 3)
+
+
+def test_a_category_counts_only_the_tasks_that_have_it() -> None:
+    one = _result(A, 0.9, {"task-requirements": 1.0, "visual-v1": 0.5}, {"task-requirements": 1, "visual-v1": 4})
+    two = _result(A, 0.5, {"task-requirements": 0.5}, {"task-requirements": 1})
+    assert round_scores([one, two]) == {A: RoundScore(0.625, {"task-requirements": 0.75, "visual-v1": 0.5})}
+
+
+@pytest.mark.parametrize("weight", [1, 3, 6, 9])
+def test_a_weight_does_not_change_a_single_task_score(weight: int) -> None:
+    # The two miners tie at 0.35; weighting one task's category must not untie them by rounding.
+    weights = {"task-requirements": weight, "visual-v1": 1}
+    results = [
+        _result(A, 0.0, {"task-requirements": 0.2, "visual-v1": 0.5}, weights),
+        _result(B, 0.0, {"task-requirements": 0.7, "visual-v1": 0.0}, weights),
+    ]
+    assert round_scores(results) == {
+        A: RoundScore(0.35, {"task-requirements": 0.2, "visual-v1": 0.5}),
+        B: RoundScore(0.35, {"task-requirements": 0.7, "visual-v1": 0.0}),
+    }
+
+
+def test_proportional_weights_score_the_same() -> None:
+    def scored(scale: int) -> RoundScore:
+        one = _result(A, 0.0, {"task-requirements": 0.2}, {"task-requirements": scale})
+        two = _result(A, 0.0, {"task-requirements": 0.7}, {"task-requirements": 2 * scale})
+        return round_scores([one, two])[A]
+
+    assert scored(1) == scored(3)
+
+
+def test_results_without_category_weights_score_the_task_mean() -> None:
+    # A judge before category weights: the round was scored by the task scores, whatever its categories.
+    earlier = [
+        _result(A, 0.75, {"task-requirements": 1.0, "visual-v1": 0.0}),
+        _result(B, 0.625, {"task-requirements": 0.625, "visual-v1": 0.625}),
+    ]
+    assert round_scores(earlier) == {A: RoundScore(0.75, None), B: RoundScore(0.625, None)}
+    plain = [_result(A, score, None) for score in (0.1, 0.2, 0.7)]
+    assert round_scores(plain) == {A: RoundScore(math.fsum((0.1, 0.2, 0.7)) / 3, None)}
+    weighted = _result(A, 0.9, {"task-requirements": 1.0, "visual-v1": 0.5}, {"task-requirements": 1, "visual-v1": 1})
+    assert round_scores([weighted, _result(A, 0.5, None)]) == {A: RoundScore(0.7, None)}
+
+
+def test_round_scores_keep_miners_apart() -> None:
+    results = [
+        _result(A, 0.75, {"task-requirements": 1.0, "visual-v1": 0.0}, {"task-requirements": 3, "visual-v1": 1}),
+        _result(B, 0.4, None),
+    ]
+    assert round_scores(results) == {
+        A: RoundScore(0.5, {"task-requirements": 1.0, "visual-v1": 0.0}),
+        B: RoundScore(0.4, None),
+    }
+
+
+def test_weigher_picks_the_winner_by_category_mean(tmp_path: Path) -> None:
+    repo = ResultRepository(RoundRepository(tmp_path), "fixture")
+    fixture = Fixture(repo)
+    plan = fixture.start()
+    first, second = plan.cohort
+    for member in plan.cohort:
+        fixture.status(request_for(plan, member, "factory"))
+    fixture.coordinator().tick(plan.deadlines.evaluation_start, BEAT)
+    # The first miner's task score is higher (0.75 > 0.6), but its category mean is lower (0.5 < 0.6).
+    reports = (
+        (first, 0.75, {"task-requirements": 1.0, "visual-v1": 0.0}, {"task-requirements": 3, "visual-v1": 1}),
+        (second, 0.6, {"task-requirements": 0.6, "visual-v1": 0.6}, {"task-requirements": 1, "visual-v1": 1}),
+    )
+    for member, score, categories, weights in reports:
+        job = request_for(plan, member, "judge")
+        fixture.status(job)
+        update = {"score": score, "categories": categories, "category_weights": weights}
+        repo.files.replace(f"{job.report_dir}/report.json", repo.rounds.report(job).model_copy(update=update))
+    fixture.coordinator().tick(plan.deadlines.round_end - timedelta(seconds=1), BEAT)
+    uids = {Hotkey(member.miner_hotkey): member.uid for member in plan.cohort}
+    weigher = Weigher(FileTaskResultStore(repo), lambda: Membership(1000, uids))
+    _, _, scores = weigher.select()
+    usable = repo.latest_usable_round()
+    assert usable is not None
+    assert [result.category_weights for result in usable[1]] == [
+        {"task-requirements": 3, "visual-v1": 1},
+        {"task-requirements": 1, "visual-v1": 1},
+    ]
+    assert scores == {Hotkey(first.miner_hotkey): 0.5, Hotkey(second.miner_hotkey): 0.6}
+    assert winner_weights(scores, plan.round_id)[Hotkey(second.miner_hotkey)] == 0.9

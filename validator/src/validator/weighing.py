@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fractions import Fraction
 from hashlib import sha256
 from math import fsum, isfinite
 from typing import Literal
@@ -108,24 +109,41 @@ class WeightCalculation(Record):
     weights: dict[MinerHotkey, Score]
 
 
-def mean_task_scores(accepted: Sequence[AcceptedResult]) -> dict[Hotkey, float]:
-    """Give every frozen task equal weight in each eligible miner's round score."""
-    grouped: dict[Hotkey, list[float]] = {}
-    for result in accepted:
-        grouped.setdefault(Hotkey(result.miner_hotkey), []).append(result.score)
-    return {key: fsum(values) / len(values) for key, values in grouped.items()}
+@dataclass(frozen=True)
+class RoundScore:
+    """A miner's round score with its category scores, or without them when it is the mean of its task scores."""
+
+    score: float
+    categories: Mapping[str, float] | None
 
 
-def mean_category_scores(accepted: Sequence[AcceptedResult]) -> dict[Hotkey, dict[str, float]]:
-    """Average each category over a miner's tasks that have it; results without categories add none."""
-    grouped: dict[Hotkey, dict[str, list[float]]] = {}
+def round_scores(accepted: Sequence[AcceptedResult]) -> dict[Hotkey, RoundScore]:
+    """Score each miner: every category is averaged over its tasks by their weights, then categories equally.
+
+    A miner with a result that has no category weights (fixture mode, judges before them) scores the mean of its
+    task scores, as rounds did then, and has no category scores.
+    """
+    grouped: dict[Hotkey, list[AcceptedResult]] = {}
     for result in accepted:
-        for name, score in (result.categories or {}).items():
-            grouped.setdefault(Hotkey(result.miner_hotkey), {}).setdefault(name, []).append(score)
-    return {
-        key: {name: fsum(values) / len(values) for name, values in sorted(scores.items())}
-        for key, scores in grouped.items()
-    }
+        grouped.setdefault(Hotkey(result.miner_hotkey), []).append(result)
+    rounds: dict[Hotkey, RoundScore] = {}
+    for key, results in grouped.items():
+        if any(result.category_weights is None for result in results):
+            rounds[key] = RoundScore(fsum(result.score for result in results) / len(results), None)
+            continue
+        categories: dict[str, list[tuple[float, int]]] = {}
+        for result in results:
+            for name, score in (result.categories or {}).items():
+                categories.setdefault(name, []).append((score, (result.category_weights or {})[name]))
+        # Exact fractions: a weight that cancels out, as in a single task, must not change the score by rounding.
+        means = {
+            name: float(
+                sum((Fraction(score) * weight for score, weight in pairs), Fraction()) / sum(w for _, w in pairs)
+            )
+            for name, pairs in sorted(categories.items())
+        }
+        rounds[key] = RoundScore(fsum(means.values()) / len(means), means)
+    return rounds
 
 
 class Weigher:
@@ -145,7 +163,7 @@ class Weigher:
             raise NoUsableScores("No completed round with accepted scores")
         plan, accepted = usable
         current = self.membership()
-        scores = {hotkey: score for hotkey, score in mean_task_scores(accepted).items() if hotkey in current.uids}
+        scores = {key: result.score for key, result in round_scores(accepted).items() if key in current.uids}
         if not scores:
             raise NoUsableScores("No accepted hotkeys remain registered")
         return plan.round_id, current, scores

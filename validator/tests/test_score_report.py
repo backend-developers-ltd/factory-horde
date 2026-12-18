@@ -58,7 +58,13 @@ def four_miner_round() -> RoundRecord:
     return RoundRecord(plan=plan, stage="complete", completed_at=completed)
 
 
-def accepted(plan: RoundPlan, hotkey: str, score: float) -> AcceptedResult:
+def accepted(
+    plan: RoundPlan,
+    hotkey: str,
+    score: float,
+    categories: dict[str, float] | None = None,
+    weights: dict[str, int] | None = None,
+) -> AcceptedResult:
     member = next(m for m in plan.cohort if m.miner_hotkey == hotkey)
     request = request_for(plan, member, "judge")
     base = decode_record((FIXTURES / "accepted.json").read_bytes(), AcceptedResult)
@@ -69,6 +75,8 @@ def accepted(plan: RoundPlan, hotkey: str, score: float) -> AcceptedResult:
             "factory_job_id": request.factory_job_id,
             "miner_hotkey": hotkey,
             "score": score,
+            "categories": categories,
+            "category_weights": weights,
             "result_id": request.projection_id,
         }
     )
@@ -76,12 +84,34 @@ def accepted(plan: RoundPlan, hotkey: str, score: float) -> AcceptedResult:
 
 def test_report_is_the_shared_contract_fixture() -> None:
     record = four_miner_round()
-    outcome = RoundOutcome(
-        (accepted(record.plan, ALICE, 0.75), accepted(record.plan, BOB, 0.5)),
-        {CHARLIE: "submission_rejected", DAVE: "evaluation_unavailable"},
+    # Alice's task score weighs the requirements three times; her round score is the plain category mean.
+    alice = accepted(
+        record.plan,
+        ALICE,
+        0.875,
+        {"visual-v1": 0.5, "task-requirements": 1.0},
+        {"task-requirements": 3, "visual-v1": 1},
     )
+    bob = accepted(
+        record.plan, BOB, 0.5, {"task-requirements": 0.5, "visual-v1": 0.5}, {"task-requirements": 1, "visual-v1": 1}
+    )
+    outcome = RoundOutcome((alice, bob), {CHARLIE: "submission_rejected", DAVE: "evaluation_unavailable"})
     report = build_report(record, outcome, IDENTITY)
     assert json.loads(report.model_dump_json()) == json.loads(CONTRACT.read_text())
+    assert report.model_dump_json().index('"task-requirements"') < report.model_dump_json().index('"visual-v1"')
+
+
+def test_round_judged_before_category_weights_is_reported_as_it_was_scored() -> None:
+    record = four_miner_round()
+    # The earlier judge weighed Alice's requirements three times in her task score and reported no weights.
+    alice = accepted(record.plan, ALICE, 0.75, {"task-requirements": 1.0, "visual-v1": 0.0})
+    bob = accepted(record.plan, BOB, 0.625, {"task-requirements": 0.625, "visual-v1": 0.625})
+    outcome = RoundOutcome((alice, bob), {CHARLIE: "submission_rejected", DAVE: "evaluation_unavailable"})
+    report = build_report(record, outcome, IDENTITY)
+    assert report.winner == ALICE
+    assert {m.hotkey: m.score for m in report.miners} == {ALICE: 0.75, BOB: 0.625, CHARLIE: None, DAVE: None}
+    # The body is the one a validator before categories sent, so a round it already stored is not a conflict.
+    assert all("categories" not in miner for miner in json.loads(report.model_dump_json())["miners"])
 
 
 def test_reported_winner_is_the_weighted_winner_on_ties() -> None:
@@ -99,11 +129,11 @@ def test_round_without_scores_has_no_winner() -> None:
     record = four_miner_round()
     report = build_report(record, RoundOutcome((), {ALICE: "missing_result"}), IDENTITY)
     assert report.winner is None
-    assert [(m.hotkey, m.score, m.outcome) for m in report.miners] == [
-        (DAVE, None, "missing_result"),
-        (BOB, None, "missing_result"),
-        (CHARLIE, None, "missing_result"),
-        (ALICE, None, "missing_result"),
+    assert [(m.hotkey, m.score, m.categories, m.outcome) for m in report.miners] == [
+        (DAVE, None, None, "missing_result"),
+        (BOB, None, None, "missing_result"),
+        (CHARLIE, None, None, "missing_result"),
+        (ALICE, None, None, "missing_result"),
     ]
 
 

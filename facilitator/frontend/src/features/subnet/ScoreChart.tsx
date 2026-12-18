@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   CartesianGrid,
   Legend,
@@ -12,28 +13,59 @@ import {
   type TooltipValueType,
 } from "recharts";
 import { shortHotkey } from "../../domain/factory";
-import { formatScore, type ScoreChartData, type ScoreRow, type ScoreSeries } from "../../domain/scores";
+import type { Scores } from "../../api/types";
+import { categoryLabel, formatScore, scoreChartData, type ScoreRow, type ScoreSeries } from "../../domain/scores";
 import { formatDateTime } from "../../domain/time";
 
 const HEIGHT = 320;
 const SCORE_TICKS = [0, 0.25, 0.5, 0.75, 1];
+// the selector's value for the total score; category names are never empty
+const TOTAL = "";
 
 function seriesName(series: ScoreSeries): string {
   return `${series.factory} · ${shortHotkey(series.hotkey)}`;
 }
 
-/** Each drawn miner's score over the shown rounds; hovering a round lists every drawn miner's score in it. */
-export function ScoreChart({ data }: { data: ScoreChartData }) {
-  const { series, rows, hidden } = data;
+/**
+ * Each drawn miner's total score, or its score in one chosen category, over the shown rounds; hovering a round lists
+ * every drawn miner's score in it. A chosen category that the shown rounds no longer have falls back to the total.
+ */
+export function ScoreChart({ subnet }: { subnet: Scores }) {
+  const [chosen, setChosen] = useState(TOTAL);
+  const totals = scoreChartData(subnet);
+  const category = totals.categories.includes(chosen) ? chosen : undefined;
+  const { series, rows, hidden, categories } = category === undefined ? totals : scoreChartData(subnet, category);
+  const measure = category === undefined ? "Scores" : `${categoryLabel(category)} scores`;
   return (
     <section className="card score-chart" aria-labelledby="scores-heading">
-      <div>
-        <h2 id="scores-heading" className="card__title">
-          Scores over time
-        </h2>
-        <p className="muted">In the 7 days up to the latest round</p>
+      <div className="score-chart__header">
+        <div>
+          <h2 id="scores-heading" className="card__title">
+            Scores over time
+          </h2>
+          <p className="muted">In the 7 days up to the latest round</p>
+        </div>
+        {categories.length > 0 && (
+          <label className="score-chart__measure">
+            <span className="score-chart__measure-label">Show</span>
+            <select
+              className="score-chart__select"
+              value={category ?? TOTAL}
+              onChange={(event) => {
+                setChosen(event.target.value);
+              }}
+            >
+              <option value={TOTAL}>Total score</option>
+              {categories.map((name) => (
+                <option key={name} value={name}>
+                  {categoryLabel(name)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
-      <div className="score-chart__plot" role="img" aria-label={`Scores of ${series.length} miners over ${rows.length} rounds`}>
+      <div className="score-chart__plot" role="img" aria-label={`${measure} of ${series.length} miners over ${rows.length} rounds`}>
         <ResponsiveContainer width="100%" height={HEIGHT}>
           <LineChart data={rows} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
             <CartesianGrid vertical={false} />

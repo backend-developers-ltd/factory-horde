@@ -23,6 +23,10 @@
       "uid": 3,
       "image": "ghcr.io/example/other-factory@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
       "score": 0.5,
+      "categories": {
+        "task-requirements": 0.5,
+        "visual-v1": 0.5
+      },
       "outcome": "scored"
     },
     {
@@ -37,6 +41,10 @@
       "uid": 2,
       "image": "ghcr.io/example/factory@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "score": 0.75,
+      "categories": {
+        "task-requirements": 1.0,
+        "visual-v1": 0.5
+      },
       "outcome": "scored"
     }
   ]
