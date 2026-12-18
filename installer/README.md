@@ -313,7 +313,7 @@ missing expected executions are not permission to create replacements.
 
 The installer creates its default `tasks/` directory as the operator without replacing its contents. Set `TASK_DIRECTORY` to an absolute operator-owned directory. The validator discovers every non-hidden regular `*.json` file directly in that directory at each new admission, sorted by filename; no `TASK_FILE` selector is needed. Filenames are descriptive operator choices, such as `todo.json` or `calculator.json`; `current.json` has no special meaning. Each file contains one strict UTF-8 JSON object (at most 1 MiB, without duplicate keys or `NaN`/`Infinity`) with `specification`, optional `requirements`, optional `weights`, optional `check_weight` and optional `wayfinding_goals` (required when `wayfinding-v1` is named in `check_weight`). The directory is mounted read-only at `/tasks` and passed to the validator as `VALIDATOR_TASK_DIRECTORY`.
 
-All discovered tasks run for every miner in every round, with separate factory and judge executions and isolated input/output directories per task. Admission freezes the complete task set before discovery and persists every execution identity before publishing work. Recovery uses that snapshot, including when source files are edited, added or removed. The round score is the equal-weight mean of a miner’s task scores. A miner must have an accepted score for every task to participate; any missing score, whether from a submission failure or unavailable judging, excludes only that miner, and the other miners are still weighted. Existing 90/10 allocation and tie handling apply to the mean scores.
+All discovered tasks run for every miner in every round, with separate factory and judge executions and isolated input/output directories per task. Admission freezes the complete task set before discovery and persists every execution identity before publishing work. Recovery uses that snapshot, including when source files are edited, added or removed. A miner's round score is the plain mean of its category scores, each averaged over the round's tasks by their `check_weight` ([round score across tasks](#round-score-across-tasks)). A miner must have an accepted score for every task to participate; any missing score, whether from a submission failure or unavailable judging, excludes only that miner, and the other miners are still weighted. Existing 90/10 allocation and tie handling apply to the round scores.
 
 Rounds start back to back unless `ROUND_INTERVAL_SECONDS` (at least one round: `GENERATION_SECONDS + CONFIRMATION_SECONDS + EVALUATION_SECONDS`) starts them that far apart; the validator idles in between, and a changed value applies after the start already scheduled. A slot the validator misses until its generation window has closed is skipped, and the previous round keeps supplying weights. Every factory and judge pays for its inference, so `SCORE_REUSE_SECONDS` avoids rerunning unchanged submissions: when the previous round counted an accepted score for a miner's task and the miner's image digest, the task file (name and content, with `JUDGE_MODE` and `JUDGE_MODEL`) and the judge image are unchanged, the new round counts that score again without running the factory or judge, as long as the judge that produced it ran less than `SCORE_REUSE_SECONDS` before. Each unchanged submission is therefore evaluated again once per window; rejected submissions and unavailable evaluations always run again. Both settings are empty by default. The production and Refinery examples start a round every 6 hours and reuse scores for a day, so a new image is evaluated within 6 hours and an unchanged one once a day.
 
@@ -332,7 +332,7 @@ The validator freezes scoring fields verbatim and enforces only the outer task e
 | `specification` | Always | String of `1` to `200,000` characters, non-empty after stripping whitespace. The only task text visible to factories. |
 | `requirements` | Whenever `check_weight` or `weights` is set | Non-empty array of unique, trimmed, non-empty strings (`item == item.strip()`, no duplicates). Graded by the adaptive Claude agent under `task-requirements`. May be omitted only on plain whole-specification tasks that set neither `check_weight` nor `weights` (where `[specification.strip()]` becomes the single criterion). `[]` is rejected. |
 | `weights` | No | Array of integers in `1..1000` (booleans rejected), with exact length equal to `requirements`. Equal weight (`1`) per requirement when omitted. |
-| `check_weight` | No | Object mapping category names to integers in `1..1000` (booleans rejected). Allowed keys: `"task-requirements"`, `"visual-v1"`, `"wayfinding-v1"`. `"task-requirements"` is always scored and defaults to `1` when omitted from `check_weight`. Internal check criteria (such as `"render"`, `"layout"`, `"finish"`, `"imagery"`) cannot be weighted individually; any unknown or misspelt key fails evaluation. |
+| `check_weight` | No | Object mapping category names to integers in `1..1000` (booleans rejected). Allowed keys: `"task-requirements"`, `"visual-v1"`, `"wayfinding-v1"`. `"task-requirements"` is always scored and defaults to `1` when omitted from `check_weight`. A weight counts both within the task's score and in its category's mean over the round's tasks. Internal check criteria (such as `"render"`, `"layout"`, `"finish"`, `"imagery"`) cannot be weighted individually; any unknown or misspelt key fails evaluation. |
 | `wayfinding_goals` | Required when `"wayfinding-v1"` is in `check_weight`; forbidden otherwise | Array of `1` to `20` goal objects, each with exact keys `{"id", "goal", "expected_fact", "topic_terms"}` (no extra or missing keys). |
 
 Each entry in `wayfinding_goals` has exact schema constraints:
@@ -403,6 +403,18 @@ Abridged `visual-v1` bakery snippet:
 ```
 
 In that bakery task, `task-requirements` carries twice the weight of `visual-v1`. If `requirements` scored `1.0` and `visual-v1` missed one `layout` question (`layout = partial = 0.5`, making `visual-v1 = (1 + 0.5 + 1 + 1) / 4 = 0.875`), the task score is `(2 × 1 + 1 × 0.875) / 3 ≈ 0.9583`.
+
+#### Round score across tasks
+
+The task score above is what the judge reports for one task; a miner's round score is built from the category scores instead. Each category's round score is its mean over the miner's tasks that score it, weighted by each task's `check_weight` for it (`sum(task_weight × task_category_score) / sum(task_weight)`). The round score is then the plain mean of those category scores, so every category counts equally however many tasks name it. For example, with three tasks:
+
+| Task | `task-requirements` (weight) | `visual-v1` (weight) | `wayfinding-v1` (weight) |
+|---|---|---|---|
+| 1 | `0.9` (`1`) | `0.7` (`2`) | |
+| 2 | `0.7` (`3`) | `0.85` (`1`) | |
+| 3 | `0.6` (`1`) | | `0.5` (`5`) |
+
+`task-requirements` is `(0.9 × 1 + 0.7 × 3 + 0.6 × 1) / 5 = 0.72`, `visual-v1` is `(0.7 × 2 + 0.85 × 1) / 3 = 0.75` and `wayfinding-v1` is `0.5`, so the round score is `(0.72 + 0.75 + 0.5) / 3 ≈ 0.6567`. A judge result without categories (fixture mode) counts as one `task-requirements` category with its score and weight `1`, so a round of such tasks scores the plain mean of its task scores.
 
 Complete task example combining `task-requirements`, `visual-v1` and `wayfinding-v1`:
 

@@ -3,6 +3,10 @@
     "task-requirements": 0.75,
     "visual-v1": 0.875
   },
+  "category_weights": {
+    "task-requirements": 3,
+    "visual-v1": 1
+  },
   "checked_files": [
     "main.py",
     "README.md"

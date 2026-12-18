@@ -1,6 +1,7 @@
 """Version-one shared-file records; the host executor consumes their JSON with the stdlib."""
 
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Annotated, Literal, Self
@@ -48,6 +49,7 @@ type Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 # Category names reported by a judge: lowercase words joined by hyphens, such as task-requirements or visual-v1.
 type Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", max_length=64)]
 type NonnegativeInt = Annotated[int, Field(ge=0)]
+type CategoryWeight = Annotated[int, Field(ge=1, le=1000)]
 
 
 class Record(BaseModel):
@@ -383,6 +385,11 @@ class JobStatus(JobIdentity):
         )
 
 
+def _check_category_weights(categories: Mapping[str, float] | None, weights: Mapping[str, int] | None) -> None:
+    if weights is not None and (categories is None or set(weights) != set(categories)):
+        raise ValueError("category weights need categories with the same names")
+
+
 class JudgeReport(JobIdentity):
     """Untrusted report, structurally parsed before task 9's acceptance gate."""
 
@@ -394,6 +401,8 @@ class JudgeReport(JobIdentity):
     categories: Annotated[dict[Name, Score], Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    # The task's weight of each category; absent from judges before category weights.
+    category_weights: dict[Name, CategoryWeight] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     # A problem the operator must look at although the score stands; the validator logs it as an error.
     alert: Annotated[str, StringConstraints(min_length=1, max_length=512)] | None = Field(
@@ -412,6 +421,7 @@ class JudgeReport(JobIdentity):
             raise ValueError("successful report requires a nonempty project inventory")
         if self.categories is not None and self.score is None:
             raise ValueError("categories need a score")
+        _check_category_weights(self.categories, self.category_weights)
         return self
 
 
@@ -424,6 +434,8 @@ class AcceptedResult(JobIdentity):
     categories: Annotated[dict[Name, Score], Field(min_length=1)] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    # The task's weight of each category; absent for judges before category weights.
+    category_weights: dict[Name, CategoryWeight] | None = Field(default=None, exclude_if=lambda v: v is None)
     accepted_at: UtcTime
     report_sha256: Sha256
     result_id: UUID
@@ -440,6 +452,7 @@ class AcceptedResult(JobIdentity):
             raise ValueError("result ID does not match the business job")
         if not self.processing_started <= self.processing_finished <= self.accepted_at:
             raise ValueError("result timestamps are inconsistent")
+        _check_category_weights(self.categories, self.category_weights)
         return self
 
 

@@ -363,9 +363,43 @@ def test_report_alert_is_optional_bounded_text() -> None:
             JudgeReport.model_validate(report.model_dump() | {"alert": bad})
 
 
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"category_weights": {"task-requirements": 3}},
+        {"category_weights": {"task-requirements": 3, "visual-v1": 1, "wayfinding-v1": 1}},
+        {"category_weights": {"task-requirements": 0, "visual-v1": 1}},
+        {"category_weights": {"task-requirements": 1001, "visual-v1": 1}},
+        {"category_weights": {"task-requirements": True, "visual-v1": 1}},
+        {"category_weights": {"task-requirements": 1.5, "visual-v1": 1}},
+        {"categories": None},
+    ],
+)
+def test_invalid_category_weights_are_refused(update: dict[str, object]) -> None:
+    raw = json.loads((FIXTURES / "report-categories.json").read_bytes())
+    with pytest.raises(ValidationError, match="category"):
+        decode_record(json.dumps(raw | update).encode(), JudgeReport)
+    accepted = json.loads((FIXTURES / "accepted.json").read_bytes())
+    fields = {"categories": raw["categories"], "category_weights": raw["category_weights"]} | update
+    with pytest.raises(ValidationError, match="category"):
+        decode_record(
+            json.dumps(accepted | {k: v for k, v in fields.items() if v is not None}).encode(), AcceptedResult
+        )
+
+
+def test_accepted_result_keeps_category_weights() -> None:
+    raw = json.loads((FIXTURES / "accepted.json").read_bytes())
+    weighted = raw | {"categories": {"task-requirements": 0.5}, "category_weights": {"task-requirements": 4}}
+    result = decode_record(json.dumps(weighted).encode(), AcceptedResult)
+    assert result.category_weights == {"task-requirements": 4}
+    assert json.loads(encode_record(result))["category_weights"] == {"task-requirements": 4}
+    assert "category_weights" not in json.loads(encode_record(decode_record(json.dumps(raw).encode(), AcceptedResult)))
+
+
 def test_report_categories_fixture_decodes() -> None:
     report = decode_record((FIXTURES / "report-categories.json").read_bytes(), JudgeReport)
     assert report.categories == {"task-requirements": 0.75, "visual-v1": 0.875}
+    assert report.category_weights == {"task-requirements": 3, "visual-v1": 1}
     assert report.score == 0.78125
     bad_updates: tuple[dict[str, object], ...] = (
         {"score": None, "failure": "Review unavailable: x"},
@@ -376,7 +410,7 @@ def test_report_categories_fixture_decodes() -> None:
     for bad in bad_updates:
         with pytest.raises(ValidationError):
             JudgeReport.model_validate(report.model_dump(mode="json") | bad)
-    for name, model in (("report", JudgeReport), ("accepted", AcceptedResult)):
+    for name, model in (("report", JudgeReport), ("accepted", AcceptedResult), ("report-categories", JudgeReport)):
         raw = (FIXTURES / f"{name}.json").read_bytes()
         canonical = json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")) + "\n"
         assert encode_record(decode_record(raw, model)) == canonical.encode(), name

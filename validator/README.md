@@ -131,9 +131,9 @@ checks and phases; job and round identities stay in records and logs.
 
 For dashboards the same endpoint exports `round_sequence`, `round_miners`,
 `round_start_timestamp_seconds`, `round_end_timestamp_seconds`,
-`usable_round_sequence`, `usable_score{miner_hotkey,factory}`,
-`usable_category_score{miner_hotkey,factory,category}` (the latest scored round's score per category, averaged
-over the miner's tasks that have it), `calculated_weight{miner_hotkey,factory}` and `weight_calculation_age_seconds` from records.
+`usable_round_sequence`, `usable_score{miner_hotkey,factory}` (the round score, the plain mean of the miner's
+category scores), `usable_category_score{miner_hotkey,factory,category}` (the latest scored round's score per
+category, averaged over the miner's tasks that have it by each task's weight for it), `calculated_weight{miner_hotkey,factory}` and `weight_calculation_age_seconds` from records.
 `factory` is the `OWNER/PACKAGE` of the image the miner committed for the round that produced the value, so a
 miner that switches packages starts a new series and the old package keeps its history.
 With Pylon identity credentials a separate Nexus actor reads current neurons about once a minute and
@@ -213,4 +213,4 @@ env -u UV_EXCLUDE_NEWER uv run basedpyright
 env -u UV_EXCLUDE_NEWER uv run pytest -q --tb=line -r f
 ```
 
-Server task discovery uses `VALIDATOR_TASK_DIRECTORY` (the operator-owned host `TASK_DIRECTORY` in Compose). Admission freezes every non-hidden JSON task before discovery. Each miner receives a separate factory/judge execution for every task, and its round score averages all task scores. The validator is agnostic to scoring mechanics: it freezes each task's scoring fields verbatim alongside `mode` and `model` into `/input/evaluation.json`, which only the judge sees, and accepts `report.json` (score and optional category scores) based on confirmed clean execution, job attribution, nonempty `checked_files`, and schema bounds. The judge owns all rubric validation, check expansion and category scoring. See the [operator task-file instructions](../installer/README.md#server-task-files). Behavioral evaluations retain per-step decisions, captured observations, assessments and final reasons; see the [judge guide](../judge/README.md).
+Server task discovery uses `VALIDATOR_TASK_DIRECTORY` (the operator-owned host `TASK_DIRECTORY` in Compose). Admission freezes every non-hidden JSON task before discovery. Each miner receives a separate factory/judge execution for every task. Its score in each category is that category's mean over the tasks that have it, weighted by each task's weight for it, and its round score is the plain mean of its category scores; a report without categories counts as one `task-requirements` category with its score, and one without category weights weighs each category 1. The validator is agnostic to scoring mechanics: it freezes each task's scoring fields verbatim alongside `mode` and `model` into `/input/evaluation.json`, which only the judge sees, and accepts `report.json` (score and optional category scores with their weights) based on confirmed clean execution, job attribution, nonempty `checked_files`, and schema bounds. The judge owns all rubric validation, check expansion and category scoring. See the [operator task-file instructions](../installer/README.md#server-task-files). Behavioral evaluations retain per-step decisions, captured observations, assessments and final reasons; see the [judge guide](../judge/README.md).

@@ -16,6 +16,7 @@
       "uid": 5,
       "image": "ghcr.io/example/fourth-factory@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
       "score": null,
+      "categories": null,
       "outcome": "evaluation_unavailable"
     },
     {
@@ -23,6 +24,10 @@
       "uid": 3,
       "image": "ghcr.io/example/other-factory@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
       "score": 0.5,
+      "categories": {
+        "task-requirements": 0.5,
+        "visual-v1": 0.5
+      },
       "outcome": "scored"
     },
     {
@@ -30,6 +35,7 @@
       "uid": 4,
       "image": "ghcr.io/example/third-factory@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "score": null,
+      "categories": null,
       "outcome": "submission_rejected"
     },
     {
@@ -37,6 +43,10 @@
       "uid": 2,
       "image": "ghcr.io/example/factory@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "score": 0.75,
+      "categories": {
+        "task-requirements": 1.0,
+        "visual-v1": 0.5
+      },
       "outcome": "scored"
     }
   ]

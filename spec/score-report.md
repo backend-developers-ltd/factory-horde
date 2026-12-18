@@ -35,7 +35,8 @@ Each miner has:
 | --- | --- |
 | `hotkey`, `uid` | The miner, as admitted. |
 | `image` | The factory image it committed: `ghcr.io/OWNER/PACKAGE@sha256:<hex>`. |
-| `score` | The mean of its task scores, from 0 to 1, or `null` unless every task was scored. |
+| `score` | Its round score, from 0 to 1: the plain mean of its `categories`. `null` unless every task was scored. |
+| `categories` | Its score in each category, from 0 to 1, by category name (`task-requirements`, and each check its tasks name, such as `visual-v1`): the mean of that category over the tasks that have it, weighted by each task's `check_weight` for it. `null` unless every task was scored. Validators before categories leave the field out. |
 | `outcome` | `scored`; `submission_rejected` (its factory or project failed); `evaluation_unavailable` (judging failed on the validator's side); or `missing_result`. |
 
 A validator sends a round only after every judge it published has a retained result, so a report never changes

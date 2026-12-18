@@ -75,6 +75,8 @@ class Accepted(BaseModel):
     round_id: UUID
     miner_hotkey: str
     score: float = Field(ge=0, le=1, allow_inf_nan=False)
+    categories: dict[str, float] | None = None
+    category_weights: dict[str, int] | None = None
 
 
 class Decision(BaseModel):
@@ -159,7 +161,8 @@ def verify(root: Path, current: ChainSnapshot, previous: ChainSnapshot, calculat
             if plan.tasks
             else [round_path / hotkey / "result.json"]
         )
-        task_scores: list[float] = []
+        # A category's score is its task-weighted mean; the round score is the plain mean of the categories.
+        categories: dict[str, list[tuple[float, int]]] = {}
         for path in paths:
             result = Decision.model_validate_json(path.read_bytes())
             if (
@@ -169,8 +172,11 @@ def verify(root: Path, current: ChainSnapshot, previous: ChainSnapshot, calculat
                 or result.accepted.miner_hotkey != hotkey
             ):
                 raise RuntimeError("A weight recipient lacks a linked accepted task score")
-            task_scores.append(result.accepted.score)
-        scores[hotkey] = math.fsum(task_scores) / len(task_scores)
+            weights = result.accepted.category_weights or {}
+            for name, score in (result.accepted.categories or {"task-requirements": result.accepted.score}).items():
+                categories.setdefault(name, []).append((score, weights.get(name, 1)))
+        means = [math.fsum(s * w for s, w in pairs) / sum(w for _, w in pairs) for pairs in categories.values()]
+        scores[hotkey] = math.fsum(means) / len(means)
     if len(scores) != 5:
         raise RuntimeError("This acceptance run requires five registered successful baseline miners")
     maximum = max(scores.values())
