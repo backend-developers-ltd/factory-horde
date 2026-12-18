@@ -40,8 +40,14 @@ PROXY_REMOVAL_SECONDS = 2.0
 PROXY_CALL_SECONDS = 60
 # How often a running workload is checked for its end while waiting for stop.
 WATCH_SECONDS = 0.1
-# Postgres and Redis of a full-stack build, db and cache of apps.FOLDER's compose.yaml, at their addresses.
-SERVICE_ADDRESSES = ("DATABASE_URL=postgres://app:app@db:5432/app", "REDIS_URL=redis://cache:6379")
+# What the factory of a full-stack build gets from the services of apps.FOLDER's services.yaml: Postgres, Redis, and
+# PyPI and npm through registry-proxy, which pip and npm use without flags.
+SERVICE_ADDRESSES = (
+    "DATABASE_URL=postgres://app:app@db:5432/app",
+    "REDIS_URL=redis://cache:6379",
+    "PIP_PROXY=http://registry-proxy:3128",
+    "npm_config_https_proxy=http://registry-proxy:3128",
+)
 
 
 @dataclass(frozen=True)
@@ -407,8 +413,8 @@ class Sandbox:
         services: bool,
     ) -> tuple[int, bool]:
         """The rest of run, once the workload's proxy runs. stop is only read, so the caller can still tell a
-        cancelled run from one that ended. With services, db and cache start on the workload's network within the
-        run's time and are removed with their data however the run ends.
+        cancelled run from one that ended. With services, db, cache and registry-proxy start on the workload's
+        network within the run's time and are removed with their data however the run ends.
 
         Raises:
             DockerError: The workload's network could not be created, or the services could not start.
@@ -418,7 +424,9 @@ class Sandbox:
             left = ends - time.monotonic()
             if services and left > 0 and not stop.is_set():
                 try:
-                    self._compose(name, network, "up", "--detach", "--wait", "db", "cache", timeout=left)
+                    self._compose(
+                        name, network, "up", "--detach", "--wait", "db", "cache", "registry-proxy", timeout=left
+                    )
                 except subprocess.TimeoutExpired:
                     pass  # the time is up: the check below ends the run
             # Checked last thing before the container starts: once stop is set, nothing starts.
@@ -454,13 +462,13 @@ class Sandbox:
         return code, timed_out
 
     def _compose(self, workload: str, network: str, *arguments: str, check: bool = True, timeout: float = 600) -> None:
-        """One `docker compose` command on the workload's db and cache, a Compose project named like the workload.
+        """One `docker compose` command on the workload's services, a Compose project named like the workload.
 
         Raises:
             DockerError: The command failed and check is set.
         """
         files = ("--file", str(apps.FOLDER / "compose.yaml"), "--file", str(apps.FOLDER / "services.yaml"))
-        variables = {"BUILD_NETWORK": network, "RUNNER_OWNER": self.owner}
+        variables = {"BUILD_NETWORK": network, "EGRESS_NETWORK": self.egress, "RUNNER_OWNER": self.owner}
         docker(
             "compose", "--project-name", workload, *files, *arguments, check=check, timeout=timeout, variables=variables
         )
@@ -468,7 +476,7 @@ class Sandbox:
     def _command(
         self, name: str, image_id: str, network: str, entrypoint: str, mounts: dict[str, Path], services: bool
     ) -> list[str]:
-        """The flags of executor/executor.py, with Refinery's resource settings, and the addresses of db and cache
+        """The flags of executor/executor.py, with Refinery's resource settings, and the addresses of the services
         with services."""
         command = ["docker", "run", "--rm", "--name", name, "--label", self.label, "--platform", "linux/amd64"]
         command += ["--network", network, "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g"]

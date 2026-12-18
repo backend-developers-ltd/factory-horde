@@ -113,12 +113,12 @@ def progress_text(line: bytes) -> str | None:
 
 
 def deliver(output: Path, artifact: Path, app_name: str | None = None) -> None:
-    """Zip the project the factory left in output. A full-stack app, one with an app_name, must pass the check and
+    """Zip the project the factory left in output. A full-stack app, one with an app_name, must have a Dockerfile and
     goes into app/, next to its compose.yaml and a copy of its README.md.
 
     Raises:
-        ProjectRejected: The project is empty, holds something other than plain files and folders, or fails the
-            check.
+        ProjectRejected: The project is empty, holds something other than plain files and folders, or is a full-stack
+            app without a Dockerfile.
     """
     files.unlock(output)
     try:
@@ -129,9 +129,8 @@ def deliver(output: Path, artifact: Path, app_name: str | None = None) -> None:
         raise ProjectRejected("the factory left no project in /output")
     top: dict[str, bytes] = {}
     if app_name is not None:
-        problem = apps.problem(output)
-        if problem is not None:
-            raise ProjectRejected(problem)
+        if not (output / "Dockerfile").is_file():
+            raise ProjectRejected("it has no Dockerfile")
         top["compose.yaml"] = apps.compose(app_name).encode()
         if (output / "README.md").is_file():
             top["README.md"] = (output / "README.md").read_bytes()
