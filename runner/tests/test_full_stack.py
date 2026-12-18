@@ -78,6 +78,37 @@ class FullStackTests(RunnerCase):
         self.assertEqual(len(self.compose_commands(build_id)), 2)
         self.assertEqual(self.workload_runs(FACTORY), [])
 
+    def test_a_cancel_while_the_services_start_ends_the_build_at_once_and_frees_its_slot(self):
+        self.start(max_builds=1)
+        starting = self.hold_docker("compose", "up")
+        build_id = self.full_stack_build()
+        starting.wait()
+        self.assertEqual(self.call("DELETE", f"/builds/{build_id}")[0], 200)
+        wait_for(lambda: len(self.compose_commands(build_id)) == 2, seconds=3)
+        self.assertEqual(self.wait_until_finished(self.build())["status"], "completed")
+
+    def test_a_teardown_that_blocks_holds_neither_the_build_nor_its_slot(self):
+        self.start(build_seconds=3, max_builds=1)
+        removing = self.hold_docker("compose", "down")
+        build_id = self.full_stack_build()
+        self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
+        self.assertEqual(self.wait_until_finished(self.build())["status"], "completed")
+        removing.release()
+        wait_for(lambda: ["network", "rm", f"{self.calls_of_build(build_id)}-net"] in self.calls())
+
+    def calls_of_build(self, build_id: str) -> str:
+        """The build's workload name."""
+        return next(call[2] for call in self.calls() if call[0] == "compose" and call[2].endswith(build_id))
+
+    def test_a_change_on_a_base_with_a_damaged_task_json_answers_409(self):
+        self.start()
+        base = self.full_stack_build()
+        self.assertEqual(self.wait_until_finished(base)["status"], "completed")
+        task = self.root / "data" / "builds" / base / "input" / "task.json"
+        task.write_text(task.read_text()[:20])
+        answer = self.call("PUT", f"/builds/{uuid.uuid4()}", {"change": "Add opening hours", "base": base})
+        self.assertEqual(answer, (409, {"error": "the base build is not available"}))
+
 
 def test_a_full_stack_project_needs_only_a_dockerfile(tmp_path: Path) -> None:
     without, only = tmp_path / "without", tmp_path / "only"

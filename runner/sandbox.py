@@ -3,6 +3,7 @@
 import math
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -48,6 +49,7 @@ SERVICE_ADDRESSES = (
     "PIP_PROXY=http://registry-proxy:3128",
     "npm_config_https_proxy=http://registry-proxy:3128",
 )
+SERVICES = ("db", "cache", "registry-proxy")
 
 
 @dataclass(frozen=True)
@@ -145,21 +147,14 @@ def docker_environment() -> dict[str, str]:
     }
 
 
-def docker(
-    *arguments: str, check: bool = True, timeout: float = 600, variables: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    """Run one Docker CLI command, with variables added to its environment, and capture its text output.
+def docker(*arguments: str, check: bool = True, timeout: float = 600) -> subprocess.CompletedProcess[str]:
+    """Run one Docker CLI command and capture its text output.
 
     Raises:
         DockerError: The command failed and check is set.
     """
     result = subprocess.run(
-        ["docker", *arguments],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-        env=docker_environment() | (variables or {}),
+        ["docker", *arguments], capture_output=True, text=True, timeout=timeout, check=False, env=docker_environment()
     )
     if check and result.returncode != 0:
         raise DockerError(f"docker {arguments[0]} failed: {(result.stderr or result.stdout).strip()[:500]}")
@@ -421,14 +416,8 @@ class Sandbox:
         """
         network = self._open_network(name, proxy)
         try:
-            left = ends - time.monotonic()
-            if services and left > 0 and not stop.is_set():
-                try:
-                    self._compose(
-                        name, network, "up", "--detach", "--wait", "db", "cache", "registry-proxy", timeout=left
-                    )
-                except subprocess.TimeoutExpired:
-                    pass  # the time is up: the check below ends the run
+            if services:
+                self._start_services(name, network, ends, stop)
             # Checked last thing before the container starts: once stop is set, nothing starts.
             if stop.is_set():
                 return -1, False
@@ -454,24 +443,75 @@ class Sandbox:
                         pass
             code = process.returncode
         finally:
-            try:
-                if services:
-                    self._compose(name, network, "down", "--volumes", check=False)
-            finally:
+            if services:
+                self._remove_services(name, network, proxy, ends)
+            else:
                 self._close_network(network, proxy)
         return code, timed_out
 
-    def _compose(self, workload: str, network: str, *arguments: str, check: bool = True, timeout: float = 600) -> None:
-        """One `docker compose` command on the workload's services, a Compose project named like the workload.
-
-        Raises:
-            DockerError: The command failed and check is set.
-        """
+    def _compose(self, workload: str, network: str, *arguments: str) -> tuple[list[str], dict[str, str]]:
+        """A `docker compose` command on the workload's services, a Compose project named like the workload, and its
+        environment."""
         files = ("--file", str(apps.FOLDER / "compose.yaml"), "--file", str(apps.FOLDER / "services.yaml"))
         variables = {"BUILD_NETWORK": network, "EGRESS_NETWORK": self.egress, "RUNNER_OWNER": self.owner}
-        docker(
-            "compose", "--project-name", workload, *files, *arguments, check=check, timeout=timeout, variables=variables
-        )
+        command = ["docker", "compose", "--project-name", workload, *files, *arguments]
+        return command, docker_environment() | variables
+
+    def _start_services(self, workload: str, network: str, ends: float, stop: threading.Event) -> None:
+        """Start db, cache and registry-proxy and wait until they are healthy. Once ends passes or stop is set, the
+        wait ends at once, as a running workload's does; what was created is left to _remove_services.
+
+        Raises:
+            DockerError: They could not start.
+        """
+        command, environment = self._compose(workload, network, "up", "--detach", "--wait", *SERVICES)
+        # A session of its own: killing it also kills the Compose plugin that the Docker CLI runs.
+        with subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=environment,
+            start_new_session=True,
+        ) as process:
+            while True:
+                try:
+                    output = process.communicate(timeout=WATCH_SECONDS)[0]
+                    break
+                except subprocess.TimeoutExpired:
+                    if stop.is_set() or time.monotonic() >= ends:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.communicate()
+                        return
+        if process.returncode != 0:
+            raise DockerError(f"docker compose failed: {output.strip()[:500]}")
+
+    def _remove_services(self, workload: str, network: str, proxy: str, ends: float) -> None:
+        """Remove the workload's services with their data, then its network. An attempt that does not confirm them
+        removed within the run's time and PROXY_CALL_SECONDS leaves them to a background thread, which tries again
+        every removal_seconds, as a workload's proxy is removed, so the run holds nothing past its time."""
+        if self._services_removed(workload, network, min(PROXY_CALL_SECONDS, ends - time.monotonic())):
+            self._close_network(network, proxy)
+            return
+        threading.Thread(target=self._keep_removing_services, args=(workload, network, proxy), daemon=True).start()
+
+    def _keep_removing_services(self, workload: str, network: str, proxy: str) -> None:
+        while not self._services_removed(workload, network, PROXY_CALL_SECONDS):
+            time.sleep(self.removal_seconds)
+        self._close_network(network, proxy)
+
+    def _services_removed(self, workload: str, network: str, timeout: float) -> bool:
+        """One `docker compose down --volumes` of the workload's services within timeout; True once it succeeds."""
+        command, environment = self._compose(workload, network, "down", "--volumes")
+        try:
+            if timeout > 0:
+                removed = subprocess.run(command, capture_output=True, timeout=timeout, check=False, env=environment)
+                if removed.returncode == 0:
+                    return True
+        except subprocess.TimeoutExpired, OSError:
+            pass
+        log("services_not_removed", project=workload)
+        return False
 
     def _command(
         self, name: str, image_id: str, network: str, entrypoint: str, mounts: dict[str, Path], services: bool

@@ -42,7 +42,8 @@ QUESTION = {
 # Records each call, and touches key-variable-seen when its environment holds OPENROUTER_API_KEY or a variable named
 # like a stock key (STOCK_..._API_KEY). A call is slow
 # while FAKE_DOCKER_DIR holds the file hold-<command>, where <command> is its first two arguments joined by "-"
-# (like hold-network-create); it leaves held-<command> to show that it waits.
+# (like hold-network-create), or for docker compose "compose" and its subcommand (hold-compose-up); it leaves
+# held-<command> to show that it waits.
 # Images follow FAKE_IMAGES, which maps an image reference to {"id", "absent", "interviews"}; an image it does not
 # list, or a field it leaves out, has the ID FAKE_IMAGE_ID (default "first"), is on the host, and interviews
 # unless FAKE_NO_INTERVIEW is set. An absent image is on the host once pulled; `docker pull` fails while
@@ -72,7 +73,7 @@ if any(name == "OPENROUTER_API_KEY" or name.startswith("STOCK_") and name.endswi
 proxy_plan = json.loads(os.environ.get("FAKE_PROXY", "{{}}"))
 images = json.loads(os.environ.get("FAKE_IMAGES", "{{}}"))
 default_id = os.environ.get("FAKE_IMAGE_ID", "first")
-command = "-".join(args[:2])
+command = "compose-" + args[7] if args[0] == "compose" else "-".join(args[:2])
 if (home / ("hold-" + command)).exists():
     (home / ("held-" + command)).touch()
     while (home / ("hold-" + command)).exists():

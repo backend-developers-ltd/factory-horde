@@ -617,10 +617,17 @@ class Builds:
         return specification, [*change["earlier_requests"], change["request"]]
 
     def _base_app(self, base_id: str) -> tuple[str | None, str | None]:
-        """The app_type in a change's base's task.json and the base's app name. Call after _base."""
+        """The app_type in a change's base's task.json and the base's app name. Call after _base.
+
+        Raises:
+            BaseUnavailable: The base's task.json is not a JSON object.
+        """
         base = self._builds[base_id]
-        task = json.loads((base.folder / "input" / "task.json").read_text(encoding="utf-8"))
-        return task.get("app_type"), base.app_name
+        try:
+            task = json.loads((base.folder / "input" / "task.json").read_text(encoding="utf-8"))
+            return task.get("app_type"), base.app_name
+        except ValueError, AttributeError:
+            raise BaseUnavailable from None
 
     def _run(self, build: Build, image: str) -> None:
         """Wait for a slot, get the factory's image ready, run the build command, or the change command for a

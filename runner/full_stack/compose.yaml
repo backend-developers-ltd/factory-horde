@@ -14,7 +14,7 @@ services:
     image: postgres:18
     environment: {POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: app}
     volumes: ["db:/var/lib/postgresql"]
-    healthcheck: {test: ["CMD", "pg_isready", "-U", "app"], interval: 2s, retries: 30}
+    healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"], interval: 2s, retries: 30}
   cache:
     image: redis:8
     healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 2s, retries: 30}
