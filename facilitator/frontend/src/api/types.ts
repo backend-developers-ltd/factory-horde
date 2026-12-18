@@ -244,7 +244,7 @@ export interface SubnetMiner {
   /** Its round score, from 0 to 1: the mean of its category scores; null unless every task was scored. */
   score: number | null;
   /** Its score in each category (`task-requirements` and each check, such as `visual-v1`), from 0 to 1; null when
-   * unscored or reported by a validator without categories. */
+   * unscored or reported without categories. */
   categories: Record<string, number> | null;
   outcome: MinerOutcome;
   /** Its factory image differs from the one it had in its previous shown round. */

@@ -263,7 +263,7 @@ def test_round_score_is_the_mean_of_task_weighted_category_scores() -> None:
         "visual-v1": pytest.approx(0.75),
         "wayfinding-v1": 0.5,
     }
-    assert list(scored.categories) == ["task-requirements", "visual-v1", "wayfinding-v1"]
+    assert list(scored.categories or ()) == ["task-requirements", "visual-v1", "wayfinding-v1"]
     assert scored.score == pytest.approx(0.6567, abs=5e-5)
     assert scored.score == pytest.approx((Fraction(18, 25) + Fraction(3, 4) + Fraction(1, 2)) / 3)
 
@@ -274,14 +274,40 @@ def test_a_category_counts_only_the_tasks_that_have_it() -> None:
     assert round_scores([one, two]) == {A: RoundScore(0.625, {"task-requirements": 0.75, "visual-v1": 0.5})}
 
 
-def test_results_without_weights_or_categories_weigh_one() -> None:
-    unweighted = _result(A, 0.9, {"task-requirements": 1.0, "visual-v1": 0.5})
-    plain = _result(A, 0.5, None)
-    assert round_scores([unweighted, plain]) == {A: RoundScore(0.625, {"task-requirements": 0.75, "visual-v1": 0.5})}
-    # A round without categories scores as the plain mean of its task scores, as before categories.
-    legacy = [_result(B, score, None) for score in (0.1, 0.2, 0.7)]
-    mean = math.fsum((0.1, 0.2, 0.7)) / 3
-    assert round_scores(legacy) == {B: RoundScore(mean, {"task-requirements": mean})}
+@pytest.mark.parametrize("weight", [1, 3, 6, 9])
+def test_a_weight_does_not_change_a_single_task_score(weight: int) -> None:
+    # The two miners tie at 0.35; weighting one task's category must not untie them by rounding.
+    weights = {"task-requirements": weight, "visual-v1": 1}
+    results = [
+        _result(A, 0.0, {"task-requirements": 0.2, "visual-v1": 0.5}, weights),
+        _result(B, 0.0, {"task-requirements": 0.7, "visual-v1": 0.0}, weights),
+    ]
+    assert round_scores(results) == {
+        A: RoundScore(0.35, {"task-requirements": 0.2, "visual-v1": 0.5}),
+        B: RoundScore(0.35, {"task-requirements": 0.7, "visual-v1": 0.0}),
+    }
+
+
+def test_proportional_weights_score_the_same() -> None:
+    def scored(scale: int) -> RoundScore:
+        one = _result(A, 0.0, {"task-requirements": 0.2}, {"task-requirements": scale})
+        two = _result(A, 0.0, {"task-requirements": 0.7}, {"task-requirements": 2 * scale})
+        return round_scores([one, two])[A]
+
+    assert scored(1) == scored(3)
+
+
+def test_results_without_category_weights_score_the_task_mean() -> None:
+    # A judge before category weights: the round was scored by the task scores, whatever its categories.
+    earlier = [
+        _result(A, 0.75, {"task-requirements": 1.0, "visual-v1": 0.0}),
+        _result(B, 0.625, {"task-requirements": 0.625, "visual-v1": 0.625}),
+    ]
+    assert round_scores(earlier) == {A: RoundScore(0.75, None), B: RoundScore(0.625, None)}
+    plain = [_result(A, score, None) for score in (0.1, 0.2, 0.7)]
+    assert round_scores(plain) == {A: RoundScore(math.fsum((0.1, 0.2, 0.7)) / 3, None)}
+    weighted = _result(A, 0.9, {"task-requirements": 1.0, "visual-v1": 0.5}, {"task-requirements": 1, "visual-v1": 1})
+    assert round_scores([weighted, _result(A, 0.5, None)]) == {A: RoundScore(0.7, None)}
 
 
 def test_round_scores_keep_miners_apart() -> None:
@@ -291,7 +317,7 @@ def test_round_scores_keep_miners_apart() -> None:
     ]
     assert round_scores(results) == {
         A: RoundScore(0.5, {"task-requirements": 1.0, "visual-v1": 0.0}),
-        B: RoundScore(0.4, {"task-requirements": 0.4}),
+        B: RoundScore(0.4, None),
     }
 
 

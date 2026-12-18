@@ -34,7 +34,7 @@ class Miner:
     uid: int
     factory: Factory
     score: float | None
-    # its score by category name; None when unscored or reported by a validator without categories
+    # its score by category name; None when unscored or reported without categories
     categories: dict[str, float] | None
     outcome: str
     # its factory image differs from the one it had in its previous shown round

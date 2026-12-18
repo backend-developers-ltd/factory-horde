@@ -16,7 +16,6 @@
       "uid": 5,
       "image": "ghcr.io/example/fourth-factory@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
       "score": null,
-      "categories": null,
       "outcome": "evaluation_unavailable"
     },
     {
@@ -35,7 +34,6 @@
       "uid": 4,
       "image": "ghcr.io/example/third-factory@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "score": null,
-      "categories": null,
       "outcome": "submission_rejected"
     },
     {

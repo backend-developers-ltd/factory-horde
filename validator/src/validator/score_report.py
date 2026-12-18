@@ -10,7 +10,7 @@ import httpx
 import structlog
 from nexus.v1 import ActorBuilder, Context, ContextStore, Hotkey, PipeToBus, Transform, TransformActor
 from prometheus_client import Counter, Histogram
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from validator.records import (
     CohortMember,
@@ -41,7 +41,10 @@ type MinerOutcome = Literal["scored", "submission_rejected", "evaluation_unavail
 
 
 class MinerReport(BaseModel):
-    """One miner's result in a round; `score` and `categories` are absent unless every task was scored."""
+    """One miner's result in a round; `score` is absent unless every task was scored.
+
+    `categories` is left out for an unscored miner and for one scored by its task scores alone.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -49,7 +52,7 @@ class MinerReport(BaseModel):
     uid: NonnegativeInt
     image: ImageReference
     score: Score | None
-    categories: dict[Name, Score] | None
+    categories: dict[Name, Score] | None = Field(default=None, exclude_if=lambda v: v is None)
     outcome: MinerOutcome
 
 
@@ -125,7 +128,7 @@ def _miner(hotkey: str, member: CohortMember, score: RoundScore | None, outcome:
         uid=member.uid,
         image=member.image,
         score=score.score if score is not None else None,
-        categories=dict(score.categories) if score is not None else None,
+        categories=dict(score.categories) if score is not None and score.categories is not None else None,
         outcome="scored" if score is not None else _excluded(outcome, hotkey),
     )
 

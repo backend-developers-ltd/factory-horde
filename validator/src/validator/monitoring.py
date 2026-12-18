@@ -314,7 +314,9 @@ class HealthSampler:
                     usable_sequence=usable[0].sequence if usable else None,
                     scores={key: score.score for key, score in scored.items()} if scored is not None else None,
                     factories=factory_names(usable[0]) if usable else None,
-                    categories={key: score.categories for key, score in scored.items()} if scored is not None else None,
+                    categories={k: s.categories for k, s in scored.items() if s.categories is not None}
+                    if scored is not None
+                    else None,
                 )
                 if rounds
                 else None
@@ -437,7 +439,7 @@ class HealthCollector:
                 yield gauge("usable_round_sequence", "Round that supplies current scores", view.usable_sequence)
                 yield by_factory(
                     "usable_score",
-                    "Round score in the latest usable round, the mean of its category scores",
+                    "Round score in the latest usable round: the mean of its category scores, else of its task scores",
                     view.scores,
                     view.factories or {},
                 )

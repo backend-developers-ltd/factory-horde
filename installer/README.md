@@ -414,7 +414,7 @@ The task score above is what the judge reports for one task; a miner's round sco
 | 2 | `0.7` (`3`) | `0.85` (`1`) | |
 | 3 | `0.6` (`1`) | | `0.5` (`5`) |
 
-`task-requirements` is `(0.9 × 1 + 0.7 × 3 + 0.6 × 1) / 5 = 0.72`, `visual-v1` is `(0.7 × 2 + 0.85 × 1) / 3 = 0.75` and `wayfinding-v1` is `0.5`, so the round score is `(0.72 + 0.75 + 0.5) / 3 ≈ 0.6567`. A judge result without categories (fixture mode) counts as one `task-requirements` category with its score and weight `1`, so a round of such tasks scores the plain mean of its task scores.
+`task-requirements` is `(0.9 × 1 + 0.7 × 3 + 0.6 × 1) / 5 = 0.72`, `visual-v1` is `(0.7 × 2 + 0.85 × 1) / 3 = 0.75` and `wayfinding-v1` is `0.5`, so the round score is `(0.72 + 0.75 + 0.5) / 3 ≈ 0.6567`. The means are computed exactly, so a weight that cancels out, as every weight does in a round with one task, never changes the score. A miner with a judge result that has no category weights (fixture mode, or a round judged before this version) scores the plain mean of its task scores and has no category scores.
 
 Complete task example combining `task-requirements`, `visual-v1` and `wayfinding-v1`:
 

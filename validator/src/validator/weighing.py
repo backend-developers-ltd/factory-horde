@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fractions import Fraction
 from hashlib import sha256
 from math import fsum, isfinite
 from typing import Literal
@@ -108,34 +109,37 @@ class WeightCalculation(Record):
     weights: dict[MinerHotkey, Score]
 
 
-# The category of the written requirements; results without categories count as this one alone.
-REQUIREMENTS = "task-requirements"
-
-
 @dataclass(frozen=True)
 class RoundScore:
-    """A miner's round score, the plain mean of its category scores."""
+    """A miner's round score with its category scores, or without them when it is the mean of its task scores."""
 
     score: float
-    categories: Mapping[str, float]
+    categories: Mapping[str, float] | None
 
 
 def round_scores(accepted: Sequence[AcceptedResult]) -> dict[Hotkey, RoundScore]:
     """Score each miner: every category is averaged over its tasks by their weights, then categories equally.
 
-    A result without category weights weighs each category 1; one without categories is one requirements category.
+    A miner with a result that has no category weights (fixture mode, judges before them) scores the mean of its
+    task scores, as rounds did then, and has no category scores.
     """
-    grouped: dict[Hotkey, dict[str, list[tuple[float, int]]]] = {}
+    grouped: dict[Hotkey, list[AcceptedResult]] = {}
     for result in accepted:
-        scores = result.categories or {REQUIREMENTS: result.score}
-        weights = result.category_weights or {}
-        miner = grouped.setdefault(Hotkey(result.miner_hotkey), {})
-        for name, score in scores.items():
-            miner.setdefault(name, []).append((score, weights.get(name, 1)))
+        grouped.setdefault(Hotkey(result.miner_hotkey), []).append(result)
     rounds: dict[Hotkey, RoundScore] = {}
-    for key, categories in grouped.items():
+    for key, results in grouped.items():
+        if any(result.category_weights is None for result in results):
+            rounds[key] = RoundScore(fsum(result.score for result in results) / len(results), None)
+            continue
+        categories: dict[str, list[tuple[float, int]]] = {}
+        for result in results:
+            for name, score in (result.categories or {}).items():
+                categories.setdefault(name, []).append((score, (result.category_weights or {})[name]))
+        # Exact fractions: a weight that cancels out, as in a single task, must not change the score by rounding.
         means = {
-            name: fsum(score * weight for score, weight in pairs) / sum(weight for _, weight in pairs)
+            name: float(
+                sum((Fraction(score) * weight for score, weight in pairs), Fraction()) / sum(w for _, w in pairs)
+            )
             for name, pairs in sorted(categories.items())
         }
         rounds[key] = RoundScore(fsum(means.values()) / len(means), means)

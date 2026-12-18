@@ -25,7 +25,7 @@ class MinerReport:
     image: str
     score: float | None
     outcome: MinerOutcome
-    # its score by category name; None for an unscored miner and in reports of validators without categories
+    # its score by category name; None for a miner reported without categories
     categories: dict[str, float] | None = None
 
 

@@ -206,9 +206,9 @@ submission, unavailable judge) is excluded; the round is usable when any miner w
 fully evaluated, in both review and fixture mode. Without a usable round the weight
 gate skips submission.
 A miner's round score is the plain mean of its category scores, and a category's score is its mean over the miner's
-tasks that have it, weighted by each result's `category_weights` for it. A result without `category_weights` weighs
-each category 1, and one without `categories` counts as a single `task-requirements` category with its score, so a
-round of such results scores the plain mean of its task scores.
+tasks that have it, weighted by each result's `category_weights` for it and computed with exact fractions, so a
+weight that cancels out never changes the score. A miner with a result without `category_weights` (fixture mode, or
+a judge before them) scores the plain mean of its task scores, as such rounds always did, and has no category scores.
 After filtering accepted scores to registered hotkeys, give one highest-scoring miner 90% and divide 10% equally among the rest; a singleton receives 100%. Ties, including all-zero scores, choose the smallest SHA-256 digest of compact UTF-8 JSON `[str(round_id), miner_hotkey]`, with hotkey as the final collision tiebreaker. This is the accepted first-version implementation choice. Invalid submissions remain excluded, and registration is revalidated before returning the vector. A review round requires the configured judge image digest. No eligible recipients means a skipped write. `WeightCalculation` records policy `winner-90-10`, winner, tie rule, source round, membership block, epoch, UID mapping and weights. Legacy temperature-based diagnostic files are ignored by monitoring; historical accepted scores are preserved.
 Absent usable history/recipients suppresses the opportunity before the setter;
 an empty mapping is never used as a skip signal. Only an independent Subtensor read
