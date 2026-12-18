@@ -241,8 +241,11 @@ export interface SubnetMiner {
   hotkey: string;
   uid: number;
   factory: SubnetFactory;
-  /** The mean of its task scores, from 0 to 1; null unless every task was scored. */
+  /** Its round score, from 0 to 1: the mean of its category scores; null unless every task was scored. */
   score: number | null;
+  /** Its score in each category (`task-requirements` and each check, such as `visual-v1`), from 0 to 1; null when
+   * unscored or reported by a validator without categories. */
+  categories: Record<string, number> | null;
   outcome: MinerOutcome;
   /** Its factory image differs from the one it had in its previous shown round. */
   new_version: boolean;
@@ -267,6 +270,7 @@ export interface MinerScore {
   /** The factory's `OWNER/PACKAGE` name in that round. */
   factory: string;
   score: number | null;
+  categories: Record<string, number> | null;
   /** Its factory image differs from the one it had in its previous shown round. */
   new_version: boolean;
 }

@@ -8,7 +8,7 @@ from .models import MinerResult, Round
 
 class MinerResultInline(admin.TabularInline):
     model = MinerResult
-    fields = ("hotkey", "uid", "image", "score", "outcome")
+    fields = ("hotkey", "uid", "image", "score", "categories", "outcome")
     readonly_fields = fields
     extra = 0
     can_delete = False

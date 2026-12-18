@@ -1,6 +1,6 @@
 import { act, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, vi } from "vitest";
-import { scoreChartData, SERIES_COLORS } from "../../domain/scores";
+import { categoryLabel, scoreChartData, SERIES_COLORS } from "../../domain/scores";
 import { SCORES_POLL_MS } from "../../state/polling";
 import { type FakeReply, ok } from "../../test/fakeApi";
 import {
@@ -14,7 +14,7 @@ import {
   scoresFixture,
 } from "../../test/fixtures";
 import { renderApp, test } from "../../test/renderApp";
-import type { PastRound } from "../../api/types";
+import type { PastRound, Scores } from "../../api/types";
 
 afterEach(() => {
   document.head.querySelectorAll('meta[name="facilitator-chain"]').forEach((meta) => {
@@ -47,8 +47,36 @@ function pastRound(
     winner,
     scores: Object.entries(scores).map(([name, score]) => {
       const [hotkey, factory] = miners[name as keyof typeof miners];
-      return { hotkey, factory, score, new_version: newVersions.includes(hotkey) };
+      return { hotkey, factory, score, categories: null, new_version: newVersions.includes(hotkey) };
     }),
+  };
+}
+
+/** The dashboard as a validator that does not report categories sends it. */
+function withoutCategories(subnet: Scores): Scores {
+  return {
+    ...subnet,
+    latest: subnet.latest && {
+      ...subnet.latest,
+      miners: subnet.latest.miners.map((miner) => ({ ...miner, categories: null })),
+    },
+    history: subnet.history.map((round) => ({
+      ...round,
+      scores: round.scores.map((score) => ({ ...score, categories: null })),
+    })),
+  };
+}
+
+/** The fixture with Alice scored in the requirements and `visual-v1`, but not in `wayfinding-v1`, in round 2. */
+function aliceWithoutWayfinding(): Scores {
+  const subnet = scoresFixture();
+  const categories = { "task-requirements": 0.7, "visual-v1": 0.5 };
+  return {
+    ...subnet,
+    latest: subnet.latest && {
+      ...subnet.latest,
+      miners: subnet.latest.miners.map((miner) => (miner.hotkey === ALICE ? { ...miner, categories } : miner)),
+    },
   };
 }
 
@@ -72,17 +100,55 @@ describe("subnet dashboard", () => {
   });
 
   test("ranks the latest round's miners, unscored last", async ({ api }) => {
-    api.on("GET", "scores/", ok(scoresFixture())).on("GET", "project/", ok(null));
+    api.on("GET", "scores/", ok(withoutCategories(scoresFixture()))).on("GET", "project/", ok(null));
 
     renderApp("/");
 
     const round = await screen.findByRole("region", { name: "Round 2" });
-    expect(rowTexts(within(round).getByRole("table"))).toEqual([
+    const table = within(round).getByRole("table");
+    expect(within(table).getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
+      "Rank",
+      "Factory",
+      "Miner",
+      "Score",
+      "Result",
+    ]);
+    expect(rowTexts(table)).toEqual([
       [],
       ["1", "example/other-factory @111111…WinnerNew version", "5FHn…4ty UID 3", "0.90", "Scored"],
       ["2", "example/factory @aaaaaa…", "5Grw…tQY UID 2", "0.60", "Scored"],
       ["–", "example/fourth-factory @ffffff…", "5DAA…XFy UID 5", "–", "No result"],
     ]);
+    expect(round).not.toHaveTextContent("average");
+  });
+
+  test("lists each check's score beside the total under one score heading", async ({ api }) => {
+    api.on("GET", "scores/", ok(aliceWithoutWayfinding())).on("GET", "project/", ok(null));
+
+    renderApp("/");
+
+    const round = await screen.findByRole("region", { name: "Round 2" });
+    const table = within(round).getByRole("table");
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers.map((header) => [header.textContent, header.getAttribute("scope"), header.getAttribute("colspan")])).toEqual([
+      ["Rank", "col", null],
+      ["Factory", "col", null],
+      ["Miner", "col", null],
+      ["Score", "colgroup", "4"],
+      ["Result", "col", null],
+      ["Total", "col", null],
+      ["Task requirements", "col", null],
+      ["Visual v1", "col", null],
+      ["Wayfinding v1", "col", null],
+    ]);
+    expect(rowTexts(table)).toEqual([
+      [],
+      [],
+      ["1", "example/other-factory @111111…WinnerNew version", "5FHn…4ty UID 3", "0.90", "1.00", "0.90", "0.80", "Scored"],
+      ["2", "example/factory @aaaaaa…", "5Grw…tQY UID 2", "0.60", "0.70", "0.50", "–", "Scored"],
+      ["–", "example/fourth-factory @ffffff…", "5DAA…XFy UID 5", "–", "–", "–", "–", "No result"],
+    ]);
+    expect(round).toHaveTextContent("A miner’s total is the average of its scores in each check.");
   });
 
   test("gives tied miners the same rank and marks the winner among them", async ({ api }) => {
@@ -102,6 +168,7 @@ describe("subnet dashboard", () => {
 
     const round = await screen.findByRole("region", { name: "Round 2" });
     expect(rowTexts(within(round).getByRole("table")).map((cells) => cells.slice(0, 2))).toEqual([
+      [],
       [],
       ["1", "example/factory @aaaaaa…Winner"],
       ["1", "example/other-factory @111111…"],
@@ -127,6 +194,74 @@ describe("subnet dashboard", () => {
     ]);
     expect(chart.querySelectorAll(".score-chart__version-ring")).toHaveLength(1);
     expect(chart).toHaveTextContent("A ring marks a round in which the miner sent a new version of their factory.");
+  });
+
+  test("shows the total or one check's scores, as the visitor chooses", async ({ api }) => {
+    api.on("GET", "scores/", ok(scoresFixture())).on("GET", "project/", ok(null));
+    const { user } = renderApp("/");
+
+    const chart = await screen.findByRole("region", { name: "Scores over time" });
+    const choice = within(chart).getByRole("combobox", { name: "Show" });
+    expect(within(choice).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Total score",
+      "Task requirements",
+      "Visual v1",
+      "Wayfinding v1",
+    ]);
+    expect(choice).toHaveDisplayValue("Total score");
+    expect(chart.querySelectorAll(".score-chart__isolated-dot")).toHaveLength(0);
+
+    await user.selectOptions(choice, "Visual v1");
+
+    expect(within(chart).getByRole("img", { name: "Visual v1 scores of 4 miners over 2 rounds" })).toBeInTheDocument();
+    expect(chart.querySelectorAll(".recharts-line")).toHaveLength(4);
+    // Alice has a visual-v1 score only in round 1, so it draws no line
+    expect(chart.querySelectorAll(".score-chart__isolated-dot")).toHaveLength(1);
+    expect(chart.querySelector(".score-chart__isolated-dot")).toHaveAttribute("fill", SERIES_COLORS[3]);
+  });
+
+  test("shows the total again when the chosen check is no longer in the shown rounds", async ({ api }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const subnet = scoresFixture();
+    const withoutWayfinding = scoresFixture({
+      history: subnet.history.map((round) => ({
+        ...round,
+        scores: round.scores.map((score) =>
+          score.hotkey === BOB && round.sequence === 2
+            ? { ...score, categories: { "task-requirements": 1.0, "visual-v1": 0.9 } }
+            : score,
+        ),
+      })),
+    });
+    api
+      .once("GET", "scores/", ok(subnet))
+      .on("GET", "scores/", ok(withoutWayfinding))
+      .on("GET", "project/", ok(null));
+    const { user } = renderApp("/");
+    const chart = await screen.findByRole("region", { name: "Scores over time" });
+    await user.selectOptions(within(chart).getByRole("combobox", { name: "Show" }), "Wayfinding v1");
+    expect(within(chart).getByRole("img", { name: "Wayfinding v1 scores of 4 miners over 2 rounds" })).toBeInTheDocument();
+
+    await act(() => vi.advanceTimersByTimeAsync(SCORES_POLL_MS));
+
+    expect(await within(chart).findByRole("img", { name: "Scores of 4 miners over 2 rounds" })).toBeInTheDocument();
+    const choice = within(chart).getByRole("combobox", { name: "Show" });
+    expect(choice).toHaveDisplayValue("Total score");
+    expect(within(choice).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Total score",
+      "Task requirements",
+      "Visual v1",
+    ]);
+  });
+
+  test("offers no choice of scores when no shown round has categories", async ({ api }) => {
+    api.on("GET", "scores/", ok(withoutCategories(scoresFixture()))).on("GET", "project/", ok(null));
+
+    renderApp("/");
+
+    const chart = await screen.findByRole("region", { name: "Scores over time" });
+    expect(within(chart).getByRole("img", { name: "Scores of 4 miners over 2 rounds" })).toBeInTheDocument();
+    expect(within(chart).queryByRole("combobox")).not.toBeInTheDocument();
   });
 
   test("marks a score between two rounds without one, which draws no line", async ({ api }) => {
@@ -223,6 +358,7 @@ describe("subnet dashboard", () => {
     expect(card).toHaveTextContent("Latest round2 · 1 Oct 2026, 16:00");
     const round = await screen.findByRole("region", { name: "Round 2" });
     expect(rowTexts(within(round).getByRole("table")).map((cells) => cells[1])).toEqual([
+      undefined,
       undefined,
       "example/other-factory @111111…Winner★ In useNew version",
       "example/factory @aaaaaa…",
@@ -450,6 +586,7 @@ describe("score chart data", () => {
             hotkey,
             factory: `example/f${index}`,
             score: index / 10,
+            categories: null,
             new_version: false,
           })),
         },
@@ -457,7 +594,9 @@ describe("score chart data", () => {
           sequence: 2,
           completed_at: "2026-10-01T16:00:30Z",
           winner: null,
-          scores: hotkeys.slice(2).map((hotkey) => ({ hotkey, factory: "example/new", score: 0.5, new_version: true })),
+          scores: hotkeys
+            .slice(2)
+            .map((hotkey) => ({ hotkey, factory: "example/new", score: 0.5, categories: null, new_version: true })),
         },
       ],
     });
@@ -486,5 +625,24 @@ describe("score chart data", () => {
     expect(longer.rows.map((row) => row.sequence)).toEqual([2, 8]);
     expect(longer.series.map((series) => series.hotkey)).toEqual([ALICE]);
     expect(longer.hidden).toBe(0);
+  });
+
+  test("plots one check's scores, with gaps where a miner has none", () => {
+    const data = scoreChartData(scoresFixture(), "wayfinding-v1");
+
+    expect(data.categories).toEqual(["task-requirements", "visual-v1", "wayfinding-v1"]);
+    expect(data.rows.map((row) => row.scores)).toEqual([
+      { [ALICE]: null, [BOB]: null, [CHARLIE]: null, [DAVE]: null },
+      { [ALICE]: null, [BOB]: 0.8, [CHARLIE]: null, [DAVE]: null },
+    ]);
+    expect(scoreChartData(scoresFixture()).rows.map((row) => row.scores[ALICE])).toEqual([0.75, 0.6]);
+  });
+
+  test("names checks it has never seen", () => {
+    expect(["task-requirements", "visual-v1", "accessibility-v2"].map(categoryLabel)).toEqual([
+      "Task requirements",
+      "Visual v1",
+      "Accessibility v2",
+    ]);
   });
 });

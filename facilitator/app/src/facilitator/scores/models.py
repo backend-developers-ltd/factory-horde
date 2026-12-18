@@ -47,13 +47,15 @@ class Round(models.Model):
 
 
 class MinerResult(models.Model):
-    """One miner's result in a reported round; `score` is set only for a scored miner."""
+    """One miner's result in a reported round; `score` is set only for a scored miner, and `categories`, its score
+    by category name, only for a scored miner of a validator that reports them."""
 
     round = models.ForeignKey(Round, on_delete=models.CASCADE, related_name="miners")
     hotkey = models.CharField(max_length=HOTKEY_LENGTH)
     uid = models.PositiveIntegerField()
     image = models.CharField(max_length=IMAGE_MAX_LENGTH)
     score = models.FloatField(null=True, blank=True)
+    categories = models.JSONField(null=True, blank=True)
     outcome = models.CharField(max_length=32, choices=MinerOutcome.choices)
 
     class Meta:
