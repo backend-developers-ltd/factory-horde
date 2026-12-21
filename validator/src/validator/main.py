@@ -34,6 +34,7 @@ from sentry_sdk.integrations.threading import ThreadingIntegration
 from validator.chain_observer import ChainObservation, ChainObserverNode
 from validator.coordinator import RoundCoordinator, RoundTick, RoundTiming
 from validator.discovery import freeze_via_pylon
+from validator.head_to_head import HeadToHead, HeadToHeadNode, HeadToHeadTick
 from validator.health import Readiness
 from validator.logging_config import LoggingSettings, configure_logging
 from validator.monitoring import ChainViewNode, MonitoringNode, read_chain_view
@@ -229,8 +230,14 @@ class Validator(NexusValidator):
                     task_directory=settings.task_directory,
                     judge_model=settings.judge_model,
                     reuse_window=settings.score_reuse_window,
+                    await_ranking=True,
                 )
             )
+            # Ranks each settled round's top group before the coordinator completes it; fixture rounds rank nobody.
+            head_to_head = HeadToHeadNode(HeadToHead(self.results))
+            self.connect(self.tasks.poll_clock.source, taps=(head_to_head.sink,))
+            self.connect(head_to_head.ok, MessageLoggerNode[HeadToHeadTick]("factory-horde-head-to-head").sink)
+            self.connect(head_to_head.error, errors.sink)
             self.connect(self.tasks.poll_clock.source, coordinator.sink)
             self.connect(self.subnet_clock.source, taps=(coordinator.block_beat,))
             self.connect(coordinator.factory, self.tasks.factory.input)

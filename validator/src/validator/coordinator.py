@@ -166,8 +166,11 @@ class RoundCoordinator:
         task_directory: Path | None = None,
         judge_model: str | None = None,
         reuse_window: timedelta | None = None,
+        await_ranking: bool = False,
     ):
         self.repository = repository
+        # Set where the head-to-head actor runs: a settled round then also waits for its ranking, never past its end.
+        self.await_ranking = await_ranking
         # How long an accepted score of an unchanged image, task and judge counts again; None reruns everything.
         self.reuse_window = reuse_window
         self.rounds = repository.rounds
@@ -512,7 +515,11 @@ class RoundCoordinator:
                 except FileNotFoundError:
                     settled = False
         complete = now >= plan.deadlines.round_end or (
-            now >= plan.deadlines.evaluation_start and settled and not unresolved and not errors
+            now >= plan.deadlines.evaluation_start
+            and settled
+            and not unresolved
+            and not errors
+            and (not self.await_ranking or self.repository.ranking(plan) is not None)
         )
         stage = (
             "complete"

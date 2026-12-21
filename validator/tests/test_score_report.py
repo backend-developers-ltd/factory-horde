@@ -16,7 +16,16 @@ from pydantic import SecretStr, ValidationError
 
 from validator.main import Settings, Validator
 from validator.record_files import decode_record
-from validator.records import AcceptedResult, CohortMember, EvaluationPolicy, RoundPlan, RoundRecord, request_for
+from validator.records import (
+    AcceptedResult,
+    CohortMember,
+    EvaluationPolicy,
+    RankedMiner,
+    RoundPlan,
+    RoundRanking,
+    RoundRecord,
+    request_for,
+)
 from validator.result_repository import RoundOutcome
 from validator.score_report import (
     ReportAcknowledgement,
@@ -99,6 +108,32 @@ def test_report_is_the_shared_contract_fixture() -> None:
     report = build_report(record, outcome, IDENTITY)
     assert json.loads(report.model_dump_json()) == json.loads(CONTRACT.read_text())
     assert report.model_dump_json().index('"task-requirements"') < report.model_dump_json().index('"visual-v1"')
+
+
+def test_ranked_report_is_the_shared_contract_fixture() -> None:
+    record = four_miner_round()
+    alice = accepted(
+        record.plan,
+        ALICE,
+        0.875,
+        {"visual-v1": 0.5, "task-requirements": 1.0},
+        {"task-requirements": 3, "visual-v1": 1},
+    )
+    bob = accepted(
+        record.plan, BOB, 0.5, {"task-requirements": 0.5, "visual-v1": 0.5}, {"task-requirements": 1, "visual-v1": 1}
+    )
+    outcome = RoundOutcome((alice, bob), {CHARLIE: "submission_rejected", DAVE: "evaluation_unavailable"})
+    ranking = RoundRanking(
+        round_id=record.plan.round_id,
+        calculated_at=record.plan.deadlines.round_end,
+        ranked=(
+            RankedMiner(miner_hotkey=ALICE, points={"total": 65.0, "looks": 35.0, "speed": 30.0}),
+            RankedMiner(miner_hotkey=BOB, points={"total": 35.0, "looks": 35.0, "speed": 0.0}),
+        ),
+    )
+    seconds = {ALICE: 362.0, BOB: 540.0}
+    report = build_report(record, outcome, IDENTITY, ranking, lambda member: seconds.get(member.miner_hotkey))
+    assert json.loads(report.model_dump_json()) == json.loads((CONTRACT.parent / "round-ranked.json").read_text())
 
 
 def test_round_judged_before_category_weights_is_reported_as_it_was_scored() -> None:

@@ -249,6 +249,21 @@ export interface SubnetMiner {
   outcome: MinerOutcome;
   /** Its factory image differs from the one it had in its previous shown round. */
   new_version: boolean;
+  /** Its average points per pair, out of 100, in total and per part; null unless it was compared head to head. */
+  points: HeadToHeadPoints | null;
+  /** Its mean build time over the round's tasks; null when not reported. */
+  build_seconds: number | null;
+  /** Its place in the round as the validator reports it, 1 for the winner; null when not reported. */
+  rank: number | null;
+}
+
+/** A factory's points from the head-to-head comparison; a part is left out when it was not compared. */
+export interface HeadToHeadPoints {
+  total: number;
+  looks?: number;
+  function?: number;
+  speed?: number;
+  cost?: number;
 }
 
 export interface LatestRound {

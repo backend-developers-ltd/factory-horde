@@ -144,6 +144,18 @@ def test_unchanged_submission_counts_its_accepted_score_until_the_window_ends(ta
     assert len([request for request in repository.rounds.requests() if request.round_id == rerun.round_id]) == 4
 
 
+def test_a_reused_member_reports_the_run_that_produced_its_score(tasks: Path) -> None:
+    fixture, coordinator = reusing(tasks)
+    repository = fixture.repository
+    first = admit(coordinator, repository, START)
+    finish(fixture, coordinator, first)
+    plan = admit(coordinator, repository, START + SPACED.interval)
+    member, original = plan.cohort[0], first.cohort[0]
+    assert member.reused is not None
+    assert repository.run_seconds(plan, member) == repository.run_seconds(first, original) == 2.0
+    assert repository.solo_judge(plan, member)[0] == original.judge_job_id
+
+
 @pytest.mark.parametrize("change", ["image", "task", "judge", "model", "disabled"])
 def test_a_changed_image_task_or_judge_runs_again(tasks: Path, change: str) -> None:
     fixture, coordinator = reusing(tasks)

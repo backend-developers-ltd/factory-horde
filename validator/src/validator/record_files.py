@@ -133,21 +133,21 @@ class RecordFiles:
         return tuple(_path_adapter.validate_python(relative).split("/"))
 
     @staticmethod
-    def _read(directory: int, name: str) -> bytes:
+    def _read(directory: int, name: str, limit: int = _max_record_bytes) -> bytes:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(fd, "rb") as source:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                 raise RecordFormatError("record must be a regular file")
-            payload = source.read(_max_record_bytes + 1)
-            if len(payload) > _max_record_bytes:
-                raise RecordFormatError("record exceeds the one-MiB file limit")
+            payload = source.read(limit + 1)
+            if len(payload) > limit:
+                raise RecordFormatError(f"file exceeds the {limit}-byte limit")
             return payload
 
-    def read_bytes(self, relative: str) -> bytes:
-        """Read one regular file without following any symbolic links."""
+    def read_bytes(self, relative: str, limit: int = _max_record_bytes) -> bytes:
+        """Read one regular file of at most `limit` bytes (one MiB unless given) without following symbolic links."""
         parts = self._parts(relative)
         with self._operation("read"), self._directory(parts[:-1], create=False) as directory:
-            return self._read(directory, parts[-1])
+            return self._read(directory, parts[-1], limit)
 
     def read_artifact(self, relative: str) -> bytes:
         """Read untrusted output, distinguishing invalid paths/permissions from transient host I/O.

@@ -121,6 +121,17 @@ def test_a_report_without_categories_is_stored_with_its_earlier_digest(validator
     assert Round.objects.get().payload_sha256 == "38cea872324c3fff0cd4e9b971b34a45719696e15c350b8556b983023e7cc98f"
 
 
+def test_a_report_without_head_to_head_fields_keeps_its_earlier_digest(validator, send):
+    token = validator
+
+    first = send(fixture_report(), token)
+    again = send(fixture_report(), token)
+
+    assert (first.status_code, again.status_code) == (201, 200)
+    # the digest the facilitator stored for this body before validators reported head-to-head results
+    assert Round.objects.get().payload_sha256 == "c2bdeef8a8f1887962ab5929a1f5b886c0e3a60df7ffb891a8d464eeb8e77778"
+
+
 def test_a_stored_round_resent_with_different_categories_conflicts(validator, send):
     token = validator
     assert send(fixture_report(), token).status_code == 201

@@ -8,6 +8,7 @@ import { PageShell } from "../../layout/PageShell";
 import { SiteHeader } from "../../layout/SiteHeader";
 import { servedChain } from "../../layout/chain";
 import { useChain, useScores } from "../../state/queries";
+import { HeadToHeadTable } from "./HeadToHeadTable";
 import { MinersTable } from "./MinersTable";
 import { RoundsWonCard } from "./RoundsWonCard";
 import { FactoryInUseCard } from "./FactoryInUseCard";
@@ -94,6 +95,7 @@ function SubnetScores() {
       </Suspense>
       {winners.length > 0 && <RoundsWonCard winners={winners} rounds={subnet.data.history.length} />}
       <MinersTable round={latest} inUse={inUse} />
+      {latest.miners.some((miner) => miner.points) && <HeadToHeadTable round={latest} inUse={inUse} />}
       <ReportedBy subnet={subnet.data} />
     </>
   );

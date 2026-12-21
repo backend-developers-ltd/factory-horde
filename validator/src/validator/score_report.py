@@ -1,7 +1,9 @@
 """Voluntary score reports: each completed round is sent once to a facilitator; never part of scoring or weights."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from hashlib import sha256
 from typing import Literal, override
 from uuid import UUID
@@ -19,7 +21,9 @@ from validator.records import (
     MinerHotkey,
     Name,
     NonnegativeInt,
+    Points,
     Record,
+    RoundRanking,
     RoundRecord,
     Score,
     Sha256,
@@ -43,7 +47,8 @@ type MinerOutcome = Literal["scored", "submission_rejected", "evaluation_unavail
 class MinerReport(BaseModel):
     """One miner's result in a round; `score` is absent unless every task was scored.
 
-    `categories` is left out for an unscored miner and for one scored by its task scores alone.
+    `categories` is left out for an unscored miner and for one scored by its task scores alone;
+    `points` outside the round's head-to-head ranking; `build_seconds` when no task's run time is known.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -53,6 +58,8 @@ class MinerReport(BaseModel):
     image: ImageReference
     score: Score | None
     categories: dict[Name, Score] | None = Field(default=None, exclude_if=lambda v: v is None)
+    points: dict[Name, Points] | None = Field(default=None, exclude_if=lambda v: v is None)
+    build_seconds: float | None = Field(default=None, ge=0, exclude_if=lambda v: v is None)
     outcome: MinerOutcome
 
 
@@ -92,7 +99,13 @@ class ReportIdentity:
     mechanism_id: int
 
 
-def build_report(record: RoundRecord, outcome: RoundOutcome, identity: ReportIdentity) -> RoundReport:
+def build_report(
+    record: RoundRecord,
+    outcome: RoundOutcome,
+    identity: ReportIdentity,
+    ranking: RoundRanking | None = None,
+    run_seconds: Callable[[CohortMember], float | None] = lambda _: None,
+) -> RoundReport:
     """Describe a completed round with the same scores and winner rule that weighing uses.
 
     The winner is chosen among all scored miners; weighing later also drops miners that are no longer registered.
@@ -105,6 +118,11 @@ def build_report(record: RoundRecord, outcome: RoundOutcome, identity: ReportIde
     plan = record.plan
     scores = round_scores(outcome.scores)
     members = {member.miner_hotkey: member for member in plan.cohort}
+    points = {miner.miner_hotkey: miner.points for miner in ranking.ranked} if ranking is not None else {}
+    times: dict[str, list[float]] = {}
+    for member in plan.cohort:
+        if (seconds := run_seconds(member)) is not None:
+            times.setdefault(member.miner_hotkey, []).append(seconds)
     return RoundReport(
         validator_hotkey=identity.validator_hotkey,
         netuid=identity.netuid,
@@ -117,18 +135,28 @@ def build_report(record: RoundRecord, outcome: RoundOutcome, identity: ReportIde
         judge_mode=plan.evaluation.mode if plan.evaluation is not None else "fixture",
         winner=select_winner({key: s.score for key, s in scores.items()}, plan.round_id) if scores else None,
         miners=tuple(
-            _miner(hotkey, member, scores.get(Hotkey(hotkey)), outcome) for hotkey, member in sorted(members.items())
+            _miner(hotkey, member, scores.get(Hotkey(hotkey)), outcome, points.get(hotkey), times.get(hotkey))
+            for hotkey, member in sorted(members.items())
         ),
     )
 
 
-def _miner(hotkey: str, member: CohortMember, score: RoundScore | None, outcome: RoundOutcome) -> MinerReport:
+def _miner(
+    hotkey: str,
+    member: CohortMember,
+    score: RoundScore | None,
+    outcome: RoundOutcome,
+    points: dict[str, float] | None,
+    times: list[float] | None,
+) -> MinerReport:
     return MinerReport(
         hotkey=hotkey,
         uid=member.uid,
         image=member.image,
         score=score.score if score is not None else None,
         categories=dict(score.categories) if score is not None and score.categories is not None else None,
+        points=points,
+        build_seconds=sum(times) / len(times) if times else None,
         outcome="scored" if score is not None else _excluded(outcome, hotkey),
     )
 
@@ -198,7 +226,15 @@ class ScoreReporter:
                     continue
                 outcome = self.repository.round_outcome(record.plan)
                 if not outcome.pending:
-                    reports.append(build_report(record, outcome, self.identity))
+                    reports.append(
+                        build_report(
+                            record,
+                            outcome,
+                            self.identity,
+                            self.repository.ranking(record.plan),
+                            partial(self.repository.run_seconds, record.plan),
+                        )
+                    )
         return reports
 
     def report(self) -> ReportTick:

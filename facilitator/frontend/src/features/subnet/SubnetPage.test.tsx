@@ -14,7 +14,7 @@ import {
   scoresFixture,
 } from "../../test/fixtures";
 import { renderApp, test } from "../../test/renderApp";
-import type { PastRound, Scores } from "../../api/types";
+import type { PastRound, Scores, SubnetMiner } from "../../api/types";
 
 afterEach(() => {
   document.head.querySelectorAll('meta[name="facilitator-chain"]').forEach((meta) => {
@@ -120,6 +120,50 @@ describe("subnet dashboard", () => {
       ["–", "example/fourth-factory @ffffff…", "5DAA…XFy UID 5", "–", "No result"],
     ]);
     expect(round).not.toHaveTextContent("average");
+    expect(screen.queryByRole("region", { name: "Head-to-head" })).not.toBeInTheDocument();
+  });
+
+  test("compares the top factories head to head under the round, the most points first", async ({ api }) => {
+    const subnet = scoresFixture();
+    const compared: Record<string, Partial<SubnetMiner>> = {
+      [BOB]: { rank: 2, build_seconds: 40, points: { total: 52.5, looks: 17.5, function: 35.0, speed: 0.0 } },
+      [ALICE]: { rank: 1, build_seconds: 362, points: { total: 67.5, looks: 35.0, function: 17.5, speed: 7.5 } },
+    };
+    const latest = subnet.latest && {
+      ...subnet.latest,
+      miners: subnet.latest.miners.map((miner) => ({ ...miner, ...compared[miner.hotkey] })),
+    };
+    api.on("GET", "scores/", ok({ ...subnet, latest })).on("GET", "project/", ok(null));
+
+    renderApp("/");
+
+    const round = await screen.findByRole("region", { name: "Round 2" });
+    expect(rowTexts(within(round).getByRole("table")).map((cells) => cells.slice(0, 2))).toEqual([
+      [],
+      [],
+      ["2", "example/other-factory @111111…WinnerNew version"],
+      ["1", "example/factory @aaaaaa…"],
+      ["–", "example/fourth-factory @ffffff…"],
+    ]);
+    expect(round).toHaveTextContent("Their points, out of 100, decide the rank among them.");
+    const headToHead = screen.getByRole("region", { name: "Head-to-head" });
+    const table = within(headToHead).getByRole("table");
+    expect(within(table).getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
+      "Rank",
+      "Factory",
+      "Points",
+      "Build time",
+      "Total",
+      "Looks",
+      "Function",
+      "Speed",
+    ]);
+    expect(rowTexts(table)).toEqual([
+      [],
+      [],
+      ["1", "example/factory @aaaaaa…", "67.5", "35.0", "17.5", "7.5", "6 min 2 s"],
+      ["2", "example/other-factory @111111…WinnerNew version", "52.5", "17.5", "35.0", "0.0", "40 s"],
+    ]);
   });
 
   test("lists each check's score beside the total under one score heading", async ({ api }) => {

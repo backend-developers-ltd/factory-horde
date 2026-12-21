@@ -52,6 +52,7 @@ type Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 type Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", max_length=64)]
 type NonnegativeInt = Annotated[int, Field(ge=0)]
 type CategoryWeight = Annotated[int, Field(ge=1, le=1000)]
+type Points = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
 
 
 class Record(BaseModel):
@@ -458,6 +459,46 @@ class AcceptedResult(JobIdentity):
         if not self.processing_started <= self.processing_finished <= self.accepted_at:
             raise ValueError("result timestamps are inconsistent")
         _check_category_weights(self.categories, self.category_weights)
+        return self
+
+
+class PairVerdict(Record):
+    """Two top-group miners on one task, compared by the solo judge jobs that produced their accepted results.
+
+    Kept per pair of those jobs, so a pair whose results are unchanged, as with reused scores, is never asked again.
+    """
+
+    miners: tuple[MinerHotkey, MinerHotkey]
+    judge_job_ids: tuple[UUID4, UUID4]
+    # The miner whose site looks better: first with the sites shown in the order of `miners`, then swapped.
+    looks: tuple[MinerHotkey, MinerHotkey]
+
+    @model_validator(mode="after")
+    def _one_pair(self) -> Self:
+        if len(set(self.miners)) != 2 or len(set(self.judge_job_ids)) != 2 or not set(self.looks) <= set(self.miners):
+            raise ValueError("a verdict compares two distinct miners and names one of them per answer")
+        return self
+
+
+class RankedMiner(Record):
+    """A top-group miner's mean points per pair and task, in total and per compared part (looks, speed, ...)."""
+
+    miner_hotkey: MinerHotkey
+    points: dict[Name, Points]
+
+
+class RoundRanking(Record):
+    """The round's top group, best first; empty when it had nothing to compare."""
+
+    round_id: UUID4
+    calculated_at: UtcTime
+    ranked: tuple[RankedMiner, ...] = ()
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        hotkeys = {miner.miner_hotkey for miner in self.ranked}
+        if len(hotkeys) != len(self.ranked) or len(hotkeys) == 1 or any("total" not in m.points for m in self.ranked):
+            raise ValueError("a ranking orders at least two distinct miners, each with total points")
         return self
 
 

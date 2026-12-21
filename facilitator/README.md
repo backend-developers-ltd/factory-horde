@@ -401,6 +401,11 @@ differs from the one in its previous round among those 336. When no newer round 
 round's own lengths (six hours with the validator's default two-hour rounds), the page warns that the validator may
 have stopped reporting.
 
+Validators that compare the top factories head to head also report, per compared miner, its points (a total and
+looks, function, speed and cost, each 0 to 100) and its build time, and may report each miner's rank; the API serves
+them with the latest round's miners and, when any miner has a rank, lists the ranked miners first in rank order.
+Rounds reported without these fields show as before.
+
 With `CHAIN` set, the page also shows the factory in use, the one that builds the apps (see [following the
 chain](#how-it-works)), with its miner, its share of the incentive and how the shown validator scored that image in
 its latest round, and the latest round's table marks it with a star. Its introduction explains that validators'

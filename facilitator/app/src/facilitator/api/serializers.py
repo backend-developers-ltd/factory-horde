@@ -350,6 +350,16 @@ CATEGORY_MAX_LENGTH = 64
 MAX_CATEGORIES = 32
 
 
+class PointsSerializer(serializers.Serializer):
+    """A compared miner's head-to-head points: its total and, for each part that was compared, that part's."""
+
+    total = serializers.FloatField(min_value=0, max_value=100)
+    looks = serializers.FloatField(min_value=0, max_value=100, required=False)
+    function = serializers.FloatField(min_value=0, max_value=100, required=False)
+    speed = serializers.FloatField(min_value=0, max_value=100, required=False)
+    cost = serializers.FloatField(min_value=0, max_value=100, required=False)
+
+
 class MinerReportSerializer(serializers.Serializer):
     hotkey = serializers.RegexField(HOTKEY_PATTERN)
     uid = serializers.IntegerField(min_value=0)
@@ -360,6 +370,10 @@ class MinerReportSerializer(serializers.Serializer):
         child=serializers.FloatField(min_value=0, max_value=1), allow_null=True, required=False
     )
     outcome = serializers.ChoiceField(choices=MinerOutcome.choices)
+    # left out by validators that do not compare factories head to head, and for miners that were not compared
+    points = PointsSerializer(allow_null=True, required=False)
+    build_seconds = serializers.FloatField(min_value=0, allow_null=True, required=False)
+    rank = serializers.IntegerField(min_value=1, allow_null=True, required=False)
 
     def validate_categories(self, categories: dict[str, float] | None) -> dict[str, float] | None:
         if categories is None:
@@ -432,6 +446,9 @@ class RoundReportSerializer(serializers.Serializer):
                     score=miner["score"],
                     outcome=MinerOutcome(miner["outcome"]),
                     categories=miner.get("categories"),
+                    points=miner.get("points"),
+                    build_seconds=miner.get("build_seconds"),
+                    rank=miner.get("rank"),
                 )
                 for miner in data["miners"]
             ),
@@ -451,6 +468,9 @@ class SubnetMinerSerializer(serializers.Serializer):
     categories = serializers.DictField(child=serializers.FloatField(), allow_null=True)
     outcome = serializers.CharField()
     new_version = serializers.BooleanField()
+    points = serializers.DictField(child=serializers.FloatField(), allow_null=True)
+    build_seconds = serializers.FloatField(allow_null=True)
+    rank = serializers.IntegerField(allow_null=True)
 
 
 class LatestRoundSerializer(serializers.Serializer):
