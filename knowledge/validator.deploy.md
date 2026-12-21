@@ -101,13 +101,15 @@ To change a pinned third-party image (Pylon, Prometheus, Alloy, …), look up it
 it, and release as above:
 
 ```sh
-docker buildx imagetools inspect backenddevelopersltd/bittensor-pylon:2.5.0 --format '{{json .Manifest.Digest}}'
+docker buildx imagetools inspect backenddevelopersltd/bittensor-pylon:2.5.1 --format '{{json .Manifest.Digest}}'
 ```
 
 Edit the service's `image:` field (`image: backenddevelopersltd/bittensor-pylon@sha256:<digest>`) in each Compose
-file that uses it: `envs/deployed/docker-compose.yml`, `miner/docker-compose.yml` and
-`facilitator/envs/prod/docker-compose.yml` share the Pylon pin. Smoke-test the stack locally with the new digest
-before merging.
+file that uses it: `envs/deployed/docker-compose.yml`, `miner/docker-compose.yml`,
+`facilitator/envs/prod/docker-compose.yml` and `facilitator/envs/dev/docker-compose.yml` share the Pylon pin.
+`envs/deployed/docker-compose.yml` is a release asset, so regenerate the installer manifest afterwards
+(`uv run --project validator python installer/release.py manifest "$PWD"`, then `--check`). Smoke-test the stack
+locally with the new digest before merging.
 
 ## The judge follows the validator release
 

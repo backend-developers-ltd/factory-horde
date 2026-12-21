@@ -177,7 +177,7 @@ Current source selects these versions following the emSign/eMudhra audit:
 | Validator, submitter, judge and executor-fixture Python base | 3.14.9-slim-trixie (previous refresh) |
 | Validator and submitter uv image | 0.13.6 (previous refresh) |
 | Factory Node base | 24.22.1-bookworm-slim |
-| Pylon service | 2.5.0 |
+| Pylon service | 2.5.1 |
 | Validator and submitter Pylon client | 2.5.0 |
 | Prometheus | 3.15.1 |
 | node-exporter | 1.12.1 |
