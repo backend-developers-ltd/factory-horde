@@ -114,4 +114,5 @@ jobs:
         run: |
           uv run --project validator pytest -q --tb=short -r fEs \
             executor/test_application_runner.py executor/test_web_application.py judge/test_website_judging.py \
-            localnet/fixtures/behavioral/test_sites.py judge/test_site_audit.py judge/test_wayfinding_audit.py
+            localnet/fixtures/behavioral/test_sites.py judge/test_site_audit.py judge/test_wayfinding_audit.py \
+            judge/test_security_probe.py

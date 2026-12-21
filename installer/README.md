@@ -328,7 +328,7 @@ With `"app_type": "full_stack_web_app"` in the task file, the factory's output i
 
 Factories see only `specification` and that field, so repeat [what the factory delivers](../spec/full-stack-app.md#what-the-factory-delivers) in every web application specification: the `Dockerfile`, HTML on port 80, `DATABASE_URL` and `REDIS_URL` at `db` and `cache`, lasting data in Postgres and the build's registries. A round adds its limits: the existing 64 MiB and 4096 files of a project, `EXECUTOR_BUILD_SECONDS` (default 300) for the build, then 90 seconds until the first answer.
 
-Scoring is the written requirements, with `visual-v1` if `check_weight` names it, which then audits the page where a visitor who is not signed in ends up, with any status below 500. `wayfinding-v1` is refused. Who pays for a failure:
+Scoring is the written requirements, with the checks `check_weight` names: `visual-v1`, which then audits the page where a visitor who is not signed in ends up, with any status below 500, `security-v1`, which only web applications can have, and `code-quality-v1`, which reviews their source without running their tests. `wayfinding-v1` is refused. Who pays for a failure:
 
 | What happened | Result |
 |---|---|
@@ -352,7 +352,7 @@ What the host needs:
 - One more Docker network per evaluation than other tasks need, besides the short-lived one of the build. A factory uses its inference network for its services, or one of its own without `EXECUTOR_FACTORY_NETWORK`.
 - Docker Hub pulls. Docker Hub limits anonymous pulls per address (100 in 6 hours when this was written), and every `FROM` of every build counts, because nothing is cached between builds. An exhausted quota shows up as `Review unavailable`. **Set a login before relying on these tasks:** without one, a single project can use up the quota in its build steps, and every later build of the round then fails. Set `EXECUTOR_DOCKER_HUB_USER` and `EXECUTOR_DOCKER_HUB_TOKEN` to an account used for nothing else, with an access token that may only read public repositories. Images named in a Dockerfile are then pulled with that account's quota, while build steps cannot see the login and only use up the anonymous one. A Dockerfile can still name very many images, so prefer a plan without a pull limit. The executor's own BuildKit, Postgres and Redis images are pinned by digest and pulled only when missing.
 - Disk: up to 20 GiB for each build and for each running application, and briefly three times the image's size while it is loaded, so keep about 30 GiB free for every evaluation that may run at once. The limit counts the bytes a container has written, which needs cgroup accounting of block devices (the default on Ubuntu 24.04); the executor logs `disk_writes_not_accounted` where it is missing. It is checked every 2 seconds, so a fast disk overshoots it by a few GiB. Only a storage quota on the host limits disk use strictly.
-- Sandbox time: the build and the start can use 6.5 minutes of it, and a build that fails is tried once more. Raise `EVALUATION_SECONDS` when judges run out.
+- Sandbox time: the build and the start can use 6.5 minutes of it, and a build that fails is tried once more; `security-v1`'s probe adds up to 2.5 minutes. Raise `EVALUATION_SECONDS` when judges run out.
 
 What to know about security:
 
@@ -376,8 +376,8 @@ The validator freezes scoring fields verbatim and enforces only the outer task e
 | `specification` | Always | String of `1` to `200,000` characters, non-empty after stripping whitespace. The only task text visible to factories. |
 | `requirements` | Whenever `check_weight` or `weights` is set | Non-empty array of unique, trimmed, non-empty strings (`item == item.strip()`, no duplicates). Graded by the adaptive Claude agent under `task-requirements`. May be omitted only on plain whole-specification tasks that set neither `check_weight` nor `weights` (where `[specification.strip()]` becomes the single criterion). `[]` is rejected. |
 | `weights` | No | Array of integers in `1..1000` (booleans rejected), with exact length equal to `requirements`. Equal weight (`1`) per requirement when omitted. |
-| `check_weight` | No | Object mapping category names to integers in `1..1000` (booleans rejected). Allowed keys: `"task-requirements"`, `"visual-v1"`, `"wayfinding-v1"`. `"task-requirements"` is always scored and defaults to `1` when omitted from `check_weight`. A weight counts both within the task's score and in its category's mean over the round's tasks. Internal check criteria (such as `"render"`, `"layout"`, `"finish"`, `"imagery"`) cannot be weighted individually; any unknown or misspelt key fails evaluation. |
-| `app_type` | No | `"full_stack_web_app"` makes this a [web application task](#web-application-tasks) and excludes `"wayfinding-v1"` from `check_weight`. `"static_website"`, which the facilitator gives static websites, changes nothing but what the factory sees. Any other value blocks new admissions. |
+| `check_weight` | No | Object mapping category names to integers in `1..1000` (booleans rejected). Allowed keys: `"task-requirements"`, `"code-quality-v1"`, `"security-v1"` (web applications only), `"visual-v1"`, `"wayfinding-v1"`. `"task-requirements"` is always scored and defaults to `1` when omitted from `check_weight`. A weight counts both within the task's score and in its category's mean over the round's tasks. Internal check criteria (such as `"render"`, `"layout"`, `"finish"`, `"imagery"`) cannot be weighted individually; any unknown or misspelt key fails evaluation. |
+| `app_type` | No | `"full_stack_web_app"` makes this a [web application task](#web-application-tasks), which `"security-v1"` needs, and excludes `"wayfinding-v1"` from `check_weight`. `"static_website"`, which the facilitator gives static websites, changes nothing but what the factory sees. Any other value blocks new admissions. |
 | `wayfinding_goals` | Required when `"wayfinding-v1"` is in `check_weight`; forbidden otherwise | Array of `1` to `20` goal objects, each with exact keys `{"id", "goal", "expected_fact", "topic_terms"}` (no extra or missing keys). |
 
 Each entry in `wayfinding_goals` has exact schema constraints:
@@ -389,9 +389,9 @@ Each entry in `wayfinding_goals` has exact schema constraints:
 
 Any unknown top-level field (and `mode` or `model`) is rejected. (`protocol_version` defaults to `1` if omitted.)
 
-#### How `visual-v1` and `wayfinding-v1` score sites
+#### How the checks score projects
 
-Categories are scored in deterministic order: `task-requirements` first, then each enabled check from `check_weight` in alphabetical order (`visual-v1`, then `wayfinding-v1`). The task's overall score is the `math.fsum` weighted average `sum(category_weight × category_score) / sum(category_weights)`.
+Categories are scored in deterministic order: `task-requirements` first, then each enabled check from `check_weight` in alphabetical order (`code-quality-v1`, `security-v1`, `visual-v1`, then `wayfinding-v1`). The task's overall score is the `math.fsum` weighted average `sum(category_weight × category_score) / sum(category_weights)`.
 
 - **`task-requirements`**: Graded by the adaptive Playwright agent (`met=1`, `partial=0.5`, `unmet=0`), averaged with `weights` (`sum(w_i × p_i) / sum(w_i)`), or equally when `weights` is omitted.
 - **`visual-v1`** (`judge/visual/visual-v1.json`, `judge/site_audit.py`): Adds four internal criteria (`render`, `layout`, `finish`, `imagery`) scored as `(render + layout + finish + imagery) / 4`.
@@ -405,7 +405,13 @@ Categories are scored in deterministic order: `task-requirements` first, then ea
   - Evaluates `label_clarity` across 3 blinded 1-goal-1-state choice samples per shortest-path decision screen (`1.0` clear match, `0.5` ambiguous match, `0.0` miss; product along path). Zero-click landing-page goals get `clarity = 0.0` when unstructured or on a single-page site without direct navigation (`visible_direct_nav == 0` and `states_crawled <= 1`), and `1.0` when structured on a multi-page site.
   - Missing site or `240s` audit timeout scores `0.0` (`unmet`) for `wayfinding-v1` without failing `visual-v1` or `task-requirements`.
 
-See [the judge guide](../judge/README.md#visual-criteria) for full audit and artifact details.
+- **`code-quality-v1`** (`judge/code-quality/code-quality-v1.json`), for every kind of project: adds five internal criteria (`structure`, `readability`, `robustness`, `setup`, `tests`) scored as their plain mean, each from 3 model samples of 2 or 3 yes/no questions over the project's source (met when all hold, partial when at least half do).
+  - Outside web applications the project's own tests run first, 180 seconds each: `python -m pytest` from the project root when it has `test_*.py`, `*_test.py` or `conftest.py` files, after installing its root requirement files and what its root `pyproject.toml` declares (with `dev`, `test`, `tests` and `testing` extras and groups), and `npm test` when a root `package.json` has a real `scripts.test`. No tests found makes `tests` unmet (`T3`), failing ones cap it at partial (`T4`). Installing needs `EXECUTOR_REGISTRY_NETWORK`; without it a project with dependencies makes the evaluation unavailable.
+- **`security-v1`** (`judge/security/security-v1.json`, `judge/security_probe.py`), for web applications only: adds five internal criteria (`headers`, `exposure`, `injection`, `authentication`, `authorization`) scored as their plain mean.
+  - A fixed probe of the running application checks the entry page's headers (`H1` `nosniff`, `H2` frame protection, `H3` a Content Security Policy, `H4` no version in `Server` or `X-Powered-By`), whether it serves its own sensitive files, `/.env` or `/.git/HEAD` (`E1`, makes `exposure` unmet) or shows stack traces (`E2`), whether markup submitted through up to 12 forms of up to 12 pages appears in a page (`I1`) or quotes cause a database error (`I2`), either of which makes `injection` unmet, and whether session cookies are `HttpOnly` (`A0`).
+  - 3 model samples of 11 questions over the source and the probe's findings decide the rest; rules and questions count alike. An application the probe cannot reach leaves every security criterion unmet.
+
+See [the judge guide](../judge/README.md#visual-criteria) for full audit and artifact details, and its [code-quality](../judge/README.md#code-quality-criteria) and [security](../judge/README.md#security-criteria) sections.
 
 #### Authoring `specification`, `requirements` and `wayfinding_goals` together
 
@@ -430,7 +436,11 @@ Because factories see only `specification`, every assumption of `visual-v1`, `wa
    - Make `wayfinding_goals[0].topic_terms[0]` start with a strong single-word keyword (such as a product name) because its first word probes any visible search input on the landing page.
    - Phrase `goal` from a first-time visitor's perspective without leaking `expected_fact` or file paths/URLs, since the blinded label-clarity model sees `goal` beside the site's headings and link labels.
 
-4. **Writing `requirements` and `weights` (`task-requirements`)**:
+4. **Writing `specification` for `code-quality-v1` and `security-v1`**:
+   - Ask for automated tests of the main behaviour, including invalid input, that run from the project root with `python -m pytest` or `npm test` without installing the project, and for dependencies declared in root requirement files, `pyproject.toml` or `package.json`, pinned, with a README that explains how to install, run and test the project.
+   - For `security-v1`, ask for the headers `X-Content-Type-Options: nosniff`, `X-Frame-Options` or `frame-ancestors` and a Content Security Policy, no version in `Server` or `X-Powered-By`, a production server without debug pages, escaped output, parameterized queries, hashed passwords, CSRF protection and `HttpOnly` session cookies, as far as the application has such parts.
+
+5. **Writing `requirements` and `weights` (`task-requirements`)**:
    - Focus `requirements` on **behavioral, interactive and data-integrity** checks that fixed audits do not test: form validation, calculations, interactive filters/search behavior, sorting and `localStorage` persistence across page reloads.
    - Do **not** repeat `visual-v1` styling/overflow checks or `wayfinding-v1` navigation checks; the adaptive agent is instructed not to re-grade appearance or wayfinding.
    - Write each requirement as an observable public-UI behavior and assign integer `weights` (`1..1000`) when some requirements matter more than others.

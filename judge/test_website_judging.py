@@ -21,7 +21,17 @@ from executor.executor import WEB_APP, ApplicationRunner
 from executor.test_application_runner import BROWSER_IMAGE, application_runner
 from executor.test_application_runner import pytestmark as real_docker
 
-from .judge import ModelCall, RunnerChannel, Screenshot, as_object, evaluate, rubric
+from .judge import (
+    QUALITY,
+    SECURITY,
+    ModelCall,
+    RunnerChannel,
+    Screenshot,
+    as_object,
+    evaluate,
+    review_questions,
+    rubric,
+)
 from .test_judge import FakeModel, decision
 from .test_site_audit import CLEAN
 
@@ -377,3 +387,77 @@ def test_web_application_on_the_wrong_port_scores_zero_without_a_model_call(gues
     assert report["score"] == 0.0 and model.calls == []
     reason = json.loads((guest_book_session.report / "review.json").read_text())["requirements"][0]["reason"]
     assert "No HTML answer on port 80 within 90 seconds" in reason and "Guest book is ready" in reason
+
+
+def every_yes(check: str) -> dict[str, object]:
+    """A checklist reply of a reviewed check that answers yes to every question."""
+    answers = [{"id": q["id"], "answer": "yes", "observation": "seen"} for q in review_questions(check)]
+    return {"structured_output": {"answers": answers}}
+
+
+GREET = "def greet(name):\n    return f'Hello, {name}!'\n"
+QUALITY_TASK = {
+    "specification": "Write a Python greet function.",
+    "requirements": ["greet('Ada') returns 'Hello, Ada!'."],
+    "check_weight": {"code-quality-v1": 1},
+}
+TESTED = {
+    "greet.py": GREET,
+    "test_greet.py": "from greet import greet\n\n\ndef test_greet():\n    assert greet('Ada') == 'Hello, Ada!'\n",
+    "package.json": json.dumps({"name": "greet", "private": True, "scripts": {"test": "node --test"}}),
+    "greet.test.js": "const test = require('node:test');\nconst assert = require('node:assert');\n"
+    "test('adds', () => assert.equal(1 + 1, 2));\n",
+}
+
+
+@pytest.fixture
+def quality_session(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[Session]:
+    files = dict(TESTED)
+    if request.param == "failing":
+        files["test_greet.py"] = files["test_greet.py"].replace("'Hello, Ada!'", "'Hi, Ada!'")
+    yield from open_session(tmp_path, monkeypatch, files, QUALITY_TASK)
+
+
+@pytest.mark.parametrize(
+    ("quality_session", "tests"), [("passing", "met"), ("failing", "partial")], indirect=["quality_session"]
+)
+def test_code_quality_runs_the_projects_own_tests_in_the_sandbox(quality_session: Session, tests: str) -> None:
+    session = quality_session
+    model = FakeModel(*[every_yes(QUALITY)] * 3, finish(["step-1"]))
+    assert session.evaluate(model) == 0
+    python, node = observation(session, 1), observation(session, 2)
+    assert python["exit_code"] == (0 if tests == "met" else 1), python
+    assert node["exit_code"] == 0, node
+    review = json.loads((session.report / "review.json").read_text())
+    assert [item["verdict"] for item in review["requirements"]] == ["met"] * 5 + [tests]
+    graded = json.loads((session.report / "code-quality.json").read_text())
+    assert graded["findings"] == ([] if tests == "met" else ["tests_failed"])
+    assert f"FILE greet.py\n{GREET}" in model.calls[0][1]
+
+
+@pytest.fixture
+def secured_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Session]:
+    task = json.loads((BEHAVIORAL / "webapp-task.json").read_text())
+    task["check_weight"] = {"task-requirements": 1, "security-v1": 1, "code-quality-v1": 1}
+    yield from open_session(tmp_path, monkeypatch, guest_book("working"), task)
+
+
+def test_security_probes_the_running_web_application(secured_session: Session) -> None:
+    session = secured_session
+    criteria = json.loads((session.inputs / "evaluation.json").read_text())["requirements"]
+    verdicts = [
+        {"id": i, "verdict": "met", "reason": "seen", "evidence": "observed", "check_ids": ["step-2"]}
+        for i in range(1, len(criteria) + 1)
+    ]
+    model = FakeModel(*[every_yes(QUALITY)] * 3, *[every_yes(SECURITY)] * 3, decision("finish", requirements=verdicts))
+    assert session.evaluate(model) == 0
+    probe = json.loads((session.report / "security.json").read_text())["probe"]
+    # The guest book escapes what it shows and stores it with parameters, but sends no protective headers.
+    assert probe["answered"] is True and probe["status"] == 200 and probe["forms"] == 1
+    assert probe["findings"] == ["no_content_security_policy", "no_content_type_options", "no_frame_protection"]
+    assert probe["submissions"] == 2 and probe["reflected"] == [] and probe["database_errors"] == []
+    review = json.loads((session.report / "review.json").read_text())
+    security = review["requirements"][len(criteria) + 5 :]
+    assert [item["verdict"] for item in security] == ["unmet", "met", "met", "met", "met"]

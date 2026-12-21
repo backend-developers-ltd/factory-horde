@@ -50,6 +50,10 @@ rounds/<YYYY-MM-DD>/round-<sequence>-<HH-MM-SS>-<round-id>/
     evaluation/visual.json             # visual-v1 audit, samples, majorities and verdicts (when visual-v1 runs)
     evaluation/wayfinding-step-N-sample-M.json # blinded wayfinding-v1 choice sample (when wayfinding-v1 runs)
     evaluation/wayfinding.json         # wayfinding-v1 audit, samples and numeric score (when wayfinding-v1 runs)
+    evaluation/code-quality-sample-N.json # code-quality-v1 checklist sample (when code-quality-v1 runs)
+    evaluation/code-quality.json       # code-quality-v1 test runs, source listing, samples and verdicts
+    evaluation/security-sample-N.json  # security-v1 checklist sample (when security-v1 runs)
+    evaluation/security.json           # security-v1 probe summary, source listing, samples and verdicts
     evaluation/execution.json         # final agent-v1 step/command summary
     evaluation/assessment.json        # final verdicts with evidence references
     evaluation/review.json        # verdicts and category scores for a successful model review

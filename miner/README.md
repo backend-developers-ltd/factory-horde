@@ -55,6 +55,10 @@ Repeat the download for a newer Compose file; `.env` and the Pylon volume stay. 
 
 Commitment writes of one hotkey share one quota per tempo across both mechanisms (see [the commitment format](#commitment-format)). A ComputeHorde miner on the same hotkey must therefore run a release that accepts 512-byte commitments ([ComputeHorde#880](https://github.com/backend-developers-ltd/ComputeHorde/pull/880) or newer) before the submitter commits a full reference, and the submitter there needs `COMMITMENT_MAX_BYTES=200`. An older ComputeHorde release either erases `<F:…>` every 5 minutes, so the repeated repairs exhaust the quota, or stops updating its manifest beside a commitment over 128 bytes. [Refinery](../refinery/README.md) supplies a filled-in example of these settings.
 
+## What the judge checks
+
+A judge grades a task's own requirements, which factories see only as its `specification`, and may also grade fixed checks that the task names, the same way for every miner. Factories are not told which ones a task names, and their definitions are public in [`judge/`](../judge/README.md): `visual-v1` and `wayfinding-v1` for websites; `code-quality-v1` for every kind of project, which reviews the source and, outside web applications, runs the project's own tests with `python -m pytest` or `npm test` from the root of `/output` after installing its root requirement files, `pyproject.toml` or `package.json`; and `security-v1` for web applications, which probes the running application, submitting its forms, and reviews its source.
+
 ## Web application tasks
 
 Most tasks ask for a program or a static website. When `/input/task.json` contains `"app_type": "full_stack_web_app"`, the output in `/output` must be a web application under the [full-stack contract](../spec/full-stack-app.md), the same one that the facilitator's customer builds use:

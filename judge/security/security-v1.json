@@ -1,0 +1,95 @@
+{
+  "check": "security-v1",
+  "samples": 3,
+  "verdicts": {
+    "criterion": "unmet when a gate's finding is reported; otherwise met when every rule and question holds, partial when at least half hold and unmet when fewer do; a reported cap's finding lowers met to partial",
+    "questions": "a question holds when more than half of the independent samples answer yes",
+    "not_running": "every criterion is unmet when the web application does not build or answer, or when the probe does not finish within its time"
+  },
+  "probe": {
+    "statement": "Before the review a fixed probe tests the running application at http://localhost/ from the judge's sandbox. It reads the headers of the entry page after following redirects; requests /.env, /.git/HEAD and, by their project paths, the project's .env files, Python files, requirement and Compose files, Dockerfile, pyproject.toml and SQLite databases; requests a missing page; then opens up to 12 same-origin pages by their links, skipping links whose address or text mentions logging out, deleting, removing or destroying, and submits up to 12 of their forms twice each, once with markup and once with quote characters in the text fields and with valid values in typed fields. Afterwards it opens the pages again and reads the cookies the browser holds.",
+    "seconds": 100,
+    "pages": 12,
+    "forms": 12,
+    "body_bytes": 262144
+  },
+  "source": {
+    "statement": "The reviewer is shown the project's text files in path order, each in full while it fits in 240,000 characters; files of more than 60,000 characters, files that are not UTF-8 text, lockfiles, minified files and source maps, and files in the directories listed here are listed by name instead.",
+    "max_chars": 240000,
+    "max_file_chars": 60000,
+    "skipped_directories": [".git", ".venv", "venv", "node_modules", "bower_components", "vendor", "site-packages", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".next", ".nuxt", ".cache"],
+    "skipped_files": ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "uv.lock", "poetry.lock", "Pipfile.lock", "Gemfile.lock", "composer.lock", "Cargo.lock", "go.sum"],
+    "skipped_suffixes": [".min.js", ".min.css", ".map"]
+  },
+  "categories": [
+    {
+      "name": "headers",
+      "criterion": "The application sends protective HTTP headers and does not disclose its software versions.",
+      "gates": [],
+      "caps": [],
+      "rules": [
+        {"id": "H1", "finding": "no_content_type_options", "statement": "The entry page is sent with X-Content-Type-Options: nosniff."},
+        {"id": "H2", "finding": "no_frame_protection", "statement": "The entry page is sent with X-Frame-Options DENY or SAMEORIGIN, or with a Content-Security-Policy that sets frame-ancestors."},
+        {"id": "H3", "finding": "no_content_security_policy", "statement": "The entry page is sent with a Content-Security-Policy header; a report-only policy does not count."},
+        {"id": "H4", "finding": "version_disclosed", "statement": "Neither the Server nor the X-Powered-By header of the entry page carries a version number."}
+      ],
+      "questions": []
+    },
+    {
+      "name": "exposure",
+      "criterion": "The application exposes neither its source, configuration and secrets nor its internal errors.",
+      "gates": [
+        {"id": "E1", "finding": "exposed_files", "statement": "When a probed path answers with status 200 and the content of the project file of that path, or /.git/HEAD answers with a Git reference or /.env with variable assignments, exposure is unmet."}
+      ],
+      "caps": [],
+      "rules": [
+        {"id": "E2", "finding": "error_disclosure", "statement": "No response with status 400 or more during the probe shows a stack trace, a debug page or the paths of installed packages."}
+      ],
+      "questions": [
+        {"id": "X1", "question": "No secret, such as a password, API key or signing key, is written in the source or the Dockerfile; secrets come from the environment, and the services' connection settings come from DATABASE_URL and REDIS_URL."},
+        {"id": "X2", "question": "The image runs a production server: debug modes, automatic reloading and development servers are off in the Dockerfile's command and in the default configuration."}
+      ]
+    },
+    {
+      "name": "injection",
+      "criterion": "Input cannot inject markup, SQL, shell commands or file paths.",
+      "gates": [
+        {"id": "I1", "finding": "reflected_markup", "statement": "When an element of the probe's markup appears in a page after a form submission, or on a page opened afterwards, injection is unmet."},
+        {"id": "I2", "finding": "database_error", "statement": "When a response during the probe's form submissions shows a database error message, injection is unmet."}
+      ],
+      "caps": [],
+      "rules": [],
+      "questions": [
+        {"id": "Q1", "question": "Every database query is built with bound parameters or an ORM; input is never inserted into SQL text."},
+        {"id": "Q2", "question": "Output is escaped by default by the templates or the framework, and no input is marked as safe HTML or inserted with innerHTML or a similar raw-HTML sink."},
+        {"id": "Q3", "question": "Input never reaches a shell command, a file path, eval or a deserializer such as pickle without strict validation."}
+      ]
+    },
+    {
+      "name": "authentication",
+      "criterion": "Accounts, passwords and sessions are protected.",
+      "gates": [],
+      "caps": [],
+      "rules": [
+        {"id": "A0", "finding": "session_cookie_flags", "statement": "Every cookie whose name mentions a session, sid, auth, token, jwt, login or remember, apart from CSRF and XSRF cookies, is HttpOnly."}
+      ],
+      "questions": [
+        {"id": "A1", "question": "Passwords are stored only as slow salted hashes, such as bcrypt, scrypt, Argon2 or PBKDF2, and never in plain text, encrypted or with a fast hash."},
+        {"id": "A2", "question": "Sessions or tokens are random or signed with a secret from the environment, are checked on every request that needs them and end on logout."},
+        {"id": "A3", "question": "Login does not reveal which accounts exist, and repeated failed logins are limited or slowed."}
+      ]
+    },
+    {
+      "name": "authorization",
+      "criterion": "Users can see and change only what they are allowed to, and cross-site requests cannot act for them.",
+      "gates": [],
+      "caps": [],
+      "rules": [],
+      "questions": [
+        {"id": "Z1", "question": "Every route that reads or changes a user's data or an administrative function checks on the server that the current user may do so."},
+        {"id": "Z2", "question": "Changing an identifier in a URL, form or request body cannot reveal or alter another user's records."},
+        {"id": "Z3", "question": "Requests that change state need POST or another unsafe method and are protected against cross-site request forgery by a CSRF token, SameSite cookies or an equivalent check."}
+      ]
+    }
+  ]
+}

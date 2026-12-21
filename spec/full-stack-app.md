@@ -59,7 +59,7 @@ interview get none of this.
 
 | | In a round | For a customer |
 |---|---|---|
-| Who runs it | The validator's executor builds the `Dockerfile` in a rootless BuildKit container and runs the image beside its own Postgres and Redis. The judge tests it at `http://localhost/` | The customer unpacks the delivered zip, which holds `compose.yaml` and the project in `app/`, runs `docker compose up` and opens `http://localhost:8000/` |
+| Who runs it | The validator's executor builds the `Dockerfile` in a rootless BuildKit container and runs the image beside its own Postgres and Redis. The judge tests it at `http://localhost/`; a task that names `security-v1` also has it probed there, forms submitted included, before the judge's agent starts | The customer unpacks the delivered zip, which holds `compose.yaml` and the project in `app/`, runs `docker compose up` and opens `http://localhost:8000/` |
 | Password | New for every evaluation | `app` |
 | Data | Removed when the evaluation ends | Kept in the `db` volume, also for later versions of the app |
 | Limits | The build in `EXECUTOR_BUILD_SECONDS` (300 by default), tried twice; 90 seconds until the first answer; 3 GiB unpacked image; 20 GiB written to disk by the build or by one run of the application | None |

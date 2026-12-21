@@ -67,7 +67,7 @@ coverage; the immutable candidate above predates them.
 - [Validator](validator/README.md): Nexus tasks, round/weight settings, readiness and metrics.
 - [Miner](miner/README.md): one-shot submission and exact commitment readback.
 - [Baseline factory](miner/factory/README.md) and [judge](judge/README.md): separate published fixture images.
-- [Installer](installer/README.md): the standalone host executor, common Compose stack, coherent updates and [server task files](installer/README.md#server-task-files) (authoring and validating `visual-v1` and `wayfinding-v1` tasks).
+- [Installer](installer/README.md): the standalone host executor, common Compose stack, coherent updates and [server task files](installer/README.md#server-task-files) (authoring and validating tasks with the `visual-v1`, `wayfinding-v1`, `code-quality-v1` and `security-v1` checks).
 - [Runner](runner/README.md): the facilitator's HTTP access to one factory image's interview and build commands.
 - [Localnet](localnet/README.md): isolated chain, source-build development and real-container acceptance tools.
 - [Refinery](refinery/README.md): settings and development funding for the shared Refinery development chain.
