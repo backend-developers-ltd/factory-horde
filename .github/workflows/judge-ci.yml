@@ -6,6 +6,7 @@ on:
     paths:
       - 'judge/**'
       - 'executor/**'
+      - 'runner/full_stack/compose.yaml'
       - 'envs/deployed/docker-compose.yml'
       - 'installer/factory-horde-builder.apparmor'
       - 'spec/**'

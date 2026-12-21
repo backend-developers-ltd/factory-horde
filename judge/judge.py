@@ -34,8 +34,10 @@ LIMIT = 1024 * 1024
 PROJECT_BYTES = 64 * 1024 * 1024
 PROJECT_FILES = 4096
 SKILLS = Path(__file__).with_name("skills")
-# The `app_type` of a task whose project is a Dockerfile serving HTML on port 80; the executor builds and runs it.
+# The `app_type` of a task whose project is a Dockerfile serving HTML on port 80 (spec/full-stack-app.md); the executor
+# builds and runs it. A static website, the facilitator's other app type, is judged like a task without one.
 WEB_APP = "full_stack_web_app"
+APP_TYPES = ("static_website", WEB_APP)
 WEB_APP_SKILL = "web-application.md"
 WEB_APP_URL = "http://localhost/"
 VISUAL = Path(__file__).with_name("visual")
@@ -385,7 +387,7 @@ def manifest_identity(input_dir: Path) -> tuple[dict[str, object], str]:
     manifest = read_object(input_dir / "task.json")
     if (
         set(manifest) - {"app_type"} != MANIFEST_FIELDS
-        or manifest.get("app_type", WEB_APP) != WEB_APP
+        or manifest.get("app_type", WEB_APP) not in APP_TYPES
         or type(manifest["protocol_version"]) is not int
     ):
         raise ValueError("Invalid input manifest fields/version")
@@ -910,8 +912,8 @@ def validate_task_file(path: Path, definitions: Callable[[str], list[dict[str, o
     if reserved:
         raise ReviewError(f"Task file must not set validator fields: {', '.join(reserved)}")
     app_type = raw.get("app_type")
-    if app_type not in (None, WEB_APP):
-        raise ReviewError(f"Unknown app_type; the only one is {WEB_APP}")
+    if app_type is not None and app_type not in APP_TYPES:
+        raise ReviewError(f"Unknown app_type; the known ones are {', '.join(APP_TYPES)}")
     policy = {key: value for key, value in raw.items() if key not in ("specification", "app_type")}
     policy.setdefault("protocol_version", 1)
     policy["mode"] = "review"

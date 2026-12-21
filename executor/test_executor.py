@@ -1169,16 +1169,128 @@ def stack_images(daemon: Daemon) -> list[str]:
     return [call[-1] for call in daemon.calls("pull") if call[-1] in (BUILDKIT_IMAGE, POSTGRES_IMAGE, REDIS_IMAGE)]
 
 
-def test_web_application_judge_pulls_only_missing_service_images(
+def test_web_application_jobs_pull_only_missing_service_images(
     executor: Executor, daemon: Daemon, job_request: Request, web_job: Request
 ) -> None:
+    daemon.network("factory-horde-registry", proxy="registry-proxy")
+    executor = Executor(replace(executor.settings, registry_network="factory-horde-registry"))
     daemon.image(POSTGRES_IMAGE)
     executor.step(job_request)
-    assert stack_images(daemon) == []
+    assert stack_images(daemon) == [REDIS_IMAGE]
     executor.step(web_job)
-    assert stack_images(daemon) == [BUILDKIT_IMAGE, REDIS_IMAGE]
-    assert executor.files.read(f"control/executor/{web_job.job_id}.json")["app_type"] == WEB_APP
+    assert stack_images(daemon) == [REDIS_IMAGE, BUILDKIT_IMAGE]
+    for request in (job_request, web_job):
+        assert executor.files.read(f"control/executor/{request.job_id}.json")["app_type"] == WEB_APP
+
+
+@pytest.mark.parametrize("app_type", [None, "static_website"])
+def test_other_tasks_run_without_services(
+    executor: Executor, daemon: Daemon, job_request: Request, app_type: str | None
+) -> None:
+    if app_type is not None:
+        manifest = parse((FIXTURES / "input-manifest.json").read_bytes())
+        executor.files.write(f"{job_request.input_dir}/task.json", {**manifest, "app_type": app_type})
+    for _ in range(3):
+        executor.step(job_request)
+    assert status(executor, job_request).execution == "running" and stack_images(daemon) == []
     assert "app_type" not in executor.files.read(f"control/executor/{job_request.job_id}.json")
+    assert daemon.names("containers") == [job_request.name] and not daemon.calls("network")
+
+
+def full_stack_factory(executor: Executor, daemon: Daemon, request: Request, *, inference: bool) -> Executor:
+    """An executor with a registry proxy, and inference if asked, for the factory of a web application task."""
+    manifest = parse((FIXTURES / "input-manifest-web-app.json").read_bytes())
+    executor.files.write(f"{request.input_dir}/task.json", manifest)
+    daemon.network("factory-horde-registry", proxy="registry-proxy")
+    settings = replace(executor.settings, registry_network="factory-horde-registry")
+    if inference:
+        daemon.network("factory-horde-inference", proxy="inference-proxy")
+        settings = replace(settings, factory_network="factory-horde-inference", inference_url="http://proxy:8080")
+    return Executor(settings)
+
+
+@pytest.mark.parametrize("inference", [True, False])
+def test_full_stack_factory_runs_beside_its_services_and_the_registries(
+    executor: Executor, daemon: Daemon, job_request: Request, inference: bool
+) -> None:
+    executor = full_stack_factory(executor, daemon, job_request, inference=inference)
+    network = job_request.name + ("-inference" if inference else "-stack")
+    executor.step(job_request)
+    created = daemon.calls("create")[-1]
+    password = executor.files.read(f"control/executor/{job_request.job_id}.json")["web_password"]
+    assert isinstance(password, str) and len(password) == 32
+    assert values(created, "--network") == [network]
+    assert values(created, "--env") == [
+        *(["ANTHROPIC_BASE_URL=http://proxy:8080", "CLAUDE_CODE_OAUTH_TOKEN=inference-proxy"] if inference else []),
+        f"DATABASE_URL=postgresql://app:{password}@db:5432/app",
+        "REDIS_URL=redis://cache:6379",
+        "PIP_PROXY=http://registry-proxy:3128",
+        "npm_config_https_proxy=http://registry-proxy:3128",
+    ]
+    joined = [call for call in daemon.calls("network", "connect") if call[-2] == network]
+    assert values(joined[-1], "--alias") == ["registry-proxy"]
+    executor.step(job_request)
+    for part in ("db", "cache"):
+        service = daemon.container(f"{job_request.name}-{part}")
+        assert service is not None and service["State"]["Running"]
+        assert set(service["NetworkSettings"]["Networks"]) == {network}
+        (call,) = [call for call in daemon.calls("create") if values(call, "--name") == [f"{job_request.name}-{part}"]]
+        assert values(call, "--network-alias") == [part]
+        assert (f"POSTGRES_PASSWORD={password}" in values(call, "--env")) == (part == "db")
+    assert [call[1] for call in daemon.calls("exec")] == [f"{job_request.name}-db", f"{job_request.name}-cache"]
+    (factory_start,) = [call for call in daemon.calls("start") if call[-1] == job_request.name]
+    assert daemon.calls("start").index(factory_start) == len(daemon.calls("start")) - 1
+    executor.step(job_request)
+    daemon.finish(job_request.name)
+    executor.step(job_request)
+    assert status(executor, job_request).application_succeeded
+    assert [name for name in daemon.names("containers") if name.startswith(job_request.name)] == [job_request.name]
+    assert network not in daemon.names("networks")
+
+
+def test_full_stack_factory_starts_only_once_its_services_answer(
+    executor: Executor, daemon: Daemon, job_request: Request
+) -> None:
+    executor = full_stack_factory(executor, daemon, job_request, inference=True)
+    executor.step(job_request)
+    daemon.fail("exec", "Postgres is still starting", times=1)
+    executor.step(job_request)
+    unresolved = status(executor, job_request)
+    assert unresolved.execution == "unresolved" and "Postgres did not become ready" in (unresolved.reason or "")
+    assert not [call for call in daemon.calls("start") if call[-1] == job_request.name]
+    executor.step(job_request)
+    executor.step(job_request)
+    assert status(executor, job_request).execution == "running"
+    # The first services were replaced by empty ones before the factory started.
+    assert count(daemon, "create") == 5
+    assert [name for name in daemon.names("containers") if name.startswith(job_request.name + "-")] == [
+        job_request.name + "-cache",
+        job_request.name + "-db",
+    ]
+
+
+def test_full_stack_factory_needs_a_registry_network(executor: Executor, daemon: Daemon, job_request: Request) -> None:
+    executor = full_stack_factory(executor, daemon, job_request, inference=False)
+    executor = Executor(replace(executor.settings, registry_network=""))
+    executor.step(job_request)
+    unresolved = status(executor, job_request)
+    assert count(daemon, "create") == 0 and "EXECUTOR_REGISTRY_NETWORK" in (unresolved.reason or "")
+
+
+def test_full_stack_factory_closed_before_creation_leaves_no_network(
+    executor: Executor, daemon: Daemon, job_request: Request
+) -> None:
+    executor = full_stack_factory(executor, daemon, job_request, inference=False)
+    daemon.fail("network connect", "Error response from daemon: the proxy is restarting", times=1)
+    executor.step(job_request)
+    assert status(executor, job_request).execution == "unresolved" and job_request.name + "-stack" in daemon.names(
+        "networks"
+    )
+    cancel(executor, job_request)
+    executor.step(job_request)
+    cancelled = status(executor, job_request)
+    assert cancelled.state == "cancelled" and cancelled.execution == "never_started"
+    assert count(daemon, "create") == 0 and job_request.name + "-stack" not in daemon.names("networks")
 
 
 def test_missing_service_image_prevents_a_web_application_judge(

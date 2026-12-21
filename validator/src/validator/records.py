@@ -45,7 +45,7 @@ type ImageReference = Annotated[
 type JobKind = Literal["factory", "judge"]
 type JudgeMode = Literal["review", "fixture"]
 # What a task asks for when it is more than files the judge runs itself; the facilitator uses the same codes.
-type AppType = Literal["full_stack_web_app"]
+type AppType = Literal["static_website", "full_stack_web_app"]
 type JudgeModel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$")]
 type Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 # Category names reported by a judge: lowercase words joined by hyphens, such as task-requirements or visual-v1.

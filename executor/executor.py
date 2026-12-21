@@ -65,8 +65,16 @@ RESERVED_NETWORKS = ("none", "host", "bridge", "default")
 PRUNE_INTERVAL_SECONDS = 3600
 # Waits before retrying a failed image pull, so a transient registry or network error does not reject a submission.
 PULL_RETRY_DELAYS = (10.0, 30.0)
-# The input manifest's `app_type` for a project that is a Dockerfile serving HTML on port 80.
+# The input manifest's `app_type` values, as the facilitator's runner gives them too. A full-stack web application
+# follows spec/full-stack-app.md: a Dockerfile serving HTML on port 80, beside the services below; a static website
+# is judged like a task without the field.
 WEB_APP = "full_stack_web_app"
+APP_TYPES = ("static_website", WEB_APP)
+# What a full-stack factory gets besides its services, word for word as the runner's factory does.
+FACTORY_PROXY_ENVIRONMENT = (
+    "PIP_PROXY=http://registry-proxy:3128",
+    "npm_config_https_proxy=http://registry-proxy:3128",
+)
 # What a web application's evaluation adds to the judge image, pinned here because requests cannot choose it.
 BUILDKIT_IMAGE = "docker.io/moby/buildkit@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585"
 POSTGRES_IMAGE = "docker.io/library/postgres@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d"
@@ -640,6 +648,16 @@ class Docker:
         """
         return self.proxy_network(request, self.settings.registry_network, "registry-proxy", "-registry")
 
+    def stack_network(self, request: Request) -> str:
+        """The network of a full-stack task's factory: its own, where the registry proxy joins any inference proxy.
+
+        Raises:
+            DockerError: The network or a proxy cannot be verified.
+        """
+        name = self.inference_network(request) if self.settings.factory_network else request.name + "-stack"
+        self.join_proxy(request, name, self.settings.registry_network, "registry-proxy")
+        return name
+
     def proxy_network(self, request: Request, configured: str, service: str, suffix: str) -> str:
         """Create or verify a job-owned internal network whose only peer is one Compose proxy service.
 
@@ -647,6 +665,15 @@ class Docker:
             DockerError: The proxy or network identity cannot be verified.
         """
         name = request.name + suffix
+        self.join_proxy(request, name, configured, service)
+        return name
+
+    def join_proxy(self, request: Request, name: str, configured: str, service: str) -> None:
+        """Create or verify a job-owned internal network and connect one Compose proxy service to it, by its name.
+
+        Raises:
+            DockerError: The proxy or network identity cannot be verified.
+        """
         template = parse(self.require("network", "inspect", configured, "--format", "{{json .}}"))
         proxies: list[str] = []
         for identifier in object_value(template.get("Containers", {})):
@@ -659,7 +686,6 @@ class Docker:
         network = self.internal_network(request, name)
         if proxies[0] not in object_value(network.get("Containers", {})):
             self.require("network", "connect", "--alias", service, name, proxies[0])
-        return name
 
     def internal_network(self, request: Request, name: str) -> dict[str, object]:
         """Create or verify a job-owned network without a way out, not even to this host.
@@ -735,8 +761,11 @@ class Docker:
             self.require("network", "disconnect", name, identifier)
         self.require("network", "rm", name)
 
-    def prepare(self, request: Request) -> tuple[str, ...]:
+    def prepare(self, request: Request, password: str | None = None) -> tuple[str, ...]:
         """Resolve mounts and the proxy-only network before any create intent is persisted.
+
+        With a password the request is a full-stack task's factory, which also finds its Postgres and Redis, and PyPI
+        and npm through the registry proxy, on its network.
 
         Raises:
             DockerError: The inference network or proxy cannot be verified yet.
@@ -749,7 +778,10 @@ class Docker:
         ]
         if request.report_dir is not None:
             mounts.append(f"type=bind,src={self.files.mount(request.report_dir)},dst=/report")
-        network = self.inference_network(request) if self.settings.factory_network else ""
+        if password is not None:
+            network = self.stack_network(request)
+        else:
+            network = self.inference_network(request) if self.settings.factory_network else ""
         args = [
             "create",
             "--name",
@@ -802,11 +834,14 @@ class Docker:
             self.publish_budget(request, channel)
             args.extend(("--mount", f"type=bind,src={self.files.mount(channel)},dst=/runner"))
             args.extend(("--env", f"FACTORY_HORDE_JUDGE_IMAGE={request.image}"))
-        if network:
+        if self.settings.factory_network:
             for variable in (
                 f"ANTHROPIC_BASE_URL={self.settings.inference_url}",
                 f"CLAUDE_CODE_OAUTH_TOKEN={INFERENCE_TOKEN_PLACEHOLDER}",
             ):
+                args.extend(("--env", variable))
+        if password is not None:
+            for variable in (*service_environment(password), *FACTORY_PROXY_ENVIRONMENT):
                 args.extend(("--env", variable))
         return (*args, request.image)
 
@@ -1680,6 +1715,15 @@ REGISTRY_PROBE_SECONDS = 90
 BUILDER_READY = "for _ in $(seq 60); do buildctl debug workers >/dev/null 2>&1 && exit 0; sleep 0.5; done; exit 1"
 POSTGRES_READY = "for _ in $(seq 120); do pg_isready -q -h 127.0.0.1 -U app -d app && exit 0; sleep 0.5; done; exit 1"
 REDIS_READY = 'for _ in $(seq 60); do [ "$(redis-cli ping)" = PONG ] && exit 0; sleep 0.5; done; exit 1'
+# How long a full-stack factory's services may take to answer, which is longer than either readiness script waits.
+SERVICES_READY_SECONDS = 90
+
+
+def service_environment(password: str) -> tuple[str, str]:
+    """Where a full-stack project finds its Postgres and Redis (spec/full-stack-app.md), with this job's password."""
+    return f"DATABASE_URL=postgresql://app:{password}@db:5432/app", "REDIS_URL=redis://cache:6379"
+
+
 # Runs in the judge's sandbox, so that the application is reached at http://localhost/ as a developer reaches it:
 # browsers allow some features only on localhost or HTTPS, and applications often refuse unknown host names.
 # A second copy cannot bind the port and ends.
@@ -1738,7 +1782,151 @@ class BudgetSpentError(Exception):
     """The evaluation's sandbox time ended while the executor prepared the web application."""
 
 
-class WebApplication:
+class Stack:
+    """Containers that serve one job, all with one label, so removal after an executor restart needs no record."""
+
+    def __init__(self, docker: Docker, settings: Settings, request: Request):
+        self.docker, self.settings, self.request = docker, settings, request
+        self.label = f"factory_horde.stack={request.digest}"
+
+    def create(self, part: str, image: str, *options: str, command: Sequence[str] = ()) -> tuple[str, str]:
+        """Create one labelled container of the stack; returns its name and ID.
+
+        Raises:
+            DockerRejected: Docker refused the container.
+        """
+        name = f"{self.request.name}-{part}"
+        identifier = self.docker.require(
+            "create",
+            "--name",
+            name,
+            "--label",
+            self.label,
+            "--pull",
+            "never",
+            "--restart",
+            "no",
+            "--cpus",
+            str(self.settings.cpus),
+            "--pids-limit",
+            str(self.settings.pids),
+            "--log-driver",
+            "json-file",
+            "--log-opt",
+            "max-size=10m",
+            *options,
+            image,
+            *command,
+        )
+        return name, identifier
+
+    def start_data(self, network: str, password: str) -> tuple[tuple[str, str], tuple[str, str]]:
+        """Start an empty Postgres and Redis where spec/full-stack-app.md puts them; returns their names and IDs.
+
+        Raises:
+            DockerError: Docker refused a service.
+        """
+        locked = ("--network", network, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges")
+        postgres = self.create(
+            "db",
+            POSTGRES_IMAGE,
+            *locked,
+            "--network-alias",
+            "db",
+            "--user",
+            "postgres",
+            "--memory",
+            "768m",
+            # 70 is the Alpine image's postgres user; the data disappears with the container.
+            "--tmpfs",
+            "/var/lib/postgresql:rw,nosuid,nodev,size=512m,uid=70,gid=70,mode=0700",
+            "--tmpfs",
+            "/var/run/postgresql:rw,nosuid,nodev,size=1m,uid=70,gid=70",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,size=16m",
+            "--env",
+            "POSTGRES_USER=app",
+            "--env",
+            "POSTGRES_DB=app",
+            "--env",
+            f"POSTGRES_PASSWORD={password}",
+        )
+        redis = self.create(
+            "cache",
+            REDIS_IMAGE,
+            *locked,
+            "--network-alias",
+            "cache",
+            "--user",
+            "redis",
+            "--memory",
+            "256m",
+            # Instead of the image's volume: the application may tell Redis to write files, and nothing limits those.
+            "--tmpfs",
+            "/data:rw,nosuid,nodev,size=16m",
+            command=("redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb"),
+        )
+        for name, _ in (postgres, redis):
+            self.docker.require("start", name)
+        return postgres, redis
+
+    def discard(self, name: str) -> None:
+        """Remove one container of the stack with its volumes, if it exists.
+
+        Raises:
+            DockerError: Docker could not remove it.
+        """
+        removed = self.docker.call("rm", "--force", "--volumes", name, timeout=120)
+        if removed.returncode and "No such container" not in removed.stderr:
+            raise DockerError("A container of the job could not be removed")
+
+    def remove_containers(self) -> None:
+        """Remove every container of the stack with its volumes, and confirm that none is left.
+
+        Raises:
+            DockerError: Docker cannot confirm that nothing is left.
+        """
+        listing = ("ps", "--all", "--quiet", "--filter", f"label={self.label}")
+        if containers := self.docker.require(*listing).split():
+            self.docker.require("rm", "--force", "--volumes", *containers, timeout=120)
+        if self.docker.require(*listing):
+            raise DockerError("Containers of the job remain after removal")
+
+
+class FactoryServices(Stack):
+    """The Postgres and Redis of a full-stack task's factory, on its network, as a customer's factory gets them."""
+
+    def __init__(self, executor: Executor, request: Request, ledger: dict[str, object]):
+        super().__init__(executor.docker, executor.settings, request)
+        self.ledger = ledger
+
+    def start(self) -> None:
+        """Start both empty and wait until they answer, before the factory starts.
+
+        Raises:
+            DockerError: A service or the network did not start.
+            subprocess.TimeoutExpired: A service did not answer in time.
+        """
+        # Nothing of the factory has run yet, so whatever an interrupted start left is replaced.
+        self.remove_containers()
+        network = self.docker.stack_network(self.request)
+        postgres, redis = self.start_data(network, string(self.ledger["web_password"]))
+        for (name, _), script, what in ((postgres, POSTGRES_READY, "Postgres"), (redis, REDIS_READY, "Redis")):
+            if self.docker.call("exec", name, "sh", "-c", script, timeout=SERVICES_READY_SECONDS).returncode:
+                raise DockerError(f"{what} did not become ready for the factory")
+
+    def remove(self) -> None:
+        """Remove both with their data and a network of their own, and confirm it.
+
+        Raises:
+            DockerError: Docker cannot confirm that nothing is left.
+        """
+        self.remove_containers()
+        # With inference the factory's network is its inference network, which the job's release removes.
+        self.docker.remove_network(self.request, self.request.name + "-stack")
+
+
+class WebApplication(Stack):
     """One judge's built web application with its own Postgres and Redis, on a network without any exit.
 
     Every container carries one label, so removal after an executor restart needs no other record. What is the
@@ -1746,10 +1934,9 @@ class WebApplication:
     """
 
     def __init__(self, runner: ApplicationRunner):
-        self.runner, self.request, self.ledger = runner, runner.request, runner.ledger
-        self.docker, self.files = runner.docker, runner.files
-        self.settings, self.metrics = runner.executor.settings, runner.executor.metrics
-        self.label = f"factory_horde.stack={self.request.digest}"
+        super().__init__(runner.docker, runner.executor.settings, runner.request)
+        self.runner, self.ledger, self.files = runner, runner.ledger, runner.files
+        self.metrics = runner.executor.metrics
         self.network = self.request.name + "-stack"
         self.build_network = self.request.name + "-registry"
         self.web = self.request.name + "-web"
@@ -1889,37 +2076,6 @@ class WebApplication:
         # The container's own words name the cause, such as user namespaces that the host forbids to the builder.
         log = self.docker.call("logs", "--tail", "5", container[0])
         raise DockerError(f"{what} did not become ready: {(log.stdout + log.stderr).strip()[-400:]}") from ended
-
-    def create(self, part: str, image: str, *options: str, command: Sequence[str] = ()) -> tuple[str, str]:
-        """Create one labelled container of the stack; returns its name and ID.
-
-        Raises:
-            DockerRejected: Docker refused the container.
-        """
-        name = f"{self.request.name}-{part}"
-        identifier = self.docker.require(
-            "create",
-            "--name",
-            name,
-            "--label",
-            self.label,
-            "--pull",
-            "never",
-            "--restart",
-            "no",
-            "--cpus",
-            str(self.settings.cpus),
-            "--pids-limit",
-            str(self.settings.pids),
-            "--log-driver",
-            "json-file",
-            "--log-opt",
-            "max-size=10m",
-            *options,
-            image,
-            *command,
-        )
-        return name, identifier
 
     def build(self) -> str | None:
         """Build the project's Dockerfile and load the image; returns why the project is at fault, if it is.
@@ -2071,48 +2227,7 @@ class WebApplication:
         """
         self.ledger["web_password"] = secrets.token_hex(16)
         self.runner.save()
-        locked = ("--network", self.network, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges")
-        postgres = self.create(
-            "postgres",
-            POSTGRES_IMAGE,
-            *locked,
-            "--network-alias",
-            "postgres",
-            "--user",
-            "postgres",
-            "--memory",
-            "768m",
-            # 70 is the Alpine image's postgres user; the data disappears with the container.
-            "--tmpfs",
-            "/var/lib/postgresql:rw,nosuid,nodev,size=512m,uid=70,gid=70,mode=0700",
-            "--tmpfs",
-            "/var/run/postgresql:rw,nosuid,nodev,size=1m,uid=70,gid=70",
-            "--tmpfs",
-            "/tmp:rw,nosuid,nodev,size=16m",
-            "--env",
-            "POSTGRES_USER=app",
-            "--env",
-            "POSTGRES_DB=app",
-            "--env",
-            f"POSTGRES_PASSWORD={self.ledger['web_password']}",
-        )
-        redis = self.create(
-            "redis",
-            REDIS_IMAGE,
-            *locked,
-            "--network-alias",
-            "redis",
-            "--user",
-            "redis",
-            "--memory",
-            "256m",
-            # Instead of the image's volume: the application may tell Redis to write files, and nothing limits those.
-            "--tmpfs",
-            "/data:rw,nosuid,nodev,size=16m",
-            command=("redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb"),
-        )
-        for name, _ in (postgres, redis):
-            self.docker.require("start", name)
+        postgres, redis = self.start_data(self.network, string(self.ledger["web_password"]))
         self.ready(postgres, POSTGRES_READY, "Postgres")
         self.ready(redis, REDIS_READY, "Redis")
 
@@ -2170,10 +2285,7 @@ class WebApplication:
                     "linux/amd64",
                     "--network-alias",
                     "app",
-                    "--env",
-                    f"DATABASE_URL=postgresql://app:{self.ledger['web_password']}@postgres:5432/app",
-                    "--env",
-                    "REDIS_URL=redis://redis:6379/0",
+                    *(option for variable in self.environment() for option in ("--env", variable)),
                     *options,
                 )
                 self.docker.require("start", self.web)
@@ -2191,15 +2303,9 @@ class WebApplication:
         self.discard(probe)
         return f"The container could not start: {refusal}"
 
-    def discard(self, name: str) -> None:
-        """Remove one container of the stack with its volumes, if it exists.
-
-        Raises:
-            DockerError: Docker could not remove it.
-        """
-        removed = self.docker.call("rm", "--force", "--volumes", name, timeout=120)
-        if removed.returncode and "No such container" not in removed.stderr:
-            raise DockerError("Web application container could not be removed")
+    def environment(self) -> tuple[str, str]:
+        """Where the application finds its services."""
+        return service_environment(string(self.ledger["web_password"]))
 
     def await_html(self) -> tuple[bool, str]:
         """Ask for the entry page from the judge's sandbox until it is HTML, the container ends or time is up.
@@ -2248,11 +2354,7 @@ class WebApplication:
             self.files.write_bytes(f"{self.runner.channel}/app.log", f"{stdout}\n--- stderr\n{stderr}".encode())
             self.ledger["web_log_kept"] = True
             self.runner.save()
-        listing = ("ps", "--all", "--quiet", "--filter", f"label={self.label}")
-        if containers := self.docker.require(*listing).split():
-            self.docker.require("rm", "--force", "--volumes", *containers, timeout=120)
-        if self.docker.require(*listing):
-            raise DockerError("Web application containers remain after removal")
+        self.remove_containers()
         removed = self.docker.call("image", "rm", "--force", self.image, timeout=120)
         if removed.returncode and "No such image" not in removed.stderr:
             raise DockerError("Web application image could not be removed")
@@ -2415,6 +2517,11 @@ class Executor:
         except FileNotFoundError:
             return False
 
+    @staticmethod
+    def services(request: Request, ledger: dict[str, object]) -> bool:
+        """Whether the job is a full-stack task's factory, which runs beside its own Postgres and Redis."""
+        return request.kind == "factory" and ledger.get("app_type") == WEB_APP
+
     def save_ledger(self, request: Request, ledger: dict[str, object]) -> None:
         """Persist side-effect intent and startup closure before acting."""
         self.files.write(f"control/executor/{request.job_id}.json", ledger)
@@ -2440,6 +2547,8 @@ class Executor:
         if value["execution"] in ("exited", "never_started"):
             if request.kind == "judge":
                 ApplicationRunner(self, request, ledger).stop()
+            elif self.services(request, ledger):
+                FactoryServices(self, request, ledger).remove()
             self.docker.release_network(request)
             ledger.update(closed=True, terminal=value)
             self.save_ledger(request, ledger)
@@ -2616,6 +2725,9 @@ class Executor:
                 elif closed:
                     self.stop(request, ledger, container)
                 elif state["Status"] == "created" and ledger.get("phase") != "start_attempted":
+                    if self.services(request, ledger):
+                        # Before the start intent: a failure leaves nothing of the factory run and tries again.
+                        FactoryServices(self, request, ledger).start()
                     ledger.update(phase="start_attempted", container_id=string(container["Id"]))
                     self.save_ledger(request, ledger)
                     if self.shutdown.is_set() or self.cancelled(request):
@@ -2632,7 +2744,9 @@ class Executor:
                         self.save_ledger(request, ledger)
                         raise
                 else:
-                    if self.settings.factory_network and state["Running"] is True:
+                    if state["Running"] is True and self.services(request, ledger):
+                        self.docker.stack_network(request)
+                    elif self.settings.factory_network and state["Running"] is True:
                         self.docker.inference_network(request)
                     if request.kind == "judge" and state["Running"] is True:
                         ApplicationRunner(self, request, ledger).tick()
@@ -2686,7 +2800,7 @@ class Executor:
                     "specification_sha256",
                 }
                 or integer(manifest["protocol_version"]) != PROTOCOL_VERSION
-                or ("app_type" in manifest and app_type != WEB_APP)
+                or ("app_type" in manifest and app_type not in APP_TYPES)
             ):
                 raise ProtocolError("Invalid input manifest fields or version")
             for key in ("round_id", "miner_hotkey", "factory_job_id"):
@@ -2698,9 +2812,10 @@ class Executor:
             if hashlib.sha256(content).hexdigest() != manifest.get("specification_sha256"):
                 raise ProtocolError("Input specification hash mismatch")
             pull = self.pull(request, "--platform", "linux/amd64", request.image)
-            if request.kind == "judge" and app_type is not None:
+            if app_type == WEB_APP:
                 ledger["app_type"] = app_type
-                for image in (BUILDKIT_IMAGE, POSTGRES_IMAGE, REDIS_IMAGE):
+                services = (POSTGRES_IMAGE, REDIS_IMAGE)
+                for image in services if request.kind == "factory" else (BUILDKIT_IMAGE, *services):
                     # Asking Docker Hub for an image that is already here would still spend its pull quota.
                     if not pull.returncode and self.docker.call("image", "inspect", image).returncode:
                         pull = self.pull(request, image)
@@ -2729,7 +2844,15 @@ class Executor:
                 )
                 return
             # Preparation failures leave the job reserved, so a transient proxy or network problem retries.
-            arguments = self.docker.prepare(request)
+            password: str | None = None
+            if request.kind == "factory" and app_type == WEB_APP:
+                if not self.settings.registry_network:
+                    raise DockerError("Full-stack factories need EXECUTOR_REGISTRY_NETWORK")
+                password = secrets.token_hex(16)
+                ledger["web_password"] = password
+                # So that a job closed before its creation still removes the network that preparing it creates.
+                self.save_ledger(request, ledger)
+            arguments = self.docker.prepare(request, password)
             with self.slot_lock:
                 # Recheck under the lock: concurrent jobs must not both take the last slot.
                 if not self.slot_available(request):

@@ -24,7 +24,7 @@ The project need not contain `main.py` or `README.md`. The judge rejects symlink
 
 ## Web applications
 
-A task with `"app_type": "full_stack_web_app"` (frozen into `/input/task.json`) asks for a web application with a `Dockerfile`, which the judge tests while it runs next to a Postgres and a Redis of its own. The contract for factories, the host's requirements and the security notes are in the [installer guide](../installer/README.md#web-application-tasks).
+A task with `"app_type": "full_stack_web_app"` (frozen into `/input/task.json`) asks for a web application with a `Dockerfile`, which the judge tests while it runs next to a Postgres and a Redis of its own. The contract for factories, shared with the facilitator's customer builds, is [`spec/full-stack-app.md`](../spec/full-stack-app.md); the host's requirements and the security notes are in the [installer guide](../installer/README.md#web-application-tasks). `"app_type": "static_website"` is judged like a task without the field.
 
 The controller's fixed first step is the `app` action `start`, without a model call. The executor copies the project into a rootless BuildKit container that reaches only the registry proxy, builds it there, loads the image and removes the builder. On a job-owned internal network without any exit it then starts an empty Postgres and Redis, and the application, and waits until the application answers with HTML on port 80. The judge's sandbox is on that network instead of `none`, and a forwarder in it makes the application reachable at `http://localhost/`, because browsers allow some functions only on localhost or HTTPS and many applications refuse unknown host names.
 

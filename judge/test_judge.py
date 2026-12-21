@@ -2384,7 +2384,8 @@ def test_validate_task_cli_knows_web_applications(tmp_path: Path, capsys: pytest
         return judge.main(["--validate-task", str(path)])
 
     assert validate(app_type=judge.WEB_APP) == 0
-    assert validate(app_type="static_website") == 1 and "app_type" in capsys.readouterr().err
+    assert validate(app_type="static_website") == 0
+    assert validate(app_type="mobile_app") == 1 and "app_type" in capsys.readouterr().err
     goal = {"id": "hours", "goal": "Find the hours.", "expected_fact": "9 to 5", "topic_terms": ["hours"]}
     goals: dict[str, object] = {"check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": [goal]}
     assert validate(**goals) == 0

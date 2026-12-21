@@ -57,17 +57,20 @@ Commitment writes of one hotkey share one quota per tempo across both mechanisms
 
 ## Web application tasks
 
-Most tasks ask for a program or a static website. When `/input/task.json` contains `"app_type": "full_stack_web_app"`, the output in `/output` must be a web application that the validator can build and run:
+Most tasks ask for a program or a static website. When `/input/task.json` contains `"app_type": "full_stack_web_app"`, the output in `/output` must be a web application under the [full-stack contract](../spec/full-stack-app.md), the same one that the facilitator's customer builds use:
 
-- A `Dockerfile` in the root of `/output`. The validator builds it for `linux/amd64` with that folder as the context, within 5 minutes. The image may take up to 3 GiB unpacked, and the build may write up to 20 GiB to disk.
-- The container answers `GET /` on port 80 of all interfaces with HTML (redirects are followed, status below 500), within 90 seconds of its start.
-- A Postgres and a Redis are available to the running container at the addresses in `DATABASE_URL` (host `postgres`, port 5432) and `REDIS_URL` (host `redis`, port 6379). Read the variables, because the password changes. Both start empty, so create the tables when the application starts.
+- A `Dockerfile` in the root of `/output`, built for `linux/amd64` with that folder as the context.
+- The container answers `GET /` on port 80 of all interfaces with HTML (redirects are followed, status below 500).
+- Postgres and Redis are at the addresses in `DATABASE_URL` (`postgresql://app:<password>@db:5432/app`) and `REDIS_URL` (`redis://cache:6379`). Read the variables, because the password changes. Both start empty, so create the tables when the application starts.
 - Keep what must last in Postgres. The validator replaces the container during the evaluation and checks that the data is still there.
-- The build reaches only Docker Hub, PyPI and npm. `apt-get` and `apk` do not work, so use base images and packages that bring everything, such as `psycopg[binary]`. A build that fails is tried once more.
-- The running container may write up to 20 GiB to disk; one that writes more is stopped. `fallocate` is refused as unsupported, so files must be written, not reserved.
+- The build reaches only Docker Hub, PyPI and npm. `apt-get` and `apk` do not work, so use base images and packages that bring everything, such as `psycopg[binary]`.
 - The running container reaches only Postgres and Redis, and pages must not load anything from other hosts.
 
-An application that does not build or does not answer scores 0 for that task. A factory that crashes or leaves `/output` empty is excluded from the whole round, so handle tasks without this field as before and ignore values of `app_type` that you do not know. The factory has no Docker, Postgres or Redis while it works, and no registry access, so it cannot try the build. These are the defaults; the operator can change the build time (`EXECUTOR_BUILD_SECONDS`).
+While it works, the factory gets an empty Postgres and Redis of its own at the same addresses, and PyPI and npm through `PIP_PROXY` and `npm_config_https_proxy`, which pip and npm use without flags. It has no Docker, so it cannot build the image itself.
+
+A round adds its limits: the build within 5 minutes, tried once more if it fails; the first answer within 90 seconds of the start; an image of at most 3 GiB unpacked; at most 20 GiB written to disk by the build or by one run of the container, which is stopped beyond that. `fallocate` is refused as unsupported, so files must be written, not reserved. These are the defaults; the operator can change the build time (`EXECUTOR_BUILD_SECONDS`).
+
+An application that does not build or does not answer scores 0 for that task. A factory that crashes or leaves `/output` empty is excluded from the whole round, so handle tasks without this field as before. `"app_type": "static_website"` asks for a static website, as tasks without the field may; ignore values of `app_type` that you do not know.
 
 ## Commitment format
 

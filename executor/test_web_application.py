@@ -17,22 +17,29 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import yaml
 
 from .executor import (
     BUILDER_SUBORDINATES,
     BUILDER_UID,
     BUILDKIT_IMAGE,
+    FACTORY_PROXY_ENVIRONMENT,
     POSTGRES_IMAGE,
     REDIS_IMAGE,
     RESERVED_LABELS,
     WEB_APP,
     ApplicationRunner,
     DockerError,
+    Executor,
+    FactoryServices,
+    Request,
+    Settings,
     WebApplication,
     object_value,
     parse,
+    service_environment,
 )
-from .test_application_runner import IMAGE, application_runner, generic
+from .test_application_runner import FIXTURES, IMAGE, application_runner, generic
 from .test_application_runner import pytestmark as real_docker
 
 REGISTRY_NETWORK = os.environ.get("FH_TEST_REGISTRY_NETWORK", "")
@@ -41,6 +48,7 @@ pytestmark = [
     pytest.mark.skipif(not REGISTRY_NETWORK, reason="Requires a registry proxy on its configured template network"),
 ]
 GUEST_BOOK = Path(__file__).resolve().parents[1] / "localnet/fixtures/behavioral/webapp"
+CUSTOMER_COMPOSE = Path(__file__).resolve().parents[1] / "runner/full_stack/compose.yaml"
 FROM = "FROM docker.io/library/python:3.14-alpine\n"
 # Fails when anything outside the container's own network answers, or a name outside it resolves.
 ISOLATED = """import socket, sys
@@ -142,7 +150,7 @@ def test_guest_book_is_built_served_and_keeps_its_data_across_a_restart(tmp_path
         assert started["stdout"] == "GET / answered with status 200 and content type text/html"
         # The build's network, builder and files are gone before the application starts.
         assert leftover(runner) == sorted(
-            [f"{runner.request.name}-{part}" for part in ("postgres", "redis", "stack", "web")]
+            [f"{runner.request.name}-{part}" for part in ("cache", "db", "stack", "web")]
             + [f"factory-horde-build:{runner.request.job_id}"]
         )
         assert not (runner.files.root / f"control/builds/{runner.request.job_id}").exists()
@@ -170,7 +178,7 @@ def test_guest_book_is_built_served_and_keeps_its_data_across_a_restart(tmp_path
         assert not any(value.startswith(("ANTHROPIC", "CLAUDE", "HTTP")) for value in environment)
         assert python(runner, ISOLATED) == "isolated"
         # The application may tell Redis to write files, so its data folder is in memory and small.
-        assert inside(runner, "redis", "df", "-P", "/data").splitlines()[-1].startswith("tmpfs")
+        assert inside(runner, "cache", "df", "-P", "/data").splitlines()[-1].startswith("tmpfs")
         with pytest.raises(ValueError, match="Invalid application command"):
             runner.execute(
                 {"id": "x", "install": {"ecosystem": "pypi", "manifest": "requirements.txt"}, "observation": "x"}
@@ -467,3 +475,76 @@ def test_links_in_a_project_are_refused_before_a_build(tmp_path: Path) -> None:
             app(runner, "start")
         shutil.rmtree(project)
         project.mkdir()
+
+
+# What a full-stack factory does with its services and registries: Postgres and Redis answer, pip downloads a wheel
+# through the proxy without flags, and nothing else is reachable.
+FACTORY_PROBE = """import os, socket, subprocess, sys, urllib.parse
+database = urllib.parse.urlsplit(os.environ["DATABASE_URL"])
+socket.create_connection((database.hostname, database.port), timeout=5).close()
+cache = urllib.parse.urlsplit(os.environ["REDIS_URL"])
+with socket.create_connection((cache.hostname, cache.port), timeout=5) as connection:
+    connection.sendall(b"PING\\r\\n")
+    assert connection.recv(16) == b"+PONG\\r\\n"
+subprocess.run(["pip", "download", "-q", "--no-deps", "-d", "/tmp/wheels", "requests==2.32.3"], check=True)
+for host, port in [("1.1.1.1", 443), ("169.254.169.254", 80), ("172.17.0.1", 22), ("pypi.org", 443)]:
+    try:
+        socket.create_connection((host, port), timeout=2).close()
+    except OSError:
+        continue
+    sys.exit(f"{host}:{port} is reachable")
+print("ready")
+"""
+
+
+def test_full_stack_factory_reaches_its_services_and_only_the_registries(tmp_path: Path) -> None:
+    record = parse((FIXTURES / "factory-request.json").read_bytes())
+    record["job_id"] = record["factory_job_id"] = str(uuid4())
+    request = Request.load(record, str(record["job_id"]) + ".json")
+    executor = Executor(Settings(tmp_path, os.getuid(), os.getgid(), registry_network=REGISTRY_NETWORK))
+    ledger: dict[str, object] = {"app_type": WEB_APP, "web_password": uuid4().hex}
+    services = FactoryServices(executor, request, ledger)
+    network = request.name + "-stack"
+    try:
+        services.start()
+        environment = (*service_environment(str(ledger["web_password"])), *FACTORY_PROXY_ENVIRONMENT)
+        probe = executor.docker.call(
+            "run",
+            "--rm",
+            "--network",
+            network,
+            *(option for variable in environment for option in ("--env", variable)),
+            "--entrypoint",
+            "python3",
+            IMAGE,
+            "-I",
+            "-c",
+            FACTORY_PROBE,
+            timeout=180,
+        )
+        assert probe.stdout.strip() == "ready", probe.stderr
+        # The password in the factory's DATABASE_URL is the one that Postgres accepts.
+        url = service_environment(str(ledger["web_password"]))[0].partition("=")[2].replace("@db:", "@127.0.0.1:")
+        assert executor.docker.require("exec", request.name + "-db", "psql", url, "-tAc", "SELECT 1") == "1"
+    finally:
+        services.remove()
+    listed = executor.docker.require("ps", "--all", "--format", "{{.Names}}").split()
+    assert [name for name in listed if request.job_id in name] == []
+    assert network not in executor.docker.require("network", "ls", "--format", "{{.Name}}").split()
+
+
+def test_rounds_run_the_major_versions_that_customers_run() -> None:
+    services = yaml.safe_load(CUSTOMER_COMPOSE.read_text(encoding="utf-8"))["services"]
+    for image, variable, customer in (
+        (POSTGRES_IMAGE, "PG_VERSION", services["db"]["image"]),
+        (REDIS_IMAGE, "REDIS_VERSION", services["cache"]["image"]),
+    ):
+        found = subprocess.run(
+            ["docker", "image", "inspect", image, "--format", "{{json .Config.Env}}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        environment = json.loads(found.stdout)
+        version = next(value.partition("=")[2] for value in environment if value.startswith(variable + "="))
+        assert version.split(".")[0] == customer.rpartition(":")[2].split(".")[0], (image, customer)

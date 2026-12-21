@@ -324,19 +324,9 @@ Write updates atomically to a hidden (`.tmp`) or non-`.json` temporary file in `
 
 #### Web application tasks
 
-With `"app_type": "full_stack_web_app"` in the task file, the factory's output is a web application with a `Dockerfile`. The executor builds it, runs it next to an empty Postgres and Redis, and the judge tests it in its browser at `http://localhost/`. Factories see the same field in `/input/task.json`. A task without the field is judged exactly as before.
+With `"app_type": "full_stack_web_app"` in the task file, the factory's output is a web application with a `Dockerfile`, under the [full-stack contract](../spec/full-stack-app.md) that a facilitator's customer builds follow as well. The executor builds it, runs it next to an empty Postgres and Redis, and the judge tests it in its browser at `http://localhost/`. Factories see the same field in `/input/task.json`, and while they work they get a Postgres and a Redis of their own and PyPI and npm through the registry proxy, as a customer's build does. A task without the field, or with `"static_website"`, is judged exactly as before.
 
-Factories see only `specification` and that field, so repeat this contract in every web application specification:
-
-| | |
-|---|---|
-| Output | A `Dockerfile` in the project root, built for `linux/amd64` with the root as its context; the existing limit of 64 MiB and 4096 files |
-| Serving | `GET /` on port 80 of all interfaces answers with HTML, redirects followed, with a status below 500 |
-| Services | `DATABASE_URL` (host `postgres`, port 5432) and `REDIS_URL` (host `redis`, port 6379). The password differs per evaluation, so the application must read the variables |
-| State | What must last belongs in Postgres: the container may be replaced at any time, and the judge does so to check it |
-| Build network | Docker Hub, PyPI and npm, and nothing else. `apt-get` and `apk` do not work; use images and wheels that bring what is needed, such as `psycopg[binary]` |
-| Run-time network | Only Postgres and Redis; pages must not need resources from other hosts |
-| Time | `EXECUTOR_BUILD_SECONDS` (default 300) for the build, then 90 seconds until the first answer |
+Factories see only `specification` and that field, so repeat [what the factory delivers](../spec/full-stack-app.md#what-the-factory-delivers) in every web application specification: the `Dockerfile`, HTML on port 80, `DATABASE_URL` and `REDIS_URL` at `db` and `cache`, lasting data in Postgres and the build's registries. A round adds its limits: the existing 64 MiB and 4096 files of a project, `EXECUTOR_BUILD_SECONDS` (default 300) for the build, then 90 seconds until the first answer.
 
 Scoring is the written requirements, with `visual-v1` if `check_weight` names it, which then audits the page where a visitor who is not signed in ends up, with any status below 500. `wayfinding-v1` is refused. Who pays for a failure:
 
@@ -349,7 +339,7 @@ Scoring is the written requirements, with `visual-v1` if `check_weight` names it
 
 What the host needs:
 
-- `COMPOSE_PROFILES` with `inference` and `EXECUTOR_REGISTRY_NETWORK`, as above, and Docker Engine 28 or newer.
+- `COMPOSE_PROFILES` with `inference` and `EXECUTOR_REGISTRY_NETWORK`, as above, and Docker Engine 28 or newer. Without the registry network the factories of these tasks never start (`factory_not_started`, the validator's fault), which leaves every miner without a score for them in that round.
 - The image builder's AppArmor profile, where the host restricts user namespaces, as Ubuntu 24.04 does (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints 1). The build runs in a rootless BuildKit container, which needs them. [`factory-horde-builder.apparmor`](factory-horde-builder.apparmor) allows them to that container only, so leave the restriction itself on. `install.sh` loads the profile. The updater cannot, because it has no root access for it, so on a host installed before this release run once:
 
   ```sh
@@ -358,20 +348,20 @@ What the host needs:
   ```
 
   Until then every web application evaluation ends as `Review unavailable`, with Docker's `unable to apply apparmor profile` in the executor's log; other tasks are not affected.
-- Memory: one evaluation holds up to three containers of `EXECUTOR_MEMORY` (the judge, its sandbox and either the builder or the application) plus 1 GiB for Postgres and Redis. With `2g` that is 7 GiB, against 4 GiB for other tasks. `EXECUTOR_MAX_RUNNING_JOBS` counts it as one job.
-- One more Docker network per evaluation than other tasks need, besides the short-lived one of the build.
+- Memory: one evaluation holds up to three containers of `EXECUTOR_MEMORY` (the judge, its sandbox and either the builder or the application) plus 1 GiB for Postgres and Redis. With `2g` that is 7 GiB, against 4 GiB for other tasks. A factory holds its own Postgres and Redis too, 1 GiB besides its `EXECUTOR_MEMORY`. `EXECUTOR_MAX_RUNNING_JOBS` counts either as one job.
+- One more Docker network per evaluation than other tasks need, besides the short-lived one of the build. A factory uses its inference network for its services, or one of its own without `EXECUTOR_FACTORY_NETWORK`.
 - Docker Hub pulls. Docker Hub limits anonymous pulls per address (100 in 6 hours when this was written), and every `FROM` of every build counts, because nothing is cached between builds. An exhausted quota shows up as `Review unavailable`. **Set a login before relying on these tasks:** without one, a single project can use up the quota in its build steps, and every later build of the round then fails. Set `EXECUTOR_DOCKER_HUB_USER` and `EXECUTOR_DOCKER_HUB_TOKEN` to an account used for nothing else, with an access token that may only read public repositories. Images named in a Dockerfile are then pulled with that account's quota, while build steps cannot see the login and only use up the anonymous one. A Dockerfile can still name very many images, so prefer a plan without a pull limit. The executor's own BuildKit, Postgres and Redis images are pinned by digest and pulled only when missing.
 - Disk: up to 20 GiB for each build and for each running application, and briefly three times the image's size while it is loaded, so keep about 30 GiB free for every evaluation that may run at once. The limit counts the bytes a container has written, which needs cgroup accounting of block devices (the default on Ubuntu 24.04); the executor logs `disk_writes_not_accounted` where it is missing. It is checked every 2 seconds, so a fast disk overshoots it by a few GiB. Only a storage quota on the host limits disk use strictly.
 - Sandbox time: the build and the start can use 6.5 minutes of it, and a build that fails is tried once more. Raise `EVALUATION_SECONDS` when judges run out.
 
 What to know about security:
 
-- **Build steps can send data out.** The proxy tunnels TLS, so it cannot tell a download from an upload: a `RUN` step can publish the task text, for example as an npm package, or fetch an application that was built elsewhere. Treat a web application task as known to miners once it has been used, and replace such tasks regularly. Factories' other projects still never run with a network attached.
+- **Build steps, and factories while they work, can send data out.** The proxy tunnels TLS, so it cannot tell a download from an upload: a factory or a `RUN` step can publish the task text, for example as an npm package, or fetch an application that was built elsewhere. Treat a web application task as known to miners once it has been used, and replace such tasks regularly. Factories of other tasks still reach only their model, and their projects never run with a network attached.
 - **Nothing a factory wrote can reach the wallet except by breaking out of its container.** Only Pylon mounts the wallet, but builds and applications run on the same kernel, as factories do. An escape through a flaw in the kernel or in Docker is what remains; only a separate machine for builds would rule it out.
 - The builder runs as a user that exists nowhere on the host (UID 1879100000, with 65536 subordinate users from 1880000000), so what escapes from a build owns no file there, unlike UID 1000, which is often the operator. Its system call filter is Docker's default plus the calls for its own namespaces and mounts ([`executor/seccomp.json`](../executor/seccomp.json)), and its only capabilities are `SETUID` and `SETGID`; each build step gets BuildKit's own, stricter filter on top. Rootless BuildKit cannot work under Docker's AppArmor profile and system path masks: its own AppArmor profile only allows user namespaces and confines nothing. It is not privileged, reaches nothing but the proxy and is removed before the application starts.
 - The proxy decides by the host name it is asked for and refuses addresses, whose owners could otherwise claim a registry's name in reverse DNS.
 - The running application reaches only its Postgres, its Redis and the judge's sandbox: no internet, no inference proxy, no mounts. It keeps only the capabilities that common images need to leave root and to listen on port 80. Labels that its image brings cannot pass for this host's workloads or Compose services.
-- Containers, data, image and networks are removed when the evaluation ends. A factory's `/output` has no disk limit.
+- Containers, data, image and networks are removed when the evaluation ends, and a factory's Postgres and Redis before its status is final. A factory's `/output` has no disk limit.
 
 `localnet/fixtures/behavioral/webapp-task.json` is a small example. The logs of the last build and of the application stay in the job's runner channel directory as `build.log` and `app.log`.
 
@@ -387,7 +377,7 @@ The validator freezes scoring fields verbatim and enforces only the outer task e
 | `requirements` | Whenever `check_weight` or `weights` is set | Non-empty array of unique, trimmed, non-empty strings (`item == item.strip()`, no duplicates). Graded by the adaptive Claude agent under `task-requirements`. May be omitted only on plain whole-specification tasks that set neither `check_weight` nor `weights` (where `[specification.strip()]` becomes the single criterion). `[]` is rejected. |
 | `weights` | No | Array of integers in `1..1000` (booleans rejected), with exact length equal to `requirements`. Equal weight (`1`) per requirement when omitted. |
 | `check_weight` | No | Object mapping category names to integers in `1..1000` (booleans rejected). Allowed keys: `"task-requirements"`, `"visual-v1"`, `"wayfinding-v1"`. `"task-requirements"` is always scored and defaults to `1` when omitted from `check_weight`. A weight counts both within the task's score and in its category's mean over the round's tasks. Internal check criteria (such as `"render"`, `"layout"`, `"finish"`, `"imagery"`) cannot be weighted individually; any unknown or misspelt key fails evaluation. |
-| `app_type` | No | `"full_stack_web_app"`, the only value, makes this a [web application task](#web-application-tasks). It excludes `"wayfinding-v1"` from `check_weight`. An unknown value blocks new admissions. |
+| `app_type` | No | `"full_stack_web_app"` makes this a [web application task](#web-application-tasks) and excludes `"wayfinding-v1"` from `check_weight`. `"static_website"`, which the facilitator gives static websites, changes nothing but what the factory sees. Any other value blocks new admissions. |
 | `wayfinding_goals` | Required when `"wayfinding-v1"` is in `check_weight`; forbidden otherwise | Array of `1` to `20` goal objects, each with exact keys `{"id", "goal", "expected_fact", "topic_terms"}` (no extra or missing keys). |
 
 Each entry in `wayfinding_goals` has exact schema constraints:

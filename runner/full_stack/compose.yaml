@@ -4,9 +4,10 @@ services:
     # Without it a new version would start the image of the version before it.
     pull_policy: build
     environment:
-      DATABASE_URL: postgres://app:app@db:5432/app
+      DATABASE_URL: postgresql://app:app@db:5432/app
       REDIS_URL: redis://cache:6379
-    ports: ["127.0.0.1:8000:8000"]
+    # The app answers on port 80 (spec/full-stack-app.md), which the customer opens as http://localhost:8000/.
+    ports: ["127.0.0.1:8000:80"]
     depends_on:
       db: {condition: service_healthy}
       cache: {condition: service_healthy}

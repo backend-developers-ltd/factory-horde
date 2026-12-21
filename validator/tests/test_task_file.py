@@ -55,7 +55,7 @@ def test_task_file_freezes_before_interrupted_discovery(tmp_path: Path) -> None:
         '{"specification":"ok","model":"sonnet"}',
         '{"specification":"ok","specification":"dup"}',
         '{"specification":"ok","n":NaN}',
-        '{"specification":"ok","app_type":"static_website"}',
+        '{"specification":"ok","app_type":"mobile_app"}',
     ],
 )
 def test_invalid_file_blocks_new_admission(tmp_path: Path, content: str) -> None:
@@ -281,11 +281,13 @@ def test_app_type_reaches_the_factory_and_stays_out_of_the_scoring_policy(tmp_pa
     app = {"specification": "Build a booking app.", "app_type": "full_stack_web_app", **scoring}
     (tasks / "app.json").write_text(json.dumps(app))
     (tasks / "cli.json").write_text(json.dumps({"specification": "Build a CLI."}))
+    (tasks / "site.json").write_text(json.dumps({"specification": "Build a site.", "app_type": "static_website"}))
     fixture = Fixture(ResultRepository(RoundRepository(tmp_path / "data")), count=1)
     RoundCoordinator(fixture.repository, TIMING, JUDGE, fixture.discovery, task_directory=tasks).tick(START, BEAT)
     plan = fixture.repository.rounds.rounds()[0].plan
     frozen = {task.filename: task for task in plan.tasks}
     assert frozen["app.json"].app_type == "full_stack_web_app" and frozen["cli.json"].app_type is None
+    assert frozen["site.json"].app_type == "static_website"
     assert "app_type" not in frozen["app.json"].evaluation.model_dump()
     for member in plan.cohort:
         task = plan.task_for(member)
@@ -294,6 +296,6 @@ def test_app_type_reaches_the_factory_and_stays_out_of_the_scoring_policy(tmp_pa
         manifest = json.loads(fixture.repository.files.read_bytes(f"{request.input_dir}/task.json"))
         assert manifest.get("app_type") == task.app_type
         # Records of other tasks stay byte-identical to those of earlier releases.
-        assert ("app_type" in manifest) == (task.filename == "app.json")
+        assert ("app_type" in manifest) == (task.filename != "cli.json")
     stored = json.loads(fixture.repository.files.read_bytes(f"{plan.directory}/round.json"))["plan"]["tasks"]
-    assert ["app_type" in task for task in stored] == [True, False]
+    assert ["app_type" in task for task in stored] == [True, False, True]
