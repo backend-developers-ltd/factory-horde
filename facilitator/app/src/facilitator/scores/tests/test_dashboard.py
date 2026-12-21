@@ -96,6 +96,9 @@ def test_the_latest_round_ranks_miners_and_names_their_factories(api: SessionApi
                     "outcome": "scored",
                     # its image in the first round ended in d…
                     "new_version": True,
+                    "points": None,
+                    "build_seconds": None,
+                    "rank": None,
                 },
                 {
                     "hotkey": ALICE,
@@ -105,6 +108,9 @@ def test_the_latest_round_ranks_miners_and_names_their_factories(api: SessionApi
                     "categories": None,
                     "outcome": "scored",
                     "new_version": False,
+                    "points": None,
+                    "build_seconds": None,
+                    "rank": None,
                 },
                 {
                     "hotkey": DAVE,
@@ -117,6 +123,9 @@ def test_the_latest_round_ranks_miners_and_names_their_factories(api: SessionApi
                     "categories": None,
                     "outcome": "missing_result",
                     "new_version": False,
+                    "points": None,
+                    "build_seconds": None,
+                    "rank": None,
                 },
             ],
             # completed two months before the frozen clock
@@ -205,6 +214,42 @@ def test_the_winner_leads_the_miners_it_tied_with(api: SessionApiClient, validat
     latest = api.get("/api/v0/scores/").json()["latest"]
 
     assert [miner["hotkey"] for miner in latest["miners"]] == [ALICE, BOB]
+
+
+def test_ranked_miners_lead_the_latest_round_with_their_head_to_head_results(api: SessionApiClient, validator, send):
+    token = validator
+    points = {"total": 67.5, "looks": 35.0, "function": 17.5, "speed": 7.5, "cost": 7.5}
+    ranked = report(
+        winner=BOB,
+        miners=[
+            {"hotkey": ALICE, "uid": 2, "image": ALICE_IMAGE, "score": 0.9, "outcome": "scored", "rank": 2},
+            {"hotkey": CHARLIE, "uid": 4, "image": ALICE_IMAGE, "score": 0.7, "outcome": "scored", "rank": None},
+            {"hotkey": DAVE, "uid": 5, "image": ALICE_IMAGE, "score": None, "outcome": "missing_result"},
+            {
+                "hotkey": BOB,
+                "uid": 3,
+                "image": BOB_NEW_IMAGE,
+                "score": 0.6,
+                "outcome": "scored",
+                "points": points,
+                "build_seconds": 362,
+                "rank": 1,
+            },
+        ],
+    )
+    assert send(ranked, token).status_code == 201
+
+    miners = api.get("/api/v0/scores/").json()["latest"]["miners"]
+
+    assert [(miner["hotkey"], miner["rank"], miner["points"], miner["build_seconds"]) for miner in miners] == [
+        (BOB, 1, points, 362.0),
+        (ALICE, 2, None, None),
+        (CHARLIE, None, None, None),
+        (DAVE, None, None, None),
+    ]
+    # the same round without a head-to-head field is a different report
+    del ranked["miners"][3]["build_seconds"]
+    assert send(ranked, token).status_code == 409
 
 
 def test_the_latest_round_is_stale_once_three_round_lengths_pass_without_a_newer_one(

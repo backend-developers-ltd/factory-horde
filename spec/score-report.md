@@ -15,7 +15,7 @@ describes.
 `POST <SCORE_REPORT_URL>` with `Content-Type: application/json` and the header `Validator-Token: <token>`. The token
 travels in its own header because the facilitator's proxy drops `Authorization`.
 
-The body describes one completed round ([example](fixtures/score-report-v1/round.json)):
+The body describes one completed round ([example](fixtures/score-report-v1/round.json), [with a ranking](fixtures/score-report-v1/round-ranked.json)):
 
 | Field | Meaning |
 | --- | --- |
@@ -37,6 +37,9 @@ Each miner has:
 | `image` | The factory image it committed: `ghcr.io/OWNER/PACKAGE@sha256:<hex>`. |
 | `score` | Its round score, from 0 to 1: the plain mean of its `categories`, or without them the mean of its task scores. `null` unless every task was scored. |
 | `categories` | Its score in each category, from 0 to 1, by category name (`task-requirements`, and each check its tasks name, such as `visual-v1`): the mean of that category over the tasks that have it, weighted by each task's `check_weight` for it. Left out for a miner that is unscored or whose judge results carry no category weights (fixture mode, rounds judged before them), and by validators before categories, so such a round is reported exactly as those validators reported it; `null` is read as left out. |
+| `points` | Its head-to-head points, from 0 to 100, as the round's ranking records them: `total` and each compared part (`looks`, `function`, `speed`, `cost`) that was compared. Left out for a miner outside the ranking and for a round without one, and by validators before rankings. |
+| `build_seconds` | How long its factory ran, in seconds: the mean over its tasks whose run time is known. Left out when none is known, and by validators before rankings. |
+| `rank` | Its place in the round, 1 for the winner. Validators send it only once weights follow the ranking, which they do not yet. |
 | `outcome` | `scored`; `submission_rejected` (its factory or project failed); `evaluation_unavailable` (judging failed on the validator's side); or `missing_result`. |
 
 A validator sends a round only after every judge it published has a retained result, so a report never changes

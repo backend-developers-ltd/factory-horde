@@ -21,9 +21,11 @@ from validator.records import (
     JobRequest,
     JobStatus,
     JudgeMode,
+    PairVerdict,
     ReusedScore,
     RoundLocation,
     RoundPlan,
+    RoundRanking,
     SkippedEvaluation,
     request_for,
 )
@@ -326,10 +328,13 @@ class ResultRepository:
                 )
             return None
 
+    def _earlier_plan(self, round_id: UUID) -> RoundPlan:
+        if round_id not in self._earlier:
+            self._earlier[round_id] = self._plan(round_id)
+        return self._earlier[round_id]
+
     def _reused_score(self, plan: RoundPlan, member: CohortMember, source: ReusedScore) -> AcceptedResult:
-        earlier = self._earlier.get(source.round_id)
-        if earlier is None:
-            earlier = self._earlier[source.round_id] = self._plan(source.round_id)
+        earlier = self._earlier_plan(source.round_id)
         original = next((m for m in earlier.cohort if m.judge_job_id == source.judge_job_id), None)
         result = None if original is None else self.read(request_for(earlier, original, "judge"))
         if (
@@ -344,6 +349,72 @@ class ResultRepository:
         ):
             raise RecordConflictError("Reused score differs from its earlier evaluation")
         return result.accepted
+
+    def _ran(self, plan: RoundPlan, member: CohortMember) -> tuple[RoundPlan, CohortMember]:
+        """The round and member whose jobs actually ran: the member, or the earlier one its reused score names.
+
+        Raises:
+            FileNotFoundError: The earlier round or member of a reused score is gone.
+        """
+        if member.reused is None:
+            return plan, member
+        earlier = self._earlier_plan(member.reused.round_id)
+        original = next((m for m in earlier.cohort if m.judge_job_id == member.reused.judge_job_id), None)
+        if original is None:
+            raise FileNotFoundError("The earlier run of a reused score is gone")
+        return earlier, original
+
+    def run_seconds(self, plan: RoundPlan, member: CohortMember) -> float | None:
+        """How long the factory ran for a member's task (for a reused score, the earlier run); None when unknown."""
+        try:
+            result = self.read(request_for(*self._ran(plan, member), "factory"))
+        except FileNotFoundError:
+            # A reused score whose earlier round is gone: the score report asks for every member and must still be sent.
+            return None
+        if result is None or result.status.started_at is None or result.status.finished_at is None:
+            return None
+        return (result.status.finished_at - result.status.started_at).total_seconds()
+
+    def solo_judge(self, plan: RoundPlan, member: CohortMember) -> tuple[UUID, str]:
+        """The judge job that produced a member's accepted result and its evaluation directory (`step-N.image.png`)."""
+        request = request_for(*self._ran(plan, member), "judge")
+        return request.job_id, str(request.report_dir)
+
+    def ranking(self, plan: RoundPlan) -> RoundRanking | None:
+        """The round's head-to-head ranking, or None before it was calculated."""
+        try:
+            return self.files.read(f"{plan.directory}/ranking.json", RoundRanking)
+        except FileNotFoundError:
+            return None
+
+    def publish_ranking(self, plan: RoundPlan, ranking: RoundRanking) -> None:
+        """Record the round's ranking once; a different later one is a conflict."""
+        self.files.publish(f"{plan.directory}/ranking.json", ranking)
+
+    @staticmethod
+    def _verdict_path(first: UUID, second: UUID) -> str:
+        return "control/comparisons/" + "-".join(sorted((str(first), str(second)))) + ".json"
+
+    def pair_verdict(self, first: UUID, second: UUID) -> PairVerdict | None:
+        """The verdict on the pair of these two solo judge jobs, in either order, or None when not asked yet."""
+        try:
+            return self.files.read(self._verdict_path(first, second), PairVerdict)
+        except FileNotFoundError:
+            return None
+
+    def publish_pair_verdict(self, verdict: PairVerdict) -> None:
+        """Keep a verdict once per pair of solo judge jobs."""
+        self.files.publish(self._verdict_path(*verdict.judge_job_ids), verdict)
+
+    def pair_verdicts(self) -> tuple[PairVerdict, ...]:
+        """Every retained verdict."""
+        try:
+            names = self.files.list_names("control/comparisons")
+        except FileNotFoundError:
+            return ()
+        return tuple(
+            self.files.read(f"control/comparisons/{name}", PairVerdict) for name in names if not name.startswith(".")
+        )
 
     def _published(self, request: JobRequest) -> bool:
         try:

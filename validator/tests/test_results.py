@@ -289,10 +289,10 @@ class UnreadableReports(RecordFiles):
     """Judge reports cannot be read because of a transient host I/O error."""
 
     @override
-    def read_bytes(self, relative: str) -> bytes:
+    def read_bytes(self, relative: str, limit: int = 1024 * 1024) -> bytes:
         if relative.endswith("/report.json"):
             raise OSError(errno.EIO, "temporary host I/O failure")
-        return super().read_bytes(relative)
+        return super().read_bytes(relative, limit)
 
 
 @pytest.mark.parametrize("boundary", ["decision", "projection", "after_decision"])

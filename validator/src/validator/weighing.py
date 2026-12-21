@@ -67,6 +67,11 @@ def read_membership(config: Config, netuid: int) -> Membership:
         return Membership.from_response(response)
 
 
+def tie_break(round_id: UUID, key: Hotkey) -> tuple[bytes, Hotkey]:
+    """Order miners with equal scores: the smallest SHA-256 of the compact JSON `[round_id, hotkey]` comes first."""
+    return sha256(json.dumps([str(round_id), str(key)], separators=(",", ":")).encode()).digest(), key
+
+
 def select_winner(scores: Mapping[Hotkey, float], round_id: UUID) -> Hotkey:
     """Pick the highest score; ties go to the smallest SHA-256 of the compact JSON `[round_id, hotkey]`.
 
@@ -76,10 +81,7 @@ def select_winner(scores: Mapping[Hotkey, float], round_id: UUID) -> Hotkey:
     if not scores or any(not isfinite(score) or not 0 <= score <= 1 for score in scores.values()):
         raise ValueError("Allocation requires nonempty finite scores in [0, 1]")
     highest = max(scores.values())
-    return min(
-        (key for key, score in scores.items() if score == highest),
-        key=lambda key: (sha256(json.dumps([str(round_id), str(key)], separators=(",", ":")).encode()).digest(), key),
-    )
+    return min((key for key, score in scores.items() if score == highest), key=lambda key: tie_break(round_id, key))
 
 
 def winner_weights(scores: Mapping[Hotkey, float], round_id: UUID) -> dict[Hotkey, Weight]:

@@ -39,6 +39,11 @@ class Miner:
     outcome: str
     # its factory image differs from the one it had in its previous shown round
     new_version: bool
+    # its head-to-head points by part, with `total`; None when it was not compared
+    points: dict[str, float] | None
+    build_seconds: float | None
+    # its place in the round, 1 for the winner; None when the validator did not rank it
+    rank: int | None
 
 
 @dataclass(frozen=True)
@@ -49,7 +54,7 @@ class LatestRound:
     mechanism_id: int
     judge_mode: str
     winner: str | None
-    # the best first; miners without a score last
+    # by rank when the validator ranked any, unranked last; otherwise the best score first, miners without one last
     miners: tuple[Miner, ...]
     # no newer round completed for several round lengths: the validator may have stopped reporting
     stale: bool
@@ -127,6 +132,8 @@ def _latest(stored: Round, new_versions: set[tuple[int, str]]) -> LatestRound:
         stored.miners.all(),
         key=lambda miner: (miner.score is None, -(miner.score or 0), miner.hotkey != stored.winner, miner.hotkey),
     )
+    # a stable sort keeps the unranked miners in score order after the ranked ones
+    miners.sort(key=lambda miner: (miner.rank is None, miner.rank or 0))
     length = stored.end - stored.start
     return LatestRound(
         sequence=stored.sequence,
@@ -149,6 +156,9 @@ def _miner(result: MinerResult, new_version: bool) -> Miner:
         categories=result.categories,
         outcome=result.outcome,
         new_version=new_version,
+        points=result.points,
+        build_seconds=result.build_seconds,
+        rank=result.rank,
     )
 
 

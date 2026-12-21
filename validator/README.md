@@ -38,6 +38,17 @@ when configuration changes. Fully settled results may complete during evaluation
 but the next round still waits for its scheduled slot. Unresolved rounds may retain
 usable scores after their end while continuing to hold admission.
 
+With dispatch enabled, the head-to-head actor (`head_to_head.py`) ranks each round's
+top group (solo scores within 0.1 of the best) once its judging has settled. For
+every pair and every task whose solo evaluations both kept the visual check's three
+screenshots, it asks the solo judge's model through `inference-proxy` which site
+looks better, twice with the sites swapped, and retains the verdict in
+`control/comparisons/`; speed is the factories' run time. It writes
+`ranking.json` in the round directory, empty for fixture rounds or a top group of
+one. A settled round completes only once that file exists, or at its end as before:
+when the model cannot be reached, the pair is asked again every minute and the round
+ends without a ranking. Weights still follow the highest solo score.
+
 Rounds start back to back by default. `VALIDATOR_ROUND_INTERVAL` (at least one round
 long) starts them that far apart instead, leaving the validator idle in between; a
 changed interval applies after the start already scheduled. A slot is admitted late

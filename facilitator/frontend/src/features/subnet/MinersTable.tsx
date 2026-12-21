@@ -18,6 +18,8 @@ export function MinersTable({ round, inUse }: MinersTableProps) {
   const grouped = categories.length > 0;
   // without categories, the headers of a single header row
   const rowSpan = grouped ? 2 : undefined;
+  // validators that compare the top factories head to head report each miner's rank
+  const ranked = round.miners.some((miner) => miner.rank !== null);
   return (
     <section className="card subnet-table-card" aria-labelledby="miners-heading">
       <h2 id="miners-heading" className="card__title">
@@ -72,7 +74,7 @@ export function MinersTable({ round, inUse }: MinersTableProps) {
           <tbody>
             {round.miners.map((miner) => (
               <tr key={miner.hotkey}>
-                <td>{miner.score === null ? "–" : scoreRank(round.miners, miner.score)}</td>
+                <td>{miner.rank ?? (miner.score === null ? "–" : scoreRank(round.miners, miner.score))}</td>
                 <td>
                   {miner.factory.name} <span className="mono muted">@{shortDigest(miner.factory.image)}</span>
                   <FactoryTags
@@ -105,6 +107,12 @@ export function MinersTable({ round, inUse }: MinersTableProps) {
         </table>
       </div>
       {grouped && <p className="muted subnet-table__note">A miner’s total is the average of its scores in each check.</p>}
+      {ranked && (
+        <p className="muted subnet-table__note">
+          Factories within 0.10 of the best total are compared in pairs on looks, function, build time and cost. Their
+          points, out of 100, decide the rank among them. The others follow by total.
+        </p>
+      )}
     </section>
   );
 }

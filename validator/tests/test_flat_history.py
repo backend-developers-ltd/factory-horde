@@ -44,9 +44,9 @@ class CountingFiles(RecordFiles):
         self.counts = counts
 
     @override
-    def read_bytes(self, relative: str) -> bytes:
+    def read_bytes(self, relative: str, limit: int = 1024 * 1024) -> bytes:
         self.counts["read_bytes"] += 1
-        return super().read_bytes(relative)
+        return super().read_bytes(relative, limit)
 
     @override
     def write_bytes(self, relative: str, payload: bytes, *, immutable: bool) -> None:

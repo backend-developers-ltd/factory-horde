@@ -16,6 +16,8 @@ from facilitator.core.errors import ConflictError
 from .models import JudgeMode, MinerOutcome, MinerResult, Round
 
 DIFFERENT_REPORT = "This round was already reported with different content."
+# fields validators added to a miner's report over time
+OPTIONAL_MINER_FIELDS = ("categories", "points", "build_seconds", "rank")
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,11 @@ class MinerReport:
     outcome: MinerOutcome
     # its score by category name; None for a miner reported without categories
     categories: dict[str, float] | None = None
+    # its head-to-head points by part, with `total`; None for a miner that was not compared
+    points: dict[str, float] | None = None
+    build_seconds: float | None = None
+    # its place in the round, 1 for the winner
+    rank: int | None = None
 
 
 @dataclass(frozen=True)
@@ -48,13 +55,14 @@ class RoundReport:
     def digest(self) -> str:
         """A SHA-256 of the content, independent of the JSON's formatting and key order.
 
-        Miners without categories leave the key out, so a report without them keeps the digest it had before
-        validators reported categories.
+        Miners leave out the optional fields they were reported without, so a report keeps the digest it had before
+        validators reported them.
         """
         content = asdict(self)
         for miner in content["miners"]:
-            if miner["categories"] is None:
-                del miner["categories"]
+            for field in OPTIONAL_MINER_FIELDS:
+                if miner[field] is None:
+                    del miner[field]
         canonical = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -127,6 +135,9 @@ def _store(report: RoundReport, digest: str) -> None:
             score=miner.score,
             categories=miner.categories,
             outcome=miner.outcome,
+            points=miner.points,
+            build_seconds=miner.build_seconds,
+            rank=miner.rank,
         )
         for miner in report.miners
     )
