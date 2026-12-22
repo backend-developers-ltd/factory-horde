@@ -148,16 +148,12 @@ class SandboxTests(RunnerCase):
             with self.subTest(kind.caddyfile.name):
                 self.assertNotIn("/v1/images", kind.caddyfile.read_text())
 
-    def test_with_a_stock_key_every_build_gets_a_proxy_of_its_own_with_the_stock_routes(self):
+    def test_with_a_stock_key_every_proxy_has_the_stock_routes(self):
         self.environment.setenv("STOCK_PIXABAY_API_KEY", f" {STOCK_KEY}\n")
         self.start()
         sandbox = self.runner.sandbox
         self.assertEqual(self.log.named("runner_started")[-1]["stocks"], ["pixabay"])
-        # Without a key of the customer's, the proxy is of the shared one's kind, with the runner's key.
-        for key, kind, secret in [
-            (None, RUNNER_PROXY, "runner-key"),
-            (OPENROUTER_KEY, OPENROUTER_PROXY, OPENROUTER_KEY),
-        ]:
+        for key, kind in [(KEY, API_KEY_PROXY), (OPENROUTER_KEY, OPENROUTER_PROXY)]:
             with self.subTest(kind.caddyfile.name):
                 build_id = self.build(api_key=key)
                 self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
@@ -169,23 +165,26 @@ class SandboxTests(RunnerCase):
                 self.assertIn(f"{STOCKS / 'pixabay.Caddyfile'}:{STOCK_FOLDER}/pixabay.Caddyfile:ro", create)
                 reads = f"read -r {kind.variable} && read -r STOCK_PIXABAY_API_KEY && export {kind.variable} "
                 self.assertTrue(create[-1].startswith(reads))
-                record = {"sha256": sha256(secret), "exposed": False, "more": [sha256(STOCK_KEY)]}
+                record = {"sha256": sha256(key), "exposed": False, "more": [sha256(STOCK_KEY)]}
                 self.assertEqual(self.proxy_record(proxy), record)
                 self.assertIn(["network", "connect", "--alias", "inference-proxy", network, proxy], calls)
                 self.assertTrue((self.fake / f"removed-{proxy}").exists())
-        # A turn stays behind the shared proxy, which has no stock.
+        # A turn, and a build without a key of the customer's, use the shared proxy, which has the stocks too.
         self.take_turn(self.turn_path(), self.conversation())
-        turn_network = sandbox.name("turn", self.conversation_id, "net")
+        build_id = self.build()
+        self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
         calls = self.calls()
-        self.assertIn(["network", "connect", "--alias", "inference-proxy", turn_network, sandbox.proxy], calls)
+        for network in (sandbox.name("turn", self.conversation_id, "net"), sandbox.name("build", build_id, "net")):
+            self.assertIn(["network", "connect", "--alias", "inference-proxy", network, sandbox.proxy], calls)
         [shared] = [call for call in calls if call[0] == "create" and sandbox.proxy in call]
-        self.assertFalse(any(STOCK_FOLDER in argument for argument in shared))
-        self.assertEqual(self.proxy_record(sandbox.proxy), {"sha256": sha256("runner-key"), "exposed": False})
+        self.assertIn(f"{STOCKS / 'pixabay.Caddyfile'}:{STOCK_FOLDER}/pixabay.Caddyfile:ro", shared)
+        record = {"sha256": sha256("runner-key"), "exposed": False, "more": [sha256(STOCK_KEY)]}
+        self.assertEqual(self.proxy_record(sandbox.proxy), record)
         self.assertFalse(any(STOCK_KEY in argument for call in calls for argument in call))
         self.assertFalse((self.fake / "key-variable-seen").exists())
         self.assertNotIn(STOCK_KEY, self.log.getvalue())
 
-    def test_without_a_stock_key_a_build_has_no_stock_and_no_proxy_of_its_own(self):
+    def test_without_a_stock_key_no_proxy_has_a_stock(self):
         self.environment.setenv("STOCK_PIXABAY_API_KEY", " ")
         self.start()
         self.assertEqual(self.log.named("runner_started")[-1]["stocks"], [])
@@ -195,7 +194,7 @@ class SandboxTests(RunnerCase):
         self.assertFalse(any(STOCK_FOLDER in argument for call in calls for argument in call))
         self.assertEqual([call for call in calls if call[0] == "start" and self.runner.sandbox.proxy not in call], [])
 
-    def test_a_build_gets_every_stock_the_runner_has(self):
+    def test_a_proxy_gets_every_stock_the_runner_has(self):
         stocks = self.root / "stocks"
         stocks.mkdir()
         shutil.copy(STOCKS / "pixabay.Caddyfile", stocks)
@@ -205,9 +204,7 @@ class SandboxTests(RunnerCase):
         self.environment.setenv("STOCK_OTHER_STOCK_API_KEY", "dummy-other-key")
         self.start()
         self.assertEqual(self.log.named("runner_started")[-1]["stocks"], ["other-stock", "pixabay"])
-        build_id = self.build()
-        self.assertEqual(self.wait_until_finished(build_id)["status"], "completed")
-        proxy = self.runner.sandbox.name("build", build_id, "proxy")
+        proxy = self.runner.sandbox.proxy
         [create] = [call for call in self.calls() if call[0] == "create" and proxy in call]
         for provider in ("other-stock", "pixabay"):
             self.assertIn(f"{stocks / provider}.Caddyfile:{STOCK_FOLDER}/{provider}.Caddyfile:ro", create)

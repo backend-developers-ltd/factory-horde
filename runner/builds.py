@@ -672,7 +672,6 @@ class Builds:
                     ends - time.monotonic(),
                     build.stop,
                     build.api_key,
-                    stocks=True,
                     services=build.app_name is not None,
                 )
             finally:

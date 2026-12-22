@@ -20,7 +20,7 @@
 			flush_interval -1
 		}
 	}
-	# The routes of the stocks the runner has a key for (runner/stocks/), mounted only into a build's own proxy.
+	# The routes of the stocks the runner has a key for (runner/stocks/), mounted into every proxy.
 	import /etc/caddy/stocks/*.Caddyfile
 	handle {
 		respond 404
