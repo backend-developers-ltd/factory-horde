@@ -2,8 +2,8 @@
 """Controlled egress isolation demo for FactoryHorde (Experiment 4).
 
 Demonstrates the Linode External Egress Proxy design isolating a hardened
-factory container (default `--runtime runc` inside a single-tenant throwaway
-VM; `--runtime runsc` remains supported optionally) on an `--internal`
+factory container (default `--runtime runc`, as inside a single-tenant
+throwaway VM) on an `--internal`
 `gateway_mode_ipv4=isolated` Docker network from a mock upstream server on a
 separate upstream-only bridge network:
 
@@ -1362,7 +1362,7 @@ def run_egress_proxy(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Factory Client (runs inside isolated gVisor `runsc` container)
+# Factory Client (runs inside isolated factory container)
 # ---------------------------------------------------------------------------
 
 
@@ -1917,8 +1917,7 @@ def run_orchestrator(args: argparse.Namespace) -> int:
         wait_for_log_marker(proxy_ctr, "EGRESS_PROXY_READY")
 
         # 4. Launch hardened factory container under --runtime (default `runc`), ONLY on sandbox_net.
-        # Pass --add-host egress-proxy:<proxy_ip> so optional gVisor (`runsc`) works identically
-        # (runsc cannot reach Docker's embedded DNS server 127.0.0.11 inside its netstack).
+        # --add-host names the proxy, so the factory needs no DNS server.
         docker(
             "run",
             "-d",
@@ -2169,17 +2168,9 @@ def run_orchestrator(args: argparse.Namespace) -> int:
                     "summary": (
                         "On Docker 28.5.1 with bridge-nf-call-iptables=1, creating an --internal "
                         "gateway_mode_ipv4=isolated network without explicit --subnet/--gateway assigns "
-                        ".1 to the first container and TCP between containers to .1 times out for both "
-                        "runc and runsc (ARP resolves). Passing an explicit --subnet/--gateway fixes it "
+                        ".1 to the first container and TCP between containers to .1 times out "
+                        "(ARP resolves). Passing an explicit --subnet/--gateway fixes it "
                         "by assigning .2+ to containers."
-                    ),
-                },
-                {
-                    "id": "gvisor_docker_embedded_dns_127_0_0_11",
-                    "summary": (
-                        "Under runsc (release-20261214.0), Docker embedded DNS (127.0.0.11) returns "
-                        "EAI_AGAIN on isolated user-defined bridge networks; injecting "
-                        "--add-host egress-proxy:<proxy_ip> resolves the proxy deterministically."
                     ),
                 },
             ],

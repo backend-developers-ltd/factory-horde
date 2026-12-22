@@ -19,6 +19,10 @@ This directory contains the finalized **Linode VPC + Source-IP Authentication Is
 - **Draft PR [#73](https://github.com/backend-developers-ltd/factory-horde/pull/73) overlaps with Milestone 5.** It changes `executor/executor.py` to build and run factory-written `Dockerfile`s on the validator host, which the plan leaves to a separate throwaway VM in Phase 4. If it is merged, the `executor-bridge` design must cover this path as well.
 - **The demos are prototypes, not production code.** They simulate the VPC with Docker networks. `demos/` shows the intended behaviour of the two gateways; the modules in Milestones 1 and 2 are still to be written.
 
+### Note for future agents: discarded ideas
+
+The design runs plain Docker (`runc`) inside single-tenant throwaway Linodes. Kata Containers and gVisor (`runsc`) belonged to earlier ideas that were discarded. References to them were removed from this folder on 2026-12-22, but some may remain, including in the Git history of this branch. Ignore any you find and treat `PLAN.md` as authoritative. The gVisor half of the recorded `exp1` and `exp2` results was removed at the same time; the `runc` measurements are as recorded.
+
 ## Scripts
 
 All Python scripts use the **Python 3 standard library only**, label every Docker resource they create under `fh-iso-exp=*`, and clean up unconditionally in `try/finally` blocks.
@@ -27,7 +31,7 @@ All Python scripts use the **Python 3 standard library only**, label every Docke
 
 | Path | Purpose |
 |---|---|
-| [`PLAN.md`](./PLAN.md) | Finalized 100%-Linode architecture (4 single-purpose Linode components inside an isolated Linode VPC `10.10.0.0/16`, plain `ssh :22`, separate **Credential Gateway Linode** `$5/mo` keys-only/stateless `:8444` and **Egress Proxy Linode** `$5–$12/mo` zero-keys `:8080`/`:3128`, independent `:8443` Admin APIs, source-IP auth & dual-gateway revoke-before-destroy invariants, cost & scaling, local validation, and Phases 1–4 rollout). |
+| [`PLAN.md`](./PLAN.md) | Finalized 100%-Linode architecture (4 single-purpose Linode components inside an isolated Linode VPC `10.10.0.0/16`, `ssh :22`, separate **Credential Gateway Linode** `$5/mo` keys-only/stateless `:8444` and **Egress Proxy Linode** `$5–$12/mo` zero-keys `:8080`/`:3128`, independent `:8443` Admin APIs, source-IP auth & dual-gateway revoke-before-destroy invariants, cost & scaling, local validation, and Phases 1–4 rollout). |
 | [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md) | Engineering implementation plan: Go/No-Go verdict, Milestone 0 (1-hour `~$0.10` live Linode VPC validation spike with 2× `g6-nanode-1` separate gateways + 1× worker), Milestones 1–6 (`factory-horde-egress.service`, `factory-horde-gateway.service`, dual-gateway `LinodePool`, `LinodeSshBackend`, `executor-bridge`), observability alerts, and CI/QA invariants. |
 | [`SLIDES.md`](./SLIDES.md) | 8-slide Marp-compatible Markdown presentation deck covering the 4 Linode components, separate Credential Gateway and Egress Proxy flows, cost, and rollout phases (with speaker notes). |
 | [`slides.html`](./slides.html) | Standalone offline single-file HTML slide deck (8 slides, 5 inline SVG communication diagrams, keyboard navigation, zero external dependencies). |
@@ -54,20 +58,18 @@ docker build -t factory-horde-judge:review-master judge
 
 ## Running Locally
 
-From the repository root, **one script at a time**: the experiments end by removing every container labelled `fh-iso-exp`, including those of another running script. Pass `--runtimes runc` to the experiments, because their default also tries gVisor's `runsc`, which the design does not use. The recorded `exp1` and `exp2` results contain both; the plan cites the `runc` figures.
+From the repository root, **one script at a time**: the experiments end by removing every container labelled `fh-iso-exp`, including those of another running script.
 
 These commands overwrite the recorded results; pass another `--output` path to keep them. In `exp1`, `isolated_gateway_peer_probe` is expected to report `ok: false` (`PLAN.md` §7.5).
 
 ```bash
 # Experiment 1: Runtime validation matrix
 python3 reports/runner-isolation/experiments/exp1_runtime_matrix.py \
-  --runtimes runc \
   --iterations 5 \
   --output reports/runner-isolation/experiments/results/exp1_results.json
 
 # Experiment 2: Adversarial probes
 python3 reports/runner-isolation/experiments/exp2_adversarial_probes.py \
-  --runtimes runc \
   --output reports/runner-isolation/experiments/results/exp2_results.json
 
 # Demo 3: VPC Source-IP Credential Gateway (13/13 checks, default: --runtime runc)

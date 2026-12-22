@@ -2,8 +2,8 @@
 """Experiment 3 Demo: Linode VPC + Source-IP Authenticated Credential Gateway.
 
 Demonstrates the finalized FactoryHorde credential isolation architecture:
-  - Credential Gateway (dedicated container simulating the Control Plane /
-    VPC gateway host): holds all real upstream secrets and an ADMIN_TOKEN.
+  - Credential Gateway (container simulating the dedicated Credential
+    Gateway Linode): holds all real upstream secrets and an ADMIN_TOKEN.
     Serves:
       * HTTPS :8444 bound strictly to the VPC interface (`vpc_net`).
         Authenticates every worker solely by its VPC source IP against an
@@ -29,8 +29,7 @@ Demonstrates the finalized FactoryHorde credential isolation architecture:
   - Worker C (`python:3.14-slim`): attached only to `vpc_net` (`.12`) with
     public `cert.pem` (`:ro`) to verify unleased rejection, cross-worker IP
     isolation, and automatic TTL expiration.
-  - Factories A & B (`python:3.14-slim`, default `--runtime runc`; `--runtime
-    runsc` remains optional): each sits ONLY on its own `--internal`
+  - Factories A & B (`python:3.14-slim`, default `--runtime runc`): each sits ONLY on its own `--internal`
     `gateway_mode_ipv4=isolated` Docker network and talks only to
     `http://inference-proxy:8080`.
 

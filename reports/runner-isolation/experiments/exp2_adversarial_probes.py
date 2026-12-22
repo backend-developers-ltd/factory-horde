@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Experiment 2: Adversarial red-team containment probes inside hardened factory containers.
 
-Standard library only. Reusable across runc, runsc (gVisor), or any configured Docker OCI runtime.
+Standard library only.
 """
 
 from __future__ import annotations
@@ -407,7 +407,7 @@ def _run_probes_for_runtime(runtime: str, run_id: str, host_kernel: str) -> dict
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="FactoryHorde adversarial container containment probes")
-    parser.add_argument("--runtimes", default="runc,runsc", help="Comma-separated Docker runtime names")
+    parser.add_argument("--runtimes", default="runc", help="Comma-separated Docker runtime names")
     parser.add_argument(
         "--output",
         default=str(SCRIPT_DIR / "results" / "exp2_results.json"),

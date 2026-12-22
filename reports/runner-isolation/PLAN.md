@@ -9,7 +9,7 @@
 FactoryHorde currently executes untrusted container images (miner factories and the applications they build) on the **same hosts and Linux kernel** as the validator wallet (`pylon`), OpenRouter/stock/BYOK credentials, customer conversations, and facilitator state. Moving to outside mainnet miners requires a hard boundary where a compromised factory or container escape gains **no credentials, no wallet access, no infrastructure reachability, and no access to other miners' or customers' runs**.
 
 This architecture runs **100% on Linode** using **4 distinct single-purpose Linode components inside an isolated Linode VPC** (e.g., `10.10.0.0/16`) with **source-IP authentication** and a small warm pool of throwaway worker VMs:
-- **Trusted Linodes (Control Plane):** Hold the validator wallet (`pylon`), thin Docker-less `executor-bridge`, trusted `factory-horde-judge`, Facilitator, Postgres DB, `RUNNER_DATA`, and independent `LinodePool` controllers. They **accept zero inbound connections from workers** (neither public nor VPC) and initiate only outbound calls (`HTTPS` to Linode API, `HTTPS :8443` Bearer Admin API to the Credential Gateway Linode, `HTTPS :8443` Bearer Admin API to the Egress Proxy Linode, and plain `SSH :22` over VPC to Throwaway Worker Linodes).
+- **Trusted Linodes (Control Plane):** Hold the validator wallet (`pylon`), thin Docker-less `executor-bridge`, trusted `factory-horde-judge`, Facilitator, Postgres DB, `RUNNER_DATA`, and independent `LinodePool` controllers. They **accept zero inbound connections from workers** (neither public nor VPC) and initiate only outbound calls (`HTTPS` to Linode API, `HTTPS :8443` Bearer Admin API to the Credential Gateway Linode, `HTTPS :8443` Bearer Admin API to the Egress Proxy Linode, and `SSH :22` over VPC to Throwaway Worker Linodes).
 - **Credential Gateway Linode (`g6-nanode-1`, ~$5/mo per role — Keys Only, Stateless):** Minimal-surface host holding OpenRouter, Anthropic/in-memory BYOK, and Pixabay keys strictly off both Trusted Linodes and the Egress Proxy Linode. **Zero** disk cache, **zero** HTML/JSON registry rewriting, **zero** package proxy code. Worker-facing HTTPS **`:8444`** binds strictly to its VPC interface (`403` for unleased/expired IPs); Admin API **`:8443`** accepts calls only from the Trusted Linode VPC IP (`PUT`/`DELETE /admin/workers/{vpc_ip}`). Separate Credential Gateway Linodes isolate Validator vs Facilitator in production (`2 × $5 = $10/mo`; 1 shared instance acceptable on Refinery).
 - **Egress Proxy Linode (`g6-nanode-1`/`g6-standard-1`, ~$5–$12/mo — Zero API Keys):** Holds **zero API keys**, zero wallet, zero DB, and zero customer data. Serves worker-facing **`:8080`** (Tier 1 Read-Only Package Registry Proxy: `GET`/`HEAD` PyPI/npm, header stripping, URL rewriting, wheel/tarball disk cache) and **`:3128`** (Host-Only GHCR Pull Proxy: `CONNECT` to `ghcr.io` & `pkg-containers.githubusercontent.com`, port `443` only, open strictly during `docker pull`), bound strictly to its VPC interface. Admin API **`:8443`** accepts calls only from the Trusted Linode VPC IP (`PUT`/`DELETE /admin/workers/{vpc_ip}`).
 - **Throwaway Worker Linodes (`g6-standard-2`, 4 GB, ~$0.036/hr — inside Linode VPC):** Warm pool of 2–5 clean VMs with **zero public IPs, zero keys, and zero tokens**. Interactive interviews keep **one throwaway Linode alive per active conversation** (syncing `/state` back and revoking its Credential Gateway VPC IP lease after every turn, destroying the VM after 10–15 min idle). Paid builds, changes, validator factory runs, and judge app sandboxes each claim a **fresh throwaway Linode** and destroy it immediately upon completion (revoking VPC IP leases on **both** gateways before deleting the instance).
@@ -33,7 +33,7 @@ Six core design choices keep the architecture minimal, auditable, and entirely o
 |---|---|---|---|---|
 | **1** | **Single-tenant throwaway Linodes + small warm pool** (per active conversation, build, validator run, and app sandbox) | One unified hardware-hypervisor isolation boundary across every workload on Linode, with native bind mounts, fast `<1s` claim latency from a 2–5 VM warm pool, and zero cross-tenant reuse. | Pay per *concurrently open conversation* (~$0.036/hr, 1-hr min) rather than per active turn; run a small (~350-line) pool/reaper daemon; bound free-interview bot floods with `MAX_CONVERSATION_VMS`. | **>20–30 concurrent idle free chats or >1,500–2,000 chats/mo** (see Section 6.2): add a denser interview `RuntimeBackend` in `runner/sandbox.py` for turn workloads while keeping Trusted Linodes, Credential Gateway, and Egress Proxy unchanged. |
 | **2** | **Separate dedicated Credential Gateway Linode (`$5/mo`) & Egress Proxy Linode (`$5–$12/mo`) outside Trusted Linodes** | Separates secrets from parsing and caching completely: the Credential Gateway stays tiny, stateless, and key-only (zero disk cache, zero HTML/JSON registry parsing), while the Egress Proxy handles package rewriting, caching, and GHCR pulls with **zero API keys**. Neither touches wallet or DB hosts. | Two small Linodes to operate instead of one (separate Validator and Facilitator Credential Gateway Linodes in production: `2 × $5 = $10/mo`; 1 shared acceptable on Refinery). | **High inference or package throughput**: scale either the Credential Gateway Linode or the Egress Proxy Linode independently without touching the other. |
-| **3** | **Linode VPC + Source-IP authentication (`PUT`/`DELETE /admin/workers/{vpc_ip}`) + plain `ssh :22` control** | Zero tokens, zero API keys, and zero tunnel plumbing on workers. Control Plane drives plain `ssh :22` over VPC and leases each gateway independently by worker VPC IP (**least-privilege leasing**); Linode's isolated per-account VPC prevents IP spoofing and public access. | Requires strict 1-active-job-per-VM, mandatory revoke-before-destroy on **both** gateways, and short server-side lease TTLs so reused VPC IPs never inherit stale access. | **Packing multiple concurrent jobs onto one shared worker VM**: add per-job token authentication in `runner/gateway.py` and the worker's stateless local relay. |
+| **3** | **Linode VPC + Source-IP authentication (`PUT`/`DELETE /admin/workers/{vpc_ip}`) + `ssh :22` control** | Zero tokens and zero API keys on workers. Control Plane drives `ssh :22` over VPC and leases each gateway independently by worker VPC IP (**least-privilege leasing**); Linode's isolated per-account VPC prevents IP spoofing and public access. | Requires strict 1-active-job-per-VM, mandatory revoke-before-destroy on **both** gateways, and short server-side lease TTLs so reused VPC IPs never inherit stale access. | **Packing multiple concurrent jobs onto one shared worker VM**: add per-job token authentication in `runner/gateway.py` and the worker's stateless local relay. |
 | **4** | **Hardened `runc` inside single-tenant throwaway Linodes + external source-IP/phase egress gating** | Native Linux compatibility for arbitrary miner OCI images, full-speed Chromium `site-audit` execution, normal memory behavior, and clean sidecar networking. Hard boundaries are enforced externally by the Linode hypervisor, Cloud Firewall, Credential Gateway, and Egress Proxy. | Inside one single-tenant VM, a kernel 0-day lets a factory become root inside *that empty disposable VM only* — it still gains zero secrets, zero other tenants, zero internal routes, and zero unapproved `:8444`/`:8080`/`:3128` access. The VM's own `uname -r` and `/proc/modules` are visible (Exp 2). | **Second in-VM kernel boundary required**: configure an alternate OCI runtime on the golden worker image (`runner/worker/`) and pass `--runtime <name>` in `LinodeSshBackend._command()`. |
 | **5** | **Trusted `factory-horde-judge` on our Linodes + thin Docker-less `executor-bridge`** | Prevents Bittensor score forging by construction (`/report/report.json` and `/input/evaluation.json` never touch untrusted machines) while preserving `spec/file-protocol.md` v1 and `validator/src/validator/file_communicator.py` untouched. | Judge controller stays on our trusted host (first-party image only) with VPC SSH round-trip latency (~10–30 ms per sandbox command), and one lightweight systemd bridge service translates `control/requests/` to Control Plane calls. | **Operational cleanup (removing the extra systemd unit)**: fold `executor-bridge` into `validator/src/validator/file_communicator.py`; the trusted `factory-horde-judge` split remains permanent. |
 | **6** | **External Tier 1 Read-Only Package Registry Proxy (`:8080`) + host-only GHCR pull proxy (`:3128`)** | Eliminates `npm publish`/registry exfiltration via `GET`/`HEAD` enforcement and header stripping, caches immutable packages, and keeps GHCR pulls strictly in the pre-start `dockerd` phase. | Tasks cannot reach arbitrary external HTTPS domains during builds/rounds until optional Tier 2 policy `CONNECT` is enabled. | **First task needing custom external HTTPS domains**: enable the Tier 2 policy `CONNECT` proxy in `runner/egress/` (per-job domain allowlist, port 443, non-global IP block, byte quota, audit log; prototype in [`demos/controlled_egress/demo.py`](./demos/controlled_egress/demo.py)) and add an egress allowlist field to task files. |
@@ -131,10 +131,10 @@ flowchart LR
     RCP_V -->|"HTTPS :8443 Admin"| CADM
     RCP_F -->|"HTTPS :8443 Admin"| EADM
     RCP_V -->|"HTTPS :8443 Admin"| EADM
-    RCP_F -->|"Plain SSH :22 (VPC)"| CONV
-    RCP_F -->|"Plain SSH :22 (VPC)"| JOB
-    RCP_V -->|"Plain SSH :22 (VPC)"| JOB
-    JDG -->|"Plain SSH :22 RPC (VPC)"| JOB
+    RCP_F -->|"SSH :22 (VPC)"| CONV
+    RCP_F -->|"SSH :22 (VPC)"| JOB
+    RCP_V -->|"SSH :22 (VPC)"| JOB
+    JDG -->|"SSH :22 RPC (VPC)"| JOB
     R1 -->|"HTTPS :8444 TLS (VPC)"| CGW
     R2 -->|"HTTPS :8444 TLS (VPC)"| CGW
     R2 -->|"HTTP :8080 (packages-only)"| PKG
@@ -144,7 +144,7 @@ flowchart LR
 ```
 
 **Core invariants:**
-- **Zero inbound connections from workers to Trusted Linodes:** Control Plane initiates plain `SSH :22` **into** throwaway workers over the VPC and manages leases outbound via `HTTPS :8443` on both the Credential Gateway Linode and the Egress Proxy Linode. Workers have **zero** route to Trusted Linodes, peer worker VPC IPs, or either `:8443` Admin API.
+- **Zero inbound connections from workers to Trusted Linodes:** Control Plane initiates `SSH :22` **into** throwaway workers over the VPC and manages leases outbound via `HTTPS :8443` on both the Credential Gateway Linode and the Egress Proxy Linode. Workers have **zero** route to Trusted Linodes, peer worker VPC IPs, or either `:8443` Admin API.
 - **Least-privilege leasing per job type:** Free interview turns lease **only** the Credential Gateway (`:8444`); Egress Proxy stays `403`. Validator judge `install` containers lease **only** the Egress Proxy (`:8080`); Credential Gateway stays `403`.
 - **Separate pools & Credential Gateways for Validator vs Facilitator:** Same codebase and golden worker image, independent `LinodePool` instances (`fh-role=validator` vs `fh-role=facilitator`), separate OpenRouter keys, and **separate Credential Gateway Linodes in production** (`2 × $5 = $10/mo`; 1 shared instance acceptable on Refinery).
 - **Restart & Recovery Semantics:** Control Plane restarts reconcile running jobs by `job_id` on live worker Linodes; a crashed worker Linode fails only its own job with no silent replay (matching `spec/file-protocol.md`); lost conversation VMs recover `/state` from Trusted Linodes on the next turn.
@@ -168,7 +168,7 @@ sequenceDiagram
     Pool-->>API: Async boot replacement warm VM
     CP->>CGW: PUT /admin/workers/{vpc_ip} (TURN ACL, max_requests, runner key, TTL)
     Note over CP,EGR: Egress Proxy stays unleased (403) during interview turns
-    CP->>VM: Plain SSH :22 (VPC) + run fresh Turn 1 container
+    CP->>VM: SSH :22 (VPC) + run fresh Turn 1 container
     VM->>CGW: Local relay -> HTTPS :8444 (authenticated by vpc_ip)
     VM-->>CP: reply.json + /state synced back to Trusted Linode
     CP->>CGW: DELETE /admin/workers/{vpc_ip} (instant revoke -> 403)
@@ -177,7 +177,7 @@ sequenceDiagram
 
     U->>CP: Turn 2 message
     CP->>CGW: PUT /admin/workers/{vpc_ip} (fresh Turn 2 lease & TTL)
-    CP->>VM: Plain SSH :22 (VPC) + run fresh Turn 2 container (~0.5s runc start)
+    CP->>VM: SSH :22 (VPC) + run fresh Turn 2 container (~0.5s runc start)
     VM-->>CP: reply.json + updated /state synced back to Trusted Linode
     CP->>CGW: DELETE /admin/workers/{vpc_ip} (instant revoke -> 403)
 
@@ -222,7 +222,7 @@ flowchart LR
         D["Throwaway Build Linode\n(isolated BuildKit/Docker,\nbuilds /output/Dockerfile,\ndeleted immediately)"]
     end
 
-    J -->|"Plain SSH :22 RPC (VPC): argv, install, view PNG"| A
+    J -->|"SSH :22 RPC (VPC): argv, install, view PNG"| A
     J -->|"trigger install (kills app procs first)"| I
     I -->|"HTTP :8080 (Cred GW stays closed 403)"| R
     J -.->|"future full-stack judging only"| D
@@ -240,7 +240,7 @@ Because the Linode Cloud Firewall enforces rules **outside the guest VM**, even 
 
 | Direction | Rule | Purpose |
 |---|---|---|
-| Inbound | `ACCEPT TCP 22` from `<Control Plane VPC IP>/32` only | Control-plane-initiated plain SSH over VPC |
+| Inbound | `ACCEPT TCP 22` from `<Control Plane VPC IP>/32` only | Control-plane-initiated SSH over VPC |
 | Inbound | `DROP` all other IPv4 & IPv6 | No direct internet or peer worker access |
 | Outbound | `ACCEPT TCP 8444` to `<Credential Gateway VPC IP>/32` only | HTTPS Credential Gateway (`LeaseStore`, keys only, stateless) |
 | Outbound | `ACCEPT TCP 8080, 3128` to `<Egress Proxy VPC IP>/32` only | Tier 1 Read-Only PyPI/npm (`:8080`) & host-only GHCR pull (`:3128`), zero API keys |
@@ -299,7 +299,7 @@ Linode VPC has no extra monthly fee. Add minimal stateless **Credential Gateway 
 
 ### 6.2 Scaling Headroom
 
-The single-tenant warm-pool model stays inexpensive up to roughly **1,500–2,000 monthly chats** or **20–30 concurrent idle chats**, while keeping operational overhead minimal (~350-line pool/reaper + plain SSH over VPC). Because Credential Gateway and Egress Proxy are already separate single-purpose Linodes, either can be resized independently for high inference or package throughput. Above the idle-chat threshold, packing idle interview containers onto denser dedicated worker hosts swaps only the interview `RuntimeBackend` while leaving Trusted Linodes, Credential Gateways, and the Egress Proxy untouched (adding per-job token auth if multiple concurrent jobs share a single worker IP).
+The single-tenant warm-pool model stays inexpensive up to roughly **1,500–2,000 monthly chats** or **20–30 concurrent idle chats**, while keeping operational overhead minimal (~350-line pool/reaper + SSH over VPC). Because Credential Gateway and Egress Proxy are already separate single-purpose Linodes, either can be resized independently for high inference or package throughput. Above the idle-chat threshold, packing idle interview containers onto denser dedicated worker hosts swaps only the interview `RuntimeBackend` while leaving Trusted Linodes, Credential Gateways, and the Egress Proxy untouched (adding per-job token auth if multiple concurrent jobs share a single worker IP).
 
 ---
 
@@ -389,7 +389,7 @@ Implementation can begin immediately — see [`IMPLEMENTATION_PLAN.md`](./IMPLEM
   - `runner/egress/` (new): `EgressPolicyStore` keyed by `vpc_ip` (`allow_ghcr_pull`, `allow_tier1_packages`, `job_id`, server-computed `expires_at` — **zero API keys**), Tier 1 `:8080` (`GET`/`HEAD` only, header stripping, disk LRU cache, JSON audit logs), host-only GHCR `:3128`, `:8443` HTTPS Bearer Admin API (`PUT`/`DELETE /admin/workers/{vpc_ip}`), and `factory-horde-egress.service`.
   - `runner/gateway.py` (new): Standalone `LeaseStore` (`InferenceLease` keyed by `vpc_ip`), HTTPS `:8444` listener + `:8443` Admin API on the Credential Gateway Linode, zero disk cache, zero registry code, mirroring existing `Caddyfile` / `openrouter.Caddyfile` / `api-key.Caddyfile` / `stocks/pixabay.Caddyfile` rules, enforcing `max_requests` (`429`) and hard `expires_at` (`403`), unbuffered SSE streaming, and `factory-horde-gateway.service`.
   - `runner/linode_pool.py` (new): ~350-line stdlib pool manager attaching workers to `LINODE_VPC_ID`/`LINODE_SUBNET_ID` + `LINODE_FIREWALL_ID`, tracking `vm.vpc_ip`, holding both `EgressAdminClient` and `GatewayAdminClient`, toggling `allow_ghcr_pull` strictly during image pull, enforcing **revoke-before-destroy** (`DELETE /admin/workers/{vpc_ip}` confirmed on **both** gateways before `DELETE /v4/linode/instances/{id}`), and running the idle/orphan reaper.
-  - `runner/sandbox.py` (`RuntimeBackend`, `LocalDockerBackend`, `LinodeSshBackend`): execute hardened `runc` over plain `ssh :22` (VPC); run stateless keyless HTTP→HTTPS relay (`inference-proxy:8080` at `.2` forwarding to `https://<CREDENTIAL_GATEWAY_VPC_HOST>:8444` verifying `/etc/factory-horde/gateway-ca.crt`) and `registry-proxy:8080` relay at `.3` for `packages-only` builds; enforce least-privilege leasing per job type.
+  - `runner/sandbox.py` (`RuntimeBackend`, `LocalDockerBackend`, `LinodeSshBackend`): execute hardened `runc` over `ssh :22` (VPC); run stateless keyless HTTP→HTTPS relay (`inference-proxy:8080` at `.2` forwarding to `https://<CREDENTIAL_GATEWAY_VPC_HOST>:8444` verifying `/etc/factory-horde/gateway-ca.crt`) and `registry-proxy:8080` relay at `.3` for `packages-only` builds; enforce least-privilege leasing per job type.
   - `runner/app.py`, `runner/settings.py`, `runner/builds.py`, `runner/conversations.py`: keep `RUNNER_DATA`, conversation state, build status, and `artifact.zip` strictly on Trusted Linodes; bind a warm VPC Linode to `conversation_id` across turns, sync `/state` after every turn, call `DELETE /admin/workers/{vm.vpc_ip}` on the Credential Gateway after every turn (Egress Proxy stays `403`), claim a **fresh** VM on paid build start, and revoke-on-both-before-destroy idle/finished VMs.
   - `facilitator/docs/factory-protocol.md`: document the Linode VPC worker pool, separate Credential Gateway and Egress Proxy Linodes, and optional `FACTORY_RUNNER_TOKEN`.
 - **Done when:** On Refinery, an interactive multi-turn interview completes on a single conversation VM (`<1s` Turn 1 claim, `~0.5s` Turns 2..N, Credential Gateway lease revoked between turns returning `403`, Egress Proxy always `403`, VM deleted after 15 min idle with revoke confirmed on both gateways first), a static build and a full-stack build (emitting `/output/Dockerfile`, using Postgres + Redis + Tier 1 `:8080`) each run on a **fresh** throwaway VM deleted afterward, `PUT /npm/…` returns `405`, and zero real keys exist on any worker or Egress Proxy Linode.
@@ -397,7 +397,7 @@ Implementation can begin immediately — see [`IMPLEMENTATION_PLAN.md`](./IMPLEM
 ### Phase 2 — Validator `executor-bridge` + Dedicated Validator Credential Gateway (`$5/mo`) & Pool
 - **Infra:** Provision a dedicated Validator **Credential Gateway Linode** (`$5/mo`, separate OpenRouter key) and VPC pool tags `fh-role=validator` (reusing the key-less Egress Proxy Linode or deploying a dedicated one for mainnet).
 - **Files touched:**
-  - `executor/executor.py`: add thin, Docker-less `executor-bridge` mode keeping **`spec/file-protocol.md` v1 untouched** on the validator host (`control/requests/`, `control/stops/`, `control/statuses/`, `control/runners/`), driving `PUT`/`DELETE /admin/workers/{vm.vpc_ip}` on both gateways and plain `ssh :22` over VPC to validator workers.
+  - `executor/executor.py`: add thin, Docker-less `executor-bridge` mode keeping **`spec/file-protocol.md` v1 untouched** on the validator host (`control/requests/`, `control/stops/`, `control/statuses/`, `control/runners/`), driving `PUT`/`DELETE /admin/workers/{vm.vpc_ip}` on both gateways and `ssh :22` over VPC to validator workers.
   - **Fix `ApplicationRunner.install()`:** replace `docker network disconnect none` / `connect registry_network` hot-swapping with the **separate short-lived install container** mounting `/app/.deps` (verified in Experiment 1).
   - **Keep `factory-horde-judge` on the Trusted Linode:** only `ApplicationRunner` runs on a throwaway worker Linode; `report.json` and `evaluation.json` never touch untrusted machines.
   - `envs/deployed/docker-compose.yml`: remove local `inference-proxy` and `registry-proxy` for foreign workloads; validator host accepts **zero inbound connections** from workers (`factory-horde-judge` calls the validator's Credential Gateway `:8444` or its own local key).

@@ -21,11 +21,7 @@
   "runtime_findings": [
     {
       "id": "docker_28_isolated_bridge_dot1_icc",
-      "summary": "On Docker 28.5.1 with bridge-nf-call-iptables=1, creating an --internal gateway_mode_ipv4=isolated network without explicit --subnet/--gateway assigns .1 to the first container and TCP between containers to .1 times out for both runc and runsc (ARP resolves). Passing an explicit --subnet/--gateway fixes it by assigning .2+ to containers."
-    },
-    {
-      "id": "gvisor_docker_embedded_dns_127_0_0_11",
-      "summary": "Under runsc (release-20261214.0), Docker embedded DNS (127.0.0.11) returns EAI_AGAIN on isolated user-defined bridge networks; injecting --add-host egress-proxy:<proxy_ip> resolves the proxy deterministically."
+      "summary": "On Docker 28.5.1 with bridge-nf-call-iptables=1, creating an --internal gateway_mode_ipv4=isolated network without explicit --subnet/--gateway assigns .1 to the first container and TCP between containers to .1 times out (ARP resolves). Passing an explicit --subnet/--gateway fixes it by assigning .2+ to containers."
     }
   ],
   "isolation_check": {

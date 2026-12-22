@@ -32,8 +32,6 @@ def run_labels(run_id: str) -> list[str]:
 
 def runtime_args(runtime: str) -> list[str]:
     """Return Docker CLI flags selecting the OCI runtime."""
-    if runtime == "runc":
-        return ["--runtime", "runc"]
     return ["--runtime", runtime]
 
 
@@ -184,13 +182,11 @@ def detect_runtime_available(runtime: str) -> dict[str, Any]:
     if info is None:
         return {
             "available": False,
-            "configured_runtimes": sorted(runtimes.keys()),
             "reason": f"runtime '{runtime}' not registered in Docker daemon",
         }
     return {
         "available": True,
         "path": info.get("path"),
-        "configured_runtimes": sorted(runtimes.keys()),
     }
 
 
@@ -237,14 +233,6 @@ def host_metadata() -> dict[str, Any]:
                 k, v = line.split("=", 1)
                 os_release[k] = v.strip().strip('"')
 
-    daemon_cfg = None
-    daemon_path = Path("/etc/docker/daemon.json")
-    if daemon_path.exists():
-        try:
-            daemon_cfg = json.loads(daemon_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            daemon_cfg = None
-
     return {
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "hostname": platform.node(),
@@ -254,15 +242,11 @@ def host_metadata() -> dict[str, Any]:
         "architecture": platform.machine(),
         "cpu_count": ncpu or os.cpu_count(),
         "memory_total_bytes": mem_total,
-        "kvm_present": Path("/dev/kvm").exists(),
         "docker_version": docker_version,
         "docker_storage_driver": storage_driver,
         "docker_cgroup_version": cgroup_version,
         "docker_cgroup_driver": cgroup_driver,
-        "docker_daemon_json": daemon_cfg,
         "runc_version": _read_cmd_first_line(["runc", "--version"]),
-        "runsc_version": _read_cmd_first_line(["runsc", "--version"]),
-        "kata_runtime_version": _read_cmd_first_line(["kata-runtime", "--version"]),
         "uid": os.getuid(),
         "gid": os.getgid(),
     }

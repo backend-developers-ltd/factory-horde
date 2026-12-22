@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Experiment 1: Multi-runtime compatibility and performance matrix.
+"""Experiment 1: Compatibility and performance of hardened containers under `runc`.
 
-Reusable across runc, runsc (gVisor), or any configured Docker OCI runtime.
 Standard library only.
 """
 
@@ -978,8 +977,8 @@ def _run_concurrent_multi_factory(runtime: str, run_id: str, count: int = 4) -> 
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="FactoryHorde multi-runtime isolation benchmark matrix")
-    parser.add_argument("--runtimes", default="runc,runsc", help="Comma-separated Docker runtime names")
+    parser = argparse.ArgumentParser(description="FactoryHorde container compatibility and performance checks")
+    parser.add_argument("--runtimes", default="runc", help="Comma-separated Docker runtime names")
     parser.add_argument("--iterations", type=int, default=5, help="Iterations per cold-start workload")
     parser.add_argument(
         "--output",

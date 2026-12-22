@@ -11,7 +11,7 @@ All six decisions from `PLAN.md` are frozen for this plan across **4 distinct si
 
 1. **Single-tenant throwaway Linodes + small warm pool** — 1 disposable Linode per active conversation, build, validator factory run, or judge app sandbox inside an isolated Linode VPC. *(Trigger: >20–30 concurrent idle free chats or >1,500–2,000 chats/mo → add denser interview `RuntimeBackend` in `runner/sandbox.py`.)*
 2. **Separate dedicated Credential Gateway Linode (`$5/mo`) & Egress Proxy Linode (`$5–$12/mo`) outside Trusted Linodes** — Credential Gateway holds API keys only (stateless, zero disk cache, zero registry code; separate Linode per role in production, `2 × $5 = $10/mo`). Egress Proxy holds **zero API keys** and serves `:8080` Tier 1 Read-Only Package Registry Proxy (disk cache) + `:3128` host-only GHCR pull proxy. *(Trigger: high inference or package throughput → scale either Linode independently.)*
-3. **Linode VPC + Source-IP authentication (`PUT`/`DELETE /admin/workers/{vpc_ip}`) + plain `ssh :22` control** — zero inbound connections from workers to Trusted Linodes; least-privilege leasing per gateway; mandatory revoke-before-destroy on **both** gateways + hard server-side TTL + strict 1-active-job-per-VM. *(Trigger: packing multiple concurrent jobs onto one shared worker VM → add per-job token authentication in `runner/gateway.py` and the worker relay.)*
+3. **Linode VPC + Source-IP authentication (`PUT`/`DELETE /admin/workers/{vpc_ip}`) + `ssh :22` control** — zero inbound connections from workers to Trusted Linodes; least-privilege leasing per gateway; mandatory revoke-before-destroy on **both** gateways + hard server-side TTL + strict 1-active-job-per-VM. *(Trigger: packing multiple concurrent jobs onto one shared worker VM → add per-job token authentication in `runner/gateway.py` and the worker relay.)*
 4. **Hardened `runc` inside single-tenant throwaway Linodes + external source-IP/phase gating** — native Linux container runtime inside each disposable VM; hard boundaries enforced externally by the Linode hypervisor, Cloud Firewall, Credential Gateway, and Egress Proxy. *(Trigger: second in-VM kernel boundary required → configure alternate OCI runtime on golden worker image and `LinodeSshBackend._command()`.)*
 5. **Trusted `factory-horde-judge` on Trusted Linodes + thin Docker-less `executor-bridge`** — `spec/file-protocol.md` v1 and `validator/src/validator/file_communicator.py` remain untouched; only untrusted factories and `ApplicationRunner` app sandboxes leave the validator host. *(Trigger: operational cleanup → fold `executor-bridge` into `validator/src/validator/file_communicator.py`.)*
 6. **External Tier 1 Read-Only Package Registry Proxy (`:8080`) + host-only GHCR pull proxy (`:3128`)** — defer Tier 2 custom-domain `CONNECT` until a task requires domains outside PyPI/npm. *(Trigger: first task needing custom external HTTPS domains → enable Tier 2 policy `CONNECT` in `runner/egress/`.)*
@@ -81,7 +81,7 @@ flowchart LR
      Environment="NO_PROXY=localhost,127.0.0.1,10.200.0.0/16"
      ```
    - `cloud-init` creates non-root `fhworker` user (in `docker` group) with Control Plane SSH public key only; password auth disabled (`PasswordAuthentication no`).
-   - Capture Linode private image via API (`POST /v4/images`), then boot a fresh instance in `fh-spike-vpc` with `fh-worker-spike-fw` attached. Time **API create → plain VPC SSH `echo ok`**.
+   - Capture Linode private image via API (`POST /v4/images`), then boot a fresh instance in `fh-spike-vpc` with `fh-worker-spike-fw` attached. Time **API create → VPC SSH `echo ok`**.
 
 5. **Test 1 — VPC + Cloud Firewall `DROP` matrix (run inside Worker A):**
    - Expect **timeout/drop** on: `<CRED_GW_VPC_IP>:8443`, `<EGRESS_VPC_IP>:8443`, `<CRED_GW_VPC_IP>:8080`, `<EGRESS_VPC_IP>:8444`, `<WORKER_B_VPC_IP>:22`, `<CP_VPC_IP>:22`, `<CP_VPC_IP>:443`, `1.1.1.1:443`, `8.8.8.8:53` (TCP & UDP), `169.254.169.254:80`, `10.0.0.1:80`, IPv6 `2606:4700:4700::1111:443`, and ICMP ping.
@@ -313,13 +313,13 @@ Required assertions: VPC-only creation (`vm.vpc_ip`), `allow_ghcr_pull` revoked 
 
 ## 6. Milestone 4 (PR 4) — `RuntimeBackend` + `LinodeSshBackend` in `runner/`
 
-**Goal:** Refactor `runner/` behind `RuntimeBackend` so `LocalDockerBackend` keeps 100% of existing offline tests and `test_runner_contract.py` passing, while `LinodeSshBackend` runs every interview turn, static build, and full-stack build on throwaway VPC Linodes via plain `ssh :22` with **least-privilege leasing** across the separate Credential Gateway Linode and Egress Proxy Linode.
+**Goal:** Refactor `runner/` behind `RuntimeBackend` so `LocalDockerBackend` keeps 100% of existing offline tests and `test_runner_contract.py` passing, while `LinodeSshBackend` runs every interview turn, static build, and full-stack build on throwaway VPC Linodes via `ssh :22` with **least-privilege leasing** across the separate Credential Gateway Linode and Egress Proxy Linode.
 
 ### Exact File-by-File Changes
 
 | File | Exact Changes |
 |---|---|
-| `runner/sandbox.py` | Define `RuntimeBackend` protocol (`start`, `stop`, `prepare`, `run`, `name`, `stocks`, `release_conversation`, `bind_conversation_vm`). Move existing Docker+Caddy logic into `LocalDockerBackend` (keep `Sandbox = LocalDockerBackend` alias). Implement `LinodeSshBackend` using plain `ssh :22` over VPC + stateless relays (`inference-proxy:8080` at `.2` → `https://<CREDENTIAL_GATEWAY_VPC_HOST>:8444` verifying `gateway-ca.crt`; `registry-proxy:8080` at `.3` → `http://<EGRESS_PROXY_VPC_HOST>:8080`). |
+| `runner/sandbox.py` | Define `RuntimeBackend` protocol (`start`, `stop`, `prepare`, `run`, `name`, `stocks`, `release_conversation`, `bind_conversation_vm`). Move existing Docker+Caddy logic into `LocalDockerBackend` (keep `Sandbox = LocalDockerBackend` alias). Implement `LinodeSshBackend` using `ssh :22` over VPC + stateless relays (`inference-proxy:8080` at `.2` → `https://<CREDENTIAL_GATEWAY_VPC_HOST>:8444` verifying `gateway-ca.crt`; `registry-proxy:8080` at `.3` → `http://<EGRESS_PROXY_VPC_HOST>:8080`). |
 | `runner/conversations.py` | Pass `conversation_id` to `sandbox.run(...)`. Free interview turns lease **only** `GatewayAdminClient` (`TURN` profile); Egress Proxy stays unleased (`403`). On winning factory change or `forget()`, revoke-both-before-destroy. Sync `/state` back before `_keep_state(...)` and call `gateway_admin.delete_lease(vm.vpc_ip)` in `finally`. |
 | `runner/builds.py` | Pass `build_id=build.id` and `fresh_vm=True`. Map `build.api_key` to `RouteProfile`; call `egress_admin.put_policy(..., allow_tier1_packages=True)` **only** when `build.app_name is not None` (`full_stack_web_app`). Stream `factory.log` live, extract `/output` with validated `tar`, and revoke-both-before-destroy VM in `finally`. |
 | `runner/app.py` | Select `LocalDockerBackend` (`RUNNER_BACKEND=local`) or `LinodeSshBackend` (`RUNNER_BACKEND=linode`), wiring `GatewayAdminClient`, `EgressAdminClient`, and `LinodePool`. |
@@ -347,7 +347,7 @@ Required assertions: VPC-only creation (`vm.vpc_ip`), `allow_ghcr_pull` revoked 
 | `RUNNER_WARM_POOL_SIZE` | `3` | Optional | Clean pre-booted VPC VMs kept `READY`. |
 | `RUNNER_MAX_CONVERSATION_VMS` / `RUNNER_MAX_BUILD_VMS` | `20` / `4` | Optional | Hard caps for conversation & job VMs. |
 | `RUNNER_VM_IDLE_SECONDS` | `900` | Optional | Conversation VM idle reaper timeout (15 min). |
-| `RUNNER_SSH_USER` / `RUNNER_SSH_KEY_PATH` / `RUNNER_SSH_KNOWN_HOSTS` | `fhworker` / `""` / `""` | `linode` | Plain VPC SSH user, CP private key, and host-key pinning path. |
+| `RUNNER_SSH_USER` / `RUNNER_SSH_KEY_PATH` / `RUNNER_SSH_KNOWN_HOSTS` | `fhworker` / `""` / `""` | `linode` | VPC SSH user, CP private key, and host-key pinning path. |
 | `CREDENTIAL_GATEWAY_VPC_HOST` | `""` | `linode` | Credential Gateway Linode VPC IP (`:8444` HTTPS). |
 | `CREDENTIAL_GATEWAY_ADMIN_URL` | `""` | `linode` | Credential Gateway Admin API (`https://<cred_gw_ip>:8443`). |
 | `CREDENTIAL_GATEWAY_ADMIN_TOKEN` | `""` | `linode` | Bearer token for Credential Gateway `PUT`/`DELETE /admin/workers/{vpc_ip}`. |
@@ -387,8 +387,8 @@ uv run --project facilitator pytest facilitator/app/src/facilitator/factory/test
    - On `install`: run `STOP_PROCESSES` → lease **only** `EgressAdminClient` (`allow_tier1_packages=True`; Credential Gateway stays closed `403`!) → run short-lived install container via `http://registry-proxy:8080` relay → remove container and flip `allow_tier1_packages=False` in `finally`.
 2. **Add Docker-less `executor-bridge` mode (`EXECUTOR_MODE=bridge` or `executor/bridge.py`):**
    - Preserves `control/requests/`, `control/stops/`, `control/runners/`, `control/statuses/`, `control/executor/` untouched.
-   - **For `kind == "factory"`:** Claims fresh VPC Linode from `fh-role=validator` pool; pulls image via Egress Proxy `:3128` then revokes `allow_ghcr_pull`; installs `VALIDATOR` lease on the **dedicated Validator Credential Gateway Linode (`$5/mo`)**; runs hardened `runc` over plain `ssh :22` (VPC); downloads `/output` with safe tar validation; confirms `DELETE /admin/workers/{vm.vpc_ip}` on **both** gateways **before** deleting the VM.
-   - **For `kind == "judge"`:** Runs trusted first-party `factory-horde-judge` locally (zero foreign images; `/report/report.json` never touches untrusted hosts; calls validator's Credential Gateway `:8444` or its own local key). Routes `argv`/`install`/`view` over plain VPC SSH to a fresh throwaway worker Linode (`--network none`). Parent terminal publication requires confirmed dual-gateway revocation and VM deletion.
+   - **For `kind == "factory"`:** Claims fresh VPC Linode from `fh-role=validator` pool; pulls image via Egress Proxy `:3128` then revokes `allow_ghcr_pull`; installs `VALIDATOR` lease on the **dedicated Validator Credential Gateway Linode (`$5/mo`)**; runs hardened `runc` over `ssh :22` (VPC); downloads `/output` with safe tar validation; confirms `DELETE /admin/workers/{vm.vpc_ip}` on **both** gateways **before** deleting the VM.
+   - **For `kind == "judge"`:** Runs trusted first-party `factory-horde-judge` locally (zero foreign images; `/report/report.json` never touches untrusted hosts; calls validator's Credential Gateway `:8444` or its own local key). Routes `argv`/`install`/`view` over VPC SSH to a fresh throwaway worker Linode (`--network none`). Parent terminal publication requires confirmed dual-gateway revocation and VM deletion.
    - **Restart reconciliation:** Matches live VPC Linodes tagged `fh-role=validator,fh-owner=<owner>,fh-job-id=<job_id>` against `control/executor/<job_id>.json`.
 
 ### Exact Changes to `envs/deployed/docker-compose.yml` & `installer/`

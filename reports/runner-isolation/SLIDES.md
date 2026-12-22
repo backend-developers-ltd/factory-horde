@@ -126,7 +126,7 @@ Speaker notes:
 +----------------------------------------------+             +--------------------+
                            [ X Idle / Unleased VPC IP -> 403 Forbidden ]
 
-Lifecycle: [1. PUT /admin/workers/{ip}] -> [2. Plain SSH runs factory] -> [3. DELETE /admin/workers/{ip}] -> [4. Revoke both IPs & delete VM]
+Lifecycle: [1. PUT /admin/workers/{ip}] -> [2. SSH runs factory] -> [3. DELETE /admin/workers/{ip}] -> [4. Revoke both IPs & delete VM]
 ```
 
 - Workers hold zero keys or tokens — authenticated by VPC IP.
