@@ -2,6 +2,7 @@ FROM docker.io/library/python@sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a4827
 COPY --chmod=0555 factory.py /usr/local/bin/factory-horde-factory
 COPY main.py library.py site.html /fixture/
 COPY converter /fixture/converter
+COPY webapp /fixture/webapp
 COPY deceptive /fixture/deceptive
 # `adversarial` emits deceptive to-do CLIs and shopping-list sites instead of the working/partial/broken controls.
 ARG FIXTURE_SET=standard

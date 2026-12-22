@@ -5,6 +5,10 @@ on:
   pull_request:
     paths:
       - 'runner/**'
+      # tests/test_contract.py holds the full-stack contract of these against the runner's.
+      - 'executor/executor.py'
+      - 'judge/judge.py'
+      - 'validator/src/validator/records.py'
       - 'validator/pyproject.toml'
       - 'validator/uv.lock'
       - 'ruff.toml'

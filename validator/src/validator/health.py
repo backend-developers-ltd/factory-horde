@@ -8,7 +8,25 @@ from pydantic import Field, model_validator
 from validator.records import NonnegativeInt, Record, UtcTime
 
 type DockerOperation = Literal[
-    "container", "pull", "create", "start", "stop", "kill", "info", "exec", "application", "network", "ps"
+    "container",
+    "pull",
+    "create",
+    "start",
+    "stop",
+    "kill",
+    "info",
+    "exec",
+    "application",
+    "network",
+    "ps",
+    # Web application tasks: image transfer, removal and logs, and the timed build and startup as a whole.
+    "cp",
+    "load",
+    "image",
+    "logs",
+    "rm",
+    "build",
+    "app_start",
 ]
 type Check = Literal[
     "chain", "records", "writable_paths", "executor", "docker", "reconciled", "job_observations", "coordinator"

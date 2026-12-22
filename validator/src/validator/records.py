@@ -44,6 +44,8 @@ type ImageReference = Annotated[
 ]
 type JobKind = Literal["factory", "judge"]
 type JudgeMode = Literal["review", "fixture"]
+# What a task asks for when it is more than files the judge runs itself; the facilitator uses the same codes.
+type AppType = Literal["static_website", "full_stack_web_app"]
 type JudgeModel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$")]
 type Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 # Category names reported by a judge: lowercase words joined by hyphens, such as task-requirements or visual-v1.
@@ -131,6 +133,7 @@ class FrozenTask(Record):
     filename: str
     specification: Annotated[str, Field(min_length=1)]
     evaluation: EvaluationPolicy
+    app_type: AppType | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @property
     def specification_sha256(self) -> str:
@@ -232,6 +235,8 @@ class InputManifest(Record):
     factory_job_id: UUID4
     judge_job_id: UUID4
     specification_sha256: Sha256
+    # Tells the factory what to deliver, and the executor and judge how to run it.
+    app_type: AppType | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class JobIdentity(Record):

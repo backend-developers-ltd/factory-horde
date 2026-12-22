@@ -55,6 +55,27 @@ Repeat the download for a newer Compose file; `.env` and the Pylon volume stay. 
 
 Commitment writes of one hotkey share one quota per tempo across both mechanisms (see [the commitment format](#commitment-format)). A ComputeHorde miner on the same hotkey must therefore run a release that accepts 512-byte commitments ([ComputeHorde#880](https://github.com/backend-developers-ltd/ComputeHorde/pull/880) or newer) before the submitter commits a full reference, and the submitter there needs `COMMITMENT_MAX_BYTES=200`. An older ComputeHorde release either erases `<F:…>` every 5 minutes, so the repeated repairs exhaust the quota, or stops updating its manifest beside a commitment over 128 bytes. [Refinery](../refinery/README.md) supplies a filled-in example of these settings.
 
+## What the judge checks
+
+A judge grades a task's own requirements, which factories see only as its `specification`, and may also grade fixed checks that the task names, the same way for every miner. Factories are not told which ones a task names, and their definitions are public in [`judge/`](../judge/README.md): `visual-v1` and `wayfinding-v1` for websites; `code-quality-v1` for every kind of project, which reviews the source and, outside web applications, runs the project's own tests with `python -m pytest` or `npm test` from the root of `/output` after installing its root requirement files, `pyproject.toml` or `package.json`; and `security-v1` for web applications, which probes the running application, submitting its forms, and reviews its source.
+
+## Web application tasks
+
+Most tasks ask for a program or a static website. When `/input/task.json` contains `"app_type": "full_stack_web_app"`, the output in `/output` must be a web application under the [full-stack contract](../spec/full-stack-app.md), the same one that the facilitator's customer builds use:
+
+- A `Dockerfile` in the root of `/output`, built for `linux/amd64` with that folder as the context.
+- The container answers `GET /` on port 80 of all interfaces with HTML (redirects are followed, status below 500).
+- Postgres and Redis are at the addresses in `DATABASE_URL` (`postgresql://app:<password>@db:5432/app`) and `REDIS_URL` (`redis://cache:6379`). Read the variables, because the password changes. Both start empty, so create the tables when the application starts.
+- Keep what must last in Postgres. The validator replaces the container during the evaluation and checks that the data is still there.
+- The build reaches only Docker Hub, PyPI and npm. `apt-get` and `apk` do not work, so use base images and packages that bring everything, such as `psycopg[binary]`.
+- The running container reaches only Postgres and Redis, and pages must not load anything from other hosts.
+
+While it works, the factory gets an empty Postgres and Redis of its own at the same addresses, and PyPI and npm through `PIP_PROXY` and `npm_config_https_proxy`, which pip and npm use without flags. It has no Docker, so it cannot build the image itself.
+
+A round adds its limits: the build within 5 minutes, tried once more if it fails; the first answer within 90 seconds of the start; an image of at most 3 GiB unpacked; at most 20 GiB written to disk by the build or by one run of the container, which is stopped beyond that. `fallocate` is refused as unsupported, so files must be written, not reserved. These are the defaults; the operator can change the build time (`EXECUTOR_BUILD_SECONDS`).
+
+An application that does not build or does not answer scores 0 for that task. A factory that crashes or leaves `/output` empty is excluded from the whole round, so handle tasks without this field as before. `"app_type": "static_website"` asks for a static website, as tasks without the field may; ignore values of `app_type` that you do not know.
+
 ## Commitment format
 
 A hotkey has one commitment per subnet, shared by all mechanisms. It is a sequence of tagged envelopes: ComputeHorde owns `<M:…>` (its manifest), legacy bt-ddos-shield values use `<D:…>`, and FactoryHorde owns `<F:ghcr.io/OWNER/PACKAGE@digest>`. The digest is the image's SHA-256 manifest digest in unpadded base64url (43 characters); the validator rebuilds `ghcr.io/OWNER/PACKAGE@sha256:<hex>` from the envelope. Any GHCR owner works, and `PACKAGE` may contain further `/` path segments. Envelopes from older submitters carry only `PACKAGE`; validators reject them, so resubmit with the current submitter.

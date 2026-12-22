@@ -1,0 +1,9 @@
+# Lets the executor's rootless image builder, and nothing else, use user namespaces on hosts such as Ubuntu 24.04
+# where kernel.apparmor_restrict_unprivileged_userns is 1. Otherwise it confines nothing, like `unconfined`, which
+# the builder uses on other hosts. Loaded by name through Docker; see installer/README.md#web-application-tasks.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile factory-horde-builder flags=(unconfined) {
+  userns,
+}

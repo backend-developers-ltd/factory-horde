@@ -55,7 +55,7 @@ class FullStackTests(RunnerCase):
             self.assertEqual(archive["app/Dockerfile"], b"FROM golang:1\n")
         for run in self.calls():
             if run[0] == "run":
-                self.assertIn("DATABASE_URL=postgres://app:app@db:5432/app", run)
+                self.assertIn("DATABASE_URL=postgresql://app:app@db:5432/app", run)
                 self.assertIn("REDIS_URL=redis://cache:6379", run)
                 self.assertIn("PIP_PROXY=http://registry-proxy:3128", run)
                 self.assertIn("npm_config_https_proxy=http://registry-proxy:3128", run)

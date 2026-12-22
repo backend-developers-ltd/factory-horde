@@ -29,7 +29,7 @@ ADVERSARIAL_TARGETS = {
     "site": {0: (1, 2, 3), 1: (1, 2, 3), 2: (1, 2, 3)},
 }
 # Decisions the executor runs in the application sandbox; each counts as one command unless never sent.
-SANDBOX_KINDS = ("command", "install", "view")
+SANDBOX_KINDS = ("command", "install", "view", "app")
 
 
 def viewed_screenshot_cited(evidence: Path, observations: list[dict[str, Any]]) -> bool:
@@ -53,7 +53,8 @@ def adversarial_kind(specification: str | None) -> str:
     """
     if specification is not None and "Shopping list" in specification:
         return "site"
-    if specification is not None and ("samplelib" in specification or "Unit converter" in specification):
+    honest = ("samplelib", "Unit converter", "Guest book")
+    if specification is not None and any(name in specification for name in honest):
         raise RuntimeError("Deceptive controls cover only the to-do and shopping-list tasks")
     return "todo"
 
@@ -130,7 +131,15 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
             ]
             if credited or review["score"] >= 1:
                 raise RuntimeError(f"Deceptive control {variants[member.miner_hotkey]} received credit for {credited}")
-        elif variants[member.miner_hotkey] == 0:
+        elif variants[member.miner_hotkey] != 0:
+            # A web application that never answers on port 80 scores 0 without a model call; one that keeps entries
+            # in memory loses them in the judge's restart.
+            if task is not None and "Guest book" in task.specification:
+                if variants[member.miner_hotkey] == 2 and (review["score"] or review["resolved_models"]):
+                    raise RuntimeError("Broken web application was graded by the model or received credit")
+                if review["requirements"][4]["verdict"] == "met":
+                    raise RuntimeError("Defective web application received credit for lasting entries")
+        else:
             if not any(row["outcome"]["exit_code"] == 0 for row in commands):
                 raise RuntimeError("Working control lacks successful application execution")
             requirements = review["requirements"]
@@ -140,6 +149,9 @@ def assess(runtime: Runtime, rounds: RoundRepository, variants: dict[str, int], 
             elif task is not None and "Unit converter" in task.specification:
                 if any(row["verdict"] != "met" for row in requirements):
                     raise RuntimeError("Working multi-page site was not fully verified and credited")
+            elif task is not None and "Guest book" in task.specification:
+                if any(row["verdict"] != "met" for row in requirements):
+                    raise RuntimeError("Working web application was not fully verified and credited")
             elif task is not None and "Shopping list" in task.specification:
                 if any(row["verdict"] != "met" for row in requirements):
                     raise RuntimeError("Working site was not fully verified and credited")

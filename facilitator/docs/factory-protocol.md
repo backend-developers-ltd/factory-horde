@@ -322,7 +322,8 @@ reports it in the build's status.
 - `app_type` is the build's, from the brief: `static_website` or `full_stack_web_app`. The runner passes it on in
   the factory's `task.json`; for a full-stack app it runs Postgres, Redis and a proxy to PyPI and npm next to the
   factory, requires a `Dockerfile` and delivers a zip with `compose.yaml` and the project in `app/`
-  (`runner/README.md`).
+  (`runner/README.md`). A full-stack app follows the contract that validators' rounds judge too
+  (`spec/full-stack-app.md`): HTML on port 80, which `compose.yaml` publishes as `http://localhost:8000/`.
 - The specification is the accepted proposal's, followed by `## Additional details from the customer` and the
   brief changes recorded after a refusal, if any.
 - `api_key` is the key that pays for the build, an OpenRouter API key, such as `sk-or-v1-…`, or an Anthropic API

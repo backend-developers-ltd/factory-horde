@@ -14,19 +14,24 @@ COPY --from=claude /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/n
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 # Headless Chromium and Python Playwright let the judge exercise and screenshot websites in the application
 # sandbox. Playwright launches Chromium without its own sandbox; the networkless container is the boundary.
+# pytest runs a project's own Python tests for code-quality-v1.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libatomic1 \
-    && pip install --no-cache-dir --root-user-action=ignore playwright==1.65.3 \
+    && pip install --no-cache-dir --root-user-action=ignore playwright==1.65.3 pytest==9.1.1 \
     && python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=claude /opt/axe/node_modules/axe-core/axe.min.js /usr/local/share/factory-horde/axe.min.js
 COPY skills /usr/local/bin/skills
 COPY visual /usr/local/bin/visual
 COPY wayfinding /usr/local/bin/wayfinding
-# The fixed website audits of visual-v1 and wayfinding-v1 run in the application sandbox, which is this image.
+COPY code-quality /usr/local/bin/code-quality
+COPY security /usr/local/bin/security
+# The fixed website audits of visual-v1 and wayfinding-v1 and the probe of security-v1 run in the application
+# sandbox, which is this image.
 COPY --chmod=0555 site_audit.py /usr/local/bin/site-audit
 COPY --chmod=0555 wayfinding_audit.py /usr/local/bin/wayfinding-audit
+COPY --chmod=0555 security_probe.py /usr/local/bin/security-probe
 COPY --chmod=0555 judge.py /usr/local/bin/factory-horde-judge
 # The root filesystem is read-only at run time; /tmp is the only writable scratch space.
 ENV HOME=/tmp/home \

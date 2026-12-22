@@ -16,7 +16,7 @@ from typing import cast
 import pytest
 from testpath import MockCommand
 
-from . import judge, wayfinding_audit
+from . import judge, security_probe, wayfinding_audit
 from .judge import ReviewError, RunnerChannel, Screenshot, call_model, evaluate
 
 FIXTURES = Path(__file__).resolve().parents[1] / "spec/fixtures/protocol-v1"
@@ -1288,7 +1288,7 @@ def audit_runner(
             data = f"PNG of {command['id']}".encode()
             publish_image(channel, hashlib.sha256(data).hexdigest(), data)
             return screenshot_capture(command["id"], data)
-        if command.get("argv") == judge.AUDIT_ARGV:
+        if cast(list[str], command.get("argv"))[: len(judge.AUDIT_ARGV)] == judge.AUDIT_ARGV:
             return {**capture(command["id"]), "exit_code": exit_code, "stdout": json.dumps(audit)}
         return capture(command["id"])
 
@@ -2187,3 +2187,602 @@ def test_shared_site_check_note_appears_once_when_both_checks_enabled(directorie
     assert seen_instructions
     assert judge.VISUAL_NOTE in seen_instructions[0] and judge.WAYFINDING_NOTE in seen_instructions[0]
     assert seen_instructions[0].count(judge.SITE_CHECK_NOTE) == 1
+
+
+WEB_TASK = ["Saves a booking", "Other users see it"]
+RUNNING: dict[str, object] = {
+    "stdout": "GET / answered with status 200",
+    "app": {"action": "start", "state": "running"},
+}
+
+
+def web_app_policy(directories: Directories, **extra: object) -> None:
+    """Freeze a web application task."""
+    shutil.copy(FIXTURES / "input-manifest-web-app.json", directories[0] / "task.json")
+    (directories[1] / "Dockerfile").write_text("FROM scratch\n")
+    policy(directories[0], WEB_TASK, extra=extra)
+
+
+def web_app_runner(directories: Directories, *starts: dict[str, object]) -> FakeRunner:
+    """Answer the application's start, restart and logs with the given outcomes, and the audit as rendered."""
+    audits = audit_runner(directories, {**RENDERED, "site": judge.WEB_APP_URL})
+    answers_left = list(starts)
+
+    def run(command: dict[str, object]) -> dict[str, object]:
+        if "app" in command:
+            return {**capture(command["id"]), **answers_left.pop(0)}
+        return audits.respond(command)
+
+    return FakeRunner(audits.path, run)
+
+
+def app(action: str) -> dict[str, object]:
+    return decision("app", argv=[action])
+
+
+def both(verdict: str, *steps: str) -> dict[str, object]:
+    return decision(
+        "finish",
+        requirements=[{**HOURS, "id": i, "verdict": verdict, "check_ids": list(steps)} for i in (1, 2)],
+    )
+
+
+def test_web_application_is_started_before_the_agent_tests_it(directories: Directories) -> None:
+    web_app_policy(directories)
+    restarted = {**RUNNING, "app": {"action": "restart", "state": "running"}}
+    sandbox = web_app_runner(directories, RUNNING, restarted)
+    model = FakeModel(decision(), app("restart"), decision(), both("met", "step-2", "step-4"))
+    assert run_judge(directories, model, sandbox) == 0
+    sent = [request for request, _ in sandbox.requests]
+    assert sent[0] == {"id": "step-1", "app": "start", "observation": "Build the web application and run it"}
+    assert sent[2]["app"] == "restart" and [index for _, index in sandbox.requests] == [1, 2, 3, 4]
+    assert load(directories[2] / "report.json")["score"] == 1.0
+    instructions, data = model.calls[0]
+    assert judge.WEB_APP_RULES in instructions and judge.PROJECT_RULES not in instructions
+    assert judge.SITE_CHECK_NOTE in instructions and "# Web application evaluation" in instructions
+    assert "# Static website evaluation" not in instructions and "GET / answered with status 200" in data
+    schema = cast(dict[str, dict[str, dict[str, object]]], model.schemas[0])
+    assert schema["properties"]["kind"]["enum"] == ["command", "app", "view", "evidence", "finish"]
+
+
+def test_other_projects_keep_their_rules_and_actions(directories: Directories) -> None:
+    model = FakeModel(decision(), reply("met"))
+    assert run_judge(directories, model) == 0
+    instructions, _ = model.calls[0]
+    assert judge.PROJECT_RULES in instructions and judge.WEB_APP_RULES not in instructions
+    assert "# Web application evaluation" not in instructions and "{project_rules}" not in instructions
+    # The model call's own default, STEP_SCHEMA.
+    assert model.schemas[0] is None
+
+
+def test_visual_check_audits_the_running_web_application(directories: Directories) -> None:
+    web_app_policy(directories, check_weight=CHECKED)
+    sandbox = web_app_runner(directories, RUNNING)
+    model = FakeModel(*[answers() for _ in range(5)], decision(), both("met", "step-6"))
+    assert run_judge(directories, model, sandbox) == 0
+    assert sandbox.requests[1][0]["argv"] == [*judge.AUDIT_ARGV, "http://localhost/"]
+    assert [shot.step for shot in model.screenshots[0]] == ["step-3", "step-4", "step-5"]
+    assert verdicts(directories) == ["met"] * 6
+    assert judge.WEB_APP_VISUAL_NOTE in model.calls[5][0] and judge.VISUAL_NOTE not in model.calls[5][0]
+
+
+@pytest.mark.parametrize("state", ["build_failed", "not_answering"])
+def test_web_application_that_does_not_run_scores_zero_without_a_model_call(
+    directories: Directories, state: str
+) -> None:
+    web_app_policy(directories, check_weight=CHECKED)
+    log = "The build failed\n" + "noise\n" * 2000 + "error: no matching package\n"
+    failed: dict[str, object] = {"exit_code": 1, "stdout": log, "app": {"action": "start", "state": state}}
+    model = FakeModel()
+    assert run_judge(directories, model, web_app_runner(directories, failed)) == 0
+    report = load(directories[2] / "report.json")
+    assert report["score"] == 0.0 and report["failure"] is None
+    assert report["categories"] == {"task-requirements": 0.0, "visual-v1": 0.0}
+    assert verdicts(directories) == ["unmet"] * 6 and model.calls == []
+    reasons = {
+        item["reason"] for item in cast(list[dict[str, str]], load(directories[2] / "review.json")["requirements"])
+    }
+    (reason,) = reasons
+    assert reason.startswith("The web application did not run. The build failed\n")
+    assert reason.endswith("error: no matching package") and len(reason) <= judge.REASON_LIMIT
+    # A judge that stopped between its review and its report reaches the same result.
+    (directories[2] / "report.json").unlink()
+    assert run_judge(directories, model, web_app_runner(directories)) == 0
+    assert load(directories[2] / "report.json") == report
+
+
+def test_interrupted_web_application_review_is_concluded_from_the_retained_start(directories: Directories) -> None:
+    web_app_policy(directories)
+    failed: dict[str, object] = {
+        "exit_code": 1,
+        "stdout": "No HTML",
+        "app": {"action": "start", "state": "not_answering"},
+    }
+    assert run_judge(directories, FakeModel(), web_app_runner(directories, failed)) == 0
+    for name in ("report.json", "review.json", "execution.json"):
+        (directories[2] / name).unlink()
+    sandbox = web_app_runner(directories)
+    assert run_judge(directories, FakeModel(), sandbox) == 0
+    assert sandbox.requests == [] and load(directories[2] / "report.json")["score"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        ({"failure": "The package registries did not answer the image builder"}, "registries did not answer"),
+        (
+            {"timed_out": True, "budget_exhausted": True, "app": {"action": "start", "state": "unknown"}},
+            "sandbox budget ended before the web application ran",
+        ),
+        ({"app": {"action": "start", "state": "broken"}}, "Invalid web application capture"),
+        ({}, "Reply has no structured review"),
+    ],
+    ids=["host", "budget", "state", "no-state"],
+)
+def test_web_application_not_run_for_the_judges_own_reasons_is_unavailable(
+    directories: Directories, outcome: dict[str, object], reason: str
+) -> None:
+    web_app_policy(directories)
+    channel = directories[2].parent / "runner"
+    channel.mkdir()
+    request: dict[str, object] = {"id": "step-1", "app": "start", "observation": "Build the web application and run it"}
+    result = outcome if "failure" in outcome else {**capture("step-1"), **outcome}
+    (channel / "1.response.json").write_text(json.dumps({"command": request, "result": result}))
+    assert run_judge(directories, FakeModel(), RunnerChannel(channel)) == 75
+    failure = str(load(directories[2] / "report.json")["failure"])
+    assert failure.startswith("Review unavailable: ") and reason in failure
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        app("start"),
+        app("stop"),
+        decision("install", argv=["pypi", "requirements.txt"]),
+        decision("reject", purpose="cannot run"),
+    ],
+    ids=["start", "stop", "install", "reject"],
+)
+def test_web_application_decisions_are_asked_again(directories: Directories, refused: dict[str, object]) -> None:
+    web_app_policy(directories)
+    sandbox = web_app_runner(directories, RUNNING)
+    model = FakeModel(refused, decision(), both("unmet", "step-2"))
+    assert run_judge(directories, model, sandbox) == 0
+    assert len(sandbox.requests) == 2 and load(directories[2] / "report.json")["score"] == 0.0
+
+
+def test_app_action_is_only_for_web_applications(directories: Directories) -> None:
+    assert run_judge(directories, FakeModel(*[app("restart")] * judge.MODEL_ATTEMPTS)) == 75
+
+
+def test_unsafe_web_application_project_stays_an_invalid_submission(directories: Directories) -> None:
+    web_app_policy(directories)
+    (directories[1] / "link").symlink_to("/etc/passwd")
+    sandbox = web_app_runner(directories)
+    assert run_judge(directories, FakeModel(), sandbox) == 1
+    assert sandbox.requests == []
+    assert str(load(directories[2] / "report.json")["failure"]).startswith("Invalid submission: ")
+
+
+def test_unknown_app_type_in_the_manifest_is_refused(directories: Directories) -> None:
+    manifest = load(directories[0] / "task.json")
+    (directories[0] / "task.json").write_text(json.dumps({**manifest, "app_type": "mobile_app"}))
+    with pytest.raises(ValueError, match="manifest"):
+        judge.manifest_identity(directories[0])
+
+
+def test_validate_task_cli_knows_web_applications(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "task.json"
+    task: dict[str, object] = {
+        "specification": "Build a booking app.",
+        "requirements": ["Saves"],
+        "check_weight": CHECKED,
+    }
+
+    def validate(**fields: object) -> int:
+        path.write_text(json.dumps({**task, **fields}))
+        return judge.main(["--validate-task", str(path)])
+
+    assert validate(app_type=judge.WEB_APP) == 0
+    assert validate(app_type="static_website") == 0
+    assert validate(app_type="mobile_app") == 1 and "app_type" in capsys.readouterr().err
+    goal = {"id": "hours", "goal": "Find the hours.", "expected_fact": "9 to 5", "topic_terms": ["hours"]}
+    goals: dict[str, object] = {"check_weight": {"wayfinding-v1": 1}, "wayfinding_goals": [goal]}
+    assert validate(**goals) == 0
+    assert validate(app_type=judge.WEB_APP, **goals) == 1 and "static websites" in capsys.readouterr().err
+
+
+QUALITY_QUESTIONS = [question["id"] for question in judge.review_questions(judge.QUALITY)]
+SECURITY_QUESTIONS = [question["id"] for question in judge.review_questions(judge.SECURITY)]
+QUALITY_NAMES = [cast(str, category["name"]) for category in judge.check_categories(judge.QUALITY)]
+SECURITY_NAMES = [cast(str, category["name"]) for category in judge.check_categories(judge.SECURITY)]
+PYTEST_RUN = judge.test_run_argv(judge.PYTEST)
+NPM_RUN = judge.test_run_argv(judge.NPM_TEST)
+
+
+def quality_answers(*no: str) -> dict[str, object]:
+    return answers(*no, ids=QUALITY_QUESTIONS)
+
+
+def security_answers(*no: str) -> dict[str, object]:
+    return answers(*no, ids=SECURITY_QUESTIONS)
+
+
+def quality_runner(directories: Directories, **outcomes: dict[str, object]) -> FakeRunner:
+    """Answer the fixed test runs and installs with the outcomes given by kind, pytest, npm or install."""
+
+    def run(command: dict[str, object]) -> dict[str, object]:
+        argv = command.get("argv")
+        kind = (
+            "install" if "install" in command else "pytest" if argv == PYTEST_RUN else "npm" if argv == NPM_RUN else ""
+        )
+        return {**capture(command["id"]), **outcomes.get(kind, {})}
+
+    return runner(directories, run)
+
+
+def quality_policy(directories: Directories, *written: str) -> None:
+    """Freeze a task of the fixture's CLI project with the code-quality-v1 check and give the project tests."""
+    policy(directories[0], list(written) or ["Greets"], extra={"check_weight": {"code-quality-v1": 2}})
+    (directories[1] / "test_main.py").write_text("def test_greets():\n    assert True\n")
+    (directories[1] / "requirements.txt").write_text("requests==2.32.3\n")
+
+
+def test_reviewed_definitions_name_the_findings_of_their_routines() -> None:
+    assert judge.review_findings(judge.SECURITY) == set(security_probe.PROBE_FINDINGS)
+    assert judge.review_findings(judge.QUALITY) == {"no_tests", "tests_failed"}
+    for check in judge.REVIEWED:
+        definition = judge.check_definition(check)
+        assert definition["check"] == check and definition["samples"] == 3
+        ids = [
+            cast(str, entry["id"])
+            for category in judge.check_categories(check)
+            for key in ("gates", "caps", "rules", "questions")
+            for entry in judge.entries(category, key)
+        ]
+        assert len(ids) == len(set(ids))
+        # Every criterion is decided by at least one rule or question.
+        assert all(judge.entries(c, "rules") or judge.entries(c, "questions") for c in judge.check_categories(check))
+    assert QUALITY_NAMES == ["structure", "readability", "robustness", "setup", "tests"]
+    assert SECURITY_NAMES == ["headers", "exposure", "injection", "authentication", "authorization"]
+
+
+def test_validate_task_cli_knows_the_reviewed_checks(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "task.json"
+
+    def validate(**fields: object) -> int:
+        path.write_text(json.dumps({"specification": "Build it.", "requirements": ["Saves"], **fields}))
+        return judge.main(["--validate-task", str(path)])
+
+    assert validate(check_weight={"code-quality-v1": 1}) == 0
+    assert json.loads(capsys.readouterr().out)["criteria"] == 1 + len(QUALITY_NAMES)
+    assert validate(app_type=judge.WEB_APP, check_weight={"security-v1": 2, "code-quality-v1": 1}) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["criteria"] == 1 + len(QUALITY_NAMES) + len(SECURITY_NAMES)
+    assert out["categories"] == {"task-requirements": 1, "code-quality-v1": 1, "security-v1": 2}
+    assert validate(check_weight={"security-v1": 1}) == 1 and "web applications" in capsys.readouterr().err
+    assert validate(app_type="static_website", check_weight={"security-v1": 1}) == 1
+
+
+def test_source_review_shows_text_files_and_names_the_rest(tmp_path: Path) -> None:
+    files: dict[str, bytes] = {
+        "app.py": b"print('hi')\n",
+        "big.py": b"x" * 60_001,
+        "image.png": b"\x89PNG\r\n\x1a\n\0",
+        "node_modules/a/index.js": b"a",
+        "node_modules/b/index.js": b"b",
+        "package-lock.json": b"{}",
+        "static/app.min.js": b"x",
+        "web/views.py": b"def view():\n    pass\n",
+    }
+    for name, data in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+    listing, shown = judge.source_review(tmp_path, judge.project_files(tmp_path), judge.QUALITY)
+    assert shown == [("app.py", "print('hi')\n"), ("web/views.py", "def view():\n    pass\n")]
+    assert listing == [
+        {"path": "app.py", "shown": True},
+        {"path": "big.py", "left_out": "too large"},
+        {"path": "image.png", "left_out": "not UTF-8 text"},
+        {"path": "node_modules/", "left_out": "skipped directory", "files": 2},
+        {"path": "package-lock.json", "left_out": "lockfile or generated file"},
+        {"path": "static/app.min.js", "left_out": "lockfile or generated file"},
+        {"path": "web/views.py", "shown": True},
+    ]
+
+
+def test_source_review_stops_showing_files_at_its_limit(tmp_path: Path) -> None:
+    for name in ("a.py", "b.py", "c.py", "d.py", "e.py"):
+        (tmp_path / name).write_text("x" * 59_000)
+    (tmp_path / "f.py").write_text("small\n")
+    listing, shown = judge.source_review(tmp_path, judge.project_files(tmp_path), judge.QUALITY)
+    # Four files of 59,000 characters fit in 240,000; the fifth does not, a smaller one after it still does.
+    assert [path for path, _ in shown] == ["a.py", "b.py", "c.py", "d.py", "f.py"]
+    assert {"path": "e.py", "left_out": "over the review's limit"} in listing
+
+
+def test_quality_steps_install_what_the_tests_need_and_run_them(tmp_path: Path) -> None:
+    pyproject = """
+[project]
+name = "demo"
+dependencies = ["click>=8", "requests==2.32.3"]
+[project.optional-dependencies]
+test = ["pytest-mock"]
+docs = ["sphinx"]
+[dependency-groups]
+dev = ["ruff", {include-group = "test"}, "line\\nbreak"]
+"""
+    files = {
+        "pyproject.toml": pyproject,
+        "requirements.txt": "click\n",
+        "requirements-dev.txt": "pytest-mock\n",
+        "docs/requirements.txt": "sphinx\n",
+        "src/demo/cli.py": "",
+        "tests/test_cli.py": "",
+        "package.json": json.dumps({"scripts": {"test": "node --test"}, "devDependencies": {"jsdom": "26"}}),
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    steps = judge.quality_steps(tmp_path, judge.project_files(tmp_path))
+    assert [(step["kind"], step["argv"], step["stdin"]) for step in steps] == [
+        ("install", ["pypi", "requirements-dev.txt"], ""),
+        ("install", ["pypi", "requirements.txt"], ""),
+        ("command", judge.WRITE_REQUIREMENTS, "click>=8\nrequests==2.32.3\npytest-mock\nruff\n"),
+        ("install", ["pypi", judge.PYPROJECT_REQUIREMENTS], ""),
+        ("command", PYTEST_RUN, ""),
+        ("install", ["npm", "package.json"], ""),
+        ("command", NPM_RUN, ""),
+    ]
+    assert PYTEST_RUN[:4] == ["timeout", "-k", "5", "180"]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"main.py": "", "README.md": ""},
+        {"main.py": "", "package.json": json.dumps({"scripts": {"test": 'echo "Error: no test specified" && exit 1'}})},
+        {"main.py": "", "node_modules/x/test_x.py": "", ".venv/lib/test_y.py": ""},
+        {"main.py": "", "package.json": "not json"},
+    ],
+)
+def test_quality_steps_find_no_tests_by_other_names(tmp_path: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    assert judge.quality_steps(tmp_path, judge.project_files(tmp_path)) == []
+
+
+def test_npm_tests_without_dependencies_run_without_an_install(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": "node --test"}}))
+    steps = judge.quality_steps(tmp_path, judge.project_files(tmp_path))
+    assert [step["argv"] for step in steps] == [NPM_RUN]
+
+
+def test_reviewed_verdicts_apply_gates_rules_questions_and_caps() -> None:
+    every = dict.fromkeys(SECURITY_QUESTIONS, True)
+    verdicts = judge.reviewed_verdicts(judge.SECURITY, set(), every)
+    assert {name: verdict for name, (verdict, _) in verdicts.items()} == dict.fromkeys(SECURITY_NAMES, "met")
+    found = {"no_content_security_policy", "version_disclosed", "no_frame_protection", "reflected_markup"}
+    verdicts = judge.reviewed_verdicts(judge.SECURITY, found, {**every, "Z1": False})
+    assert verdicts["headers"] == ("unmet", "security-v1: 1 of 4 hold; not H2, H3, H4")
+    assert verdicts["injection"] == ("unmet", "security-v1: I1 found")
+    assert verdicts["authorization"] == ("partial", "security-v1: 2 of 3 hold; not Z1")
+    assert verdicts["exposure"] == ("met", "security-v1: 3 of 3 hold")
+    every = dict.fromkeys(QUALITY_QUESTIONS, True)
+    capped = judge.reviewed_verdicts(judge.QUALITY, {"tests_failed"}, every)["tests"]
+    assert capped == ("partial", "code-quality-v1: 2 of 2 hold; capped by T4")
+    assert judge.reviewed_verdicts(judge.QUALITY, {"no_tests"}, every)["tests"][0] == "unmet"
+    unmet = judge.reviewed_verdicts(judge.QUALITY, set(), {**every, "R1": False, "R2": False})["readability"]
+    assert unmet == ("unmet", "code-quality-v1: 1 of 3 hold; not R1, R2")
+
+
+def test_code_quality_runs_the_projects_tests_and_reviews_its_source(directories: Directories) -> None:
+    quality_policy(directories)
+    sandbox = quality_runner(directories, pytest={"stdout": "1 passed in 0.01s"})
+    model = FakeModel(quality_answers(), quality_answers("R3"), quality_answers(), decision(), reply("met"))
+    assert run_judge(directories, model, sandbox) == 0
+    sent = [request for request, _ in sandbox.requests]
+    assert sent[0]["install"] == {"ecosystem": "pypi", "manifest": "requirements.txt"}
+    assert sent[1]["argv"] == PYTEST_RUN and sent[2]["argv"] == ["python", "-"]
+    report = directories[2]
+    assert verdicts(directories) == ["met"] * 6
+    graded = load(report / "code-quality.json")
+    assert graded["findings"] == [] and len(list(report.glob("code-quality-sample-*.json"))) == 3
+    assert graded["majority"] == dict.fromkeys(QUALITY_QUESTIONS, True)
+    tests = cast(list[dict[str, object]], graded["tests"])
+    assert [(t["step"], t["kind"], t["exit_code"]) for t in tests] == [
+        ("step-1", "install", 0),
+        ("step-2", "command", 0),
+    ]
+    instructions, data = model.calls[0]
+    assert instructions.startswith("You review the source code") and judge.QUALITY_TESTS in instructions
+    boundary = instructions.split('"', 2)[1].removesuffix(" FILE <path>")
+    assert f"{boundary} FILE main.py\nprint('hello')\n" in data and f"{boundary} BEGIN tests.json\n" in data
+    assert f"{boundary} BEGIN brief.md\n" in data and f"{boundary} BEGIN checklist.json\n" in data
+    agent_instructions, agent_data = model.calls[3]
+    assert judge.QUALITY_NOTE in agent_instructions
+    shown_criteria = json.loads(agent_data.split("BEGIN criteria.json\n")[1].split("\n")[0])
+    assert shown_criteria == [{"id": 1, "requirement": "Greets"}]
+    review = load(report / "review.json")
+    assert cast(list[dict[str, object]], review["categories"])[1]["name"] == "code-quality-v1"
+    assert load(report / "report.json")["category_weights"] == {"task-requirements": 1, "code-quality-v1": 2}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "tests"),
+    [
+        ({"exit_code": 1, "stdout": "1 failed"}, "partial"),
+        ({"exit_code": 124, "stdout": ""}, "partial"),
+        ({"exit_code": judge.NO_TESTS, "stdout": "no tests ran"}, "unmet"),
+        ({"exit_code": 0, "stdout": "1 passed"}, "met"),
+    ],
+)
+def test_test_runs_gate_and_cap_the_tests_criterion(
+    directories: Directories, outcome: dict[str, object], tests: str
+) -> None:
+    quality_policy(directories)
+    model = FakeModel(*[quality_answers() for _ in range(3)], decision(), reply("met"))
+    assert run_judge(directories, model, quality_runner(directories, pytest=outcome)) == 0
+    assert verdicts(directories) == ["met"] * 5 + [tests]
+
+
+def test_projects_without_tests_have_them_unmet(directories: Directories) -> None:
+    policy(directories[0], ["Greets"], extra={"check_weight": {"code-quality-v1": 1}})
+    model = FakeModel(*[quality_answers() for _ in range(3)], decision(), reply("met"))
+    sandbox = runner(directories)
+    assert run_judge(directories, model, sandbox) == 0
+    assert [request["argv"] for request, _ in sandbox.requests] == [["python", "-"]]
+    assert verdicts(directories)[-1] == "unmet"
+    assert load(directories[2] / "code-quality.json")["findings"] == ["no_tests"]
+
+
+def test_failing_installs_are_the_projects_own(directories: Directories) -> None:
+    quality_policy(directories)
+    failed: dict[str, object] = {"exit_code": 1, "stderr": "No matching distribution"}
+    model = FakeModel(*[quality_answers() for _ in range(3)], decision(), reply("met"))
+    sandbox = quality_runner(directories, install=failed, pytest={"exit_code": 2, "stdout": "ImportError"})
+    assert run_judge(directories, model, sandbox) == 0
+    assert verdicts(directories)[-1] == "partial"
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        {"exit_code": 1, "install_unavailable": True, "stderr": "Dependency installation is not configured"},
+        {"exit_code": -1, "timed_out": True, "budget_exhausted": True},
+    ],
+)
+def test_test_runs_missing_for_the_validators_reasons_are_unavailable(
+    directories: Directories, outcome: dict[str, object]
+) -> None:
+    quality_policy(directories)
+    model = FakeModel()
+    assert run_judge(directories, model, quality_runner(directories, install=outcome)) == 75
+    assert str(load(directories[2] / "report.json")["failure"]).startswith("Review unavailable")
+    assert model.calls == []
+
+
+def test_interrupted_quality_grading_keeps_its_samples(directories: Directories) -> None:
+    quality_policy(directories)
+    first = FakeModel(quality_answers(), quality_answers(), ReviewError("down"), ReviewError("down"), ReviewError("x"))
+    assert run_judge(directories, first, quality_runner(directories)) == 75
+    (directories[2] / "report.json").unlink()
+    sandbox = quality_runner(directories)
+    second = FakeModel(quality_answers(), decision(), reply("met"))
+    assert run_judge(directories, second, sandbox) == 0
+    # The fixed steps and both retained samples are not repeated.
+    assert len(second.calls) == 3 and [request["argv"] for request, _ in sandbox.requests] == [["python", "-"]]
+    assert verdicts(directories) == ["met"] * 6
+
+
+def test_altered_quality_record_is_unavailable(directories: Directories) -> None:
+    quality_policy(directories)
+    model = FakeModel(*[quality_answers() for _ in range(3)], decision(), reply("met"))
+    assert run_judge(directories, model, quality_runner(directories)) == 0
+    for name in ("report.json", "review.json"):
+        (directories[2] / name).unlink()
+    record = load(directories[2] / "code-quality.json")
+    (directories[2] / "code-quality.json").write_text(json.dumps({**record, "findings": ["no_tests"]}))
+    assert run_judge(directories, FakeModel(decision(), reply("met")), quality_runner(directories)) == 75
+    assert "differs from its retained record" in str(load(directories[2] / "report.json")["failure"])
+
+
+PROBED: dict[str, object] = {
+    "routine": "security-v1",
+    "site": judge.WEB_APP_URL,
+    "answered": True,
+    "status": 200,
+    "findings": ["no_content_security_policy", "reflected_markup"],
+    "reflected": ["/search?q=x"],
+}
+
+
+def security_runner(directories: Directories, probe: dict[str, object], exit_code: int = 0) -> FakeRunner:
+    """Answer the application's start as running and the fixed probe with a summary."""
+
+    def run(command: dict[str, object]) -> dict[str, object]:
+        if "app" in command:
+            return {**capture(command["id"]), **RUNNING}
+        if command.get("argv") == judge.PROBE_ARGV:
+            return {**capture(command["id"]), "exit_code": exit_code, "stdout": json.dumps(probe)}
+        return capture(command["id"])
+
+    return runner(directories, run)
+
+
+def test_security_probes_the_running_application_and_reviews_its_source(directories: Directories) -> None:
+    web_app_policy(directories, check_weight={"security-v1": 1, "code-quality-v1": 1})
+    sandbox = security_runner(directories, PROBED)
+    model = FakeModel(
+        *[quality_answers() for _ in range(3)],
+        *[security_answers("A3") for _ in range(3)],
+        decision(),
+        both("met", "step-3"),
+    )
+    assert run_judge(directories, model, sandbox) == 0
+    sent = [request for request, _ in sandbox.requests]
+    # A web application's tests are not run: the probe is the only fixed step after the start.
+    assert sent[0]["app"] == "start" and sent[1]["argv"] == judge.PROBE_ARGV and sent[2]["argv"] == ["python", "-"]
+    graded = load(directories[2] / "security.json")
+    assert graded["probe"] == PROBED and graded["findings"] == PROBED["findings"]
+    review = cast(list[dict[str, str]], load(directories[2] / "review.json")["requirements"])
+    written, quality, security = review[:2], review[2:7], review[7:]
+    assert [item["verdict"] for item in written + quality] == ["met"] * 7
+    assert [item["verdict"] for item in security] == ["partial", "met", "unmet", "partial", "met"]
+    assert security[2]["reason"] == "security-v1: I1 found"
+    security_instructions, security_data = model.calls[3]
+    assert security_instructions.startswith("You review a web application for security")
+    assert "BEGIN probe.json\n" in security_data and "/search?q=x" in security_data
+    quality_instructions, quality_data = model.calls[0]
+    assert judge.QUALITY_TESTS not in quality_instructions and "tests.json" not in quality_data
+    agent_instructions, _ = model.calls[6]
+    assert judge.SECURITY_NOTE in agent_instructions and judge.WEB_APP_QUALITY_NOTE in agent_instructions
+
+
+@pytest.mark.parametrize(
+    ("probe", "reason"),
+    [
+        ({**PROBED, "answered": False, "status": 0, "findings": []}, "security-v1: the application did not answer"),
+        (PROBED, "security-v1: the probe exceeded its time bound"),
+    ],
+)
+def test_an_application_that_the_probe_cannot_reach_is_unmet_without_samples(
+    directories: Directories, probe: dict[str, object], reason: str
+) -> None:
+    web_app_policy(directories, check_weight={"security-v1": 1})
+    exit_code = 0 if probe["answered"] is False else 124
+    model = FakeModel(decision(), both("met", "step-3"))
+    assert run_judge(directories, model, security_runner(directories, probe, exit_code)) == 0
+    review = cast(list[dict[str, str]], load(directories[2] / "review.json")["requirements"])
+    assert [(item["verdict"], item["reason"]) for item in review[2:]] == [("unmet", reason)] * 5
+    assert len(model.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("probe", "exit_code"),
+    [
+        (PROBED, 1),
+        ({**PROBED, "findings": ["no_such_finding"]}, 0),
+        ({**PROBED, "routine": "visual-v1"}, 0),
+        ({**PROBED, "answered": "yes"}, 0),
+    ],
+)
+def test_a_failed_probe_makes_the_review_unavailable(
+    directories: Directories, probe: dict[str, object], exit_code: int
+) -> None:
+    web_app_policy(directories, check_weight={"security-v1": 1})
+    assert run_judge(directories, FakeModel(), security_runner(directories, probe, exit_code)) == 75
+    assert str(load(directories[2] / "report.json")["failure"]).startswith("Review unavailable: Security probe")
+
+
+def test_an_application_that_does_not_run_fails_every_check_criterion(directories: Directories) -> None:
+    web_app_policy(directories, check_weight={"security-v1": 1, "code-quality-v1": 1})
+    failed: dict[str, object] = {
+        "exit_code": 1,
+        "stdout": "The build failed\nerror",
+        "app": {"action": "start", "state": "build_failed"},
+    }
+    model = FakeModel()
+    assert run_judge(directories, model, web_app_runner(directories, failed)) == 0
+    assert verdicts(directories) == ["unmet"] * 12 and model.calls == []

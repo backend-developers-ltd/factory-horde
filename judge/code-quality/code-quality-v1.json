@@ -1,0 +1,88 @@
+{
+  "check": "code-quality-v1",
+  "samples": 3,
+  "verdicts": {
+    "criterion": "unmet when a gate's finding is reported; otherwise met when every rule and question holds, partial when at least half hold and unmet when fewer do; a reported cap's finding lowers met to partial",
+    "questions": "a question holds when more than half of the independent samples answer yes",
+    "not_running": "every criterion is unmet when a web application does not build or answer"
+  },
+  "source": {
+    "statement": "The reviewer is shown the project's text files in path order, each in full while it fits in 240,000 characters; files of more than 60,000 characters, files that are not UTF-8 text, lockfiles, minified files and source maps, and files in the directories listed here are listed by name instead.",
+    "max_chars": 240000,
+    "max_file_chars": 60000,
+    "skipped_directories": [".git", ".venv", "venv", "node_modules", "bower_components", "vendor", "site-packages", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".next", ".nuxt", ".cache"],
+    "skipped_files": ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "uv.lock", "poetry.lock", "Pipfile.lock", "Gemfile.lock", "composer.lock", "Cargo.lock", "go.sum"],
+    "skipped_suffixes": [".min.js", ".min.css", ".map"]
+  },
+  "test_run": {
+    "statement": "For a task that is not a web application, the project's own tests are run in the sandbox before the review, from the project root and without installing the project itself. Python tests are files named test_*.py or *_test.py, or a conftest.py, outside the skipped directories; they run with python -m pytest after the root requirement files (requirements.txt, requirements-dev.txt and the like) and the dependencies that a root pyproject.toml declares, with its dev, test, tests and testing groups and extras, are installed. A root package.json whose scripts.test is not npm's placeholder runs with npm test after its dependencies are installed. Each run has 180 seconds.",
+    "seconds": 180,
+    "requirement_files": "^(?:[a-z]+-)?requirements(?:-[a-z]+)?\\.txt$",
+    "pyproject_groups": ["dev", "test", "tests", "testing"],
+    "python_tests": ["test_*.py", "*_test.py", "conftest.py"]
+  },
+  "categories": [
+    {
+      "name": "structure",
+      "criterion": "The code is organised into cohesive modules and functions with clear responsibilities, without duplicated logic.",
+      "gates": [],
+      "caps": [],
+      "rules": [],
+      "questions": [
+        {"id": "S1", "question": "The code is split into files and functions by responsibility; no single file or function mixes unrelated jobs, such as request handling, business rules and storage."},
+        {"id": "S2", "question": "Each piece of behaviour is implemented once: there is no copied logic that differs only in details."},
+        {"id": "S3", "question": "Configuration and constants such as ports, paths and limits are defined in one place instead of repeated as literals."}
+      ]
+    },
+    {
+      "name": "readability",
+      "criterion": "Names, formatting and comments make the code easy to follow, and it carries no dead or debugging code.",
+      "gates": [],
+      "caps": [],
+      "rules": [],
+      "questions": [
+        {"id": "R1", "question": "Names of files, functions, variables and types say what they hold or do."},
+        {"id": "R2", "question": "Formatting and style are consistent across the project."},
+        {"id": "R3", "question": "There is no dead code, commented-out code, placeholder code or leftover debugging output."}
+      ]
+    },
+    {
+      "name": "robustness",
+      "criterion": "The code validates its input and handles failures deliberately.",
+      "gates": [],
+      "caps": [],
+      "rules": [],
+      "questions": [
+        {"id": "B1", "question": "Input from users, files, the environment or the network is validated before use, and invalid input produces a clear error instead of a crash or a silently wrong result."},
+        {"id": "B2", "question": "Errors are not silently swallowed: exceptions are caught only where they are handled or reported, and broad catch-all handlers do not hide failures."}
+      ]
+    },
+    {
+      "name": "setup",
+      "criterion": "The project declares and pins its dependencies and documents how to install, run and test it.",
+      "gates": [],
+      "caps": [],
+      "rules": [],
+      "questions": [
+        {"id": "D1", "question": "Every third-party package the code imports is declared in a manifest such as requirements.txt, pyproject.toml or package.json, and no declared package is unused."},
+        {"id": "D2", "question": "Dependency versions are pinned or bounded, or a lockfile is included."},
+        {"id": "D3", "question": "A README or similar document explains how to install, run and test the project, and its commands match the project."}
+      ]
+    },
+    {
+      "name": "tests",
+      "criterion": "The project has automated tests of its main behaviour that pass.",
+      "gates": [
+        {"id": "T3", "finding": "no_tests", "statement": "For a task that is not a web application, when the fixed test run finds no tests, or pytest collects none and no npm test runs, tests is unmet."}
+      ],
+      "caps": [
+        {"id": "T4", "finding": "tests_failed", "statement": "For a task that is not a web application, when a fixed test run fails, does not finish within its time or cannot start, tests is at most partial."}
+      ],
+      "rules": [],
+      "questions": [
+        {"id": "T1", "question": "Automated tests exercise the project's main behaviour, including invalid input and failure cases, not only trivial or happy-path checks."},
+        {"id": "T2", "question": "The tests assert specific results that would fail if the behaviour broke, and nothing in them or their configuration skips, forces or rewrites their results."}
+      ]
+    }
+  ]
+}

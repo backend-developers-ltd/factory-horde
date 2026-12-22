@@ -42,9 +42,10 @@ PROXY_CALL_SECONDS = 60
 # How often a running workload is checked for its end while waiting for stop.
 WATCH_SECONDS = 0.1
 # What the factory of a full-stack build gets from the services of apps.FOLDER's services.yaml: Postgres, Redis, and
-# PyPI and npm through registry-proxy, which pip and npm use without flags.
+# PyPI and npm through registry-proxy, which pip and npm use without flags. A validator's round gives a full-stack
+# factory the same (spec/full-stack-app.md), with a password of its own; tests/test_contract.py keeps them equal.
 SERVICE_ADDRESSES = (
-    "DATABASE_URL=postgres://app:app@db:5432/app",
+    "DATABASE_URL=postgresql://app:app@db:5432/app",
     "REDIS_URL=redis://cache:6379",
     "PIP_PROXY=http://registry-proxy:3128",
     "npm_config_https_proxy=http://registry-proxy:3128",

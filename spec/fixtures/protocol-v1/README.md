@@ -10,6 +10,7 @@ placeholders, not published baseline images or registry evidence.
 judge score is zero, demonstrating that zero differs from a failed evaluation.
 The accepted report hash uses canonical compact JSON, not this fixture's pretty
 formatting. `specification.md` is the exact UTF-8 input hashed by the round plan.
+`input-manifest-web-app.json` is the manifest of a web application task, the only kind that names an `app_type`.
 `report-categories.json` is a successful review report with its per-category scores and, in `category_weights`, the task's `check_weight` for each category, here `{"task-requirements": 3, "visual-v1": 1}`. Its score is the categories' weighted mean under those weights: the validator stores the score as the judge reports it and never recomputes it, and uses the weights only to average each category over a round's tasks.
 
 `invalid-request-*.json` each violates the named schema requirement.
