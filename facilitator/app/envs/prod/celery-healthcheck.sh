@@ -10,6 +10,9 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
+# These short-lived processes run all day; without this each would leave metrics files to merge.
+unset PROMETHEUS_MULTIPROC_DIR
+
 # celery multi names each node NAME@<hostname>
 host=$(uname -n)
 for name in "$@"; do

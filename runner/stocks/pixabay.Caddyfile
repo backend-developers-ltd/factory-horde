@@ -1,5 +1,5 @@
 # Pixabay's API (https://pixabay.com/api/docs/), with the runner's own key from STOCK_PIXABAY_API_KEY. When the
-# runner has that key, it imports this file into the :8080 site of every build's own proxy, and only there. Exactly
+# runner has that key, it imports this file into the :8080 site of every proxy, those of interview turns included. Exactly
 # GET /stock/pixabay/api/ (search) goes to https://pixabay.com/api/ with the factory's query and the runner's key as
 # `key`, in place of any key the factory sent; GET /stock/pixabay/get/* (a hit's file) goes to
 # https://pixabay.com/get/*, which needs no key. Anything else under /stock/pixabay/ answers 404 like any unknown path.

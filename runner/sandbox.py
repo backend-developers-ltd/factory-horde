@@ -286,9 +286,10 @@ class Sandbox:
 
     Every workload gets an internal network of its own whose only other member is a proxy, so two
     customers' containers can never reach each other: the shared proxy with the runner's key, or one
-    started for that workload alone, with a customer's key or the runner's stock keys. The proxies reach Anthropic,
-    OpenRouter or a stock through the runner's egress network, where they cannot reach each other. Everything is named
-    fh-runner-<owner>-... and labelled fh-runner=<owner>; the owner identifies the runner's data folder.
+    started for that workload alone with a customer's key. Every proxy has the runner's stocks. The proxies reach
+    Anthropic, OpenRouter or a stock through the runner's egress network, where they cannot reach each other.
+    Everything is named fh-runner-<owner>-... and labelled fh-runner=<owner>; the owner identifies the runner's data
+    folder.
 
     A workload's proxy that is not removed at once is tried again every removal_seconds. Each proxy's output is
     read in a thread of reader_type.
@@ -307,7 +308,7 @@ class Sandbox:
         self.proxy = self.name("proxy")
         self.egress = self.name("egress")
         self._shared: Proxy | None = None
-        # The runner's stock keys by provider, read by start() and given only to builds' own proxies.
+        # The runner's stock keys by provider, read by start() and given to every proxy.
         self._stocks: dict[str, str] = {}
 
     @property
@@ -321,7 +322,7 @@ class Sandbox:
 
     def start(self) -> None:
         """Remove what an earlier run left, read the runner's stock keys, create the egress network and start the
-        shared proxy with the runner's OPENROUTER_API_KEY and no stock.
+        shared proxy with the runner's OPENROUTER_API_KEY and its stock keys.
 
         Only call this while holding the runner's lock: it removes this owner's containers.
 
@@ -332,7 +333,7 @@ class Sandbox:
         self._stocks = stock_keys()
         docker("network", "create", "--label", self.label, "--opt", NO_ICC, self.egress)
         # Kept before it starts, so that stop() reaps it however its start ends.
-        self._shared = Proxy(self.proxy, RUNNER_PROXY, self.label, self.egress, self.reader_type)
+        self._shared = Proxy(self.proxy, RUNNER_PROXY, self.label, self.egress, self.reader_type, self._stocks)
         key = os.environ.get(RUNNER_PROXY.variable, "")
         if not self._shared.start(key, time.monotonic() + PROXY_START_SECONDS, threading.Event()):
             raise DockerError(f"the inference proxy did not start within {PROXY_START_SECONDS} s")
@@ -360,19 +361,16 @@ class Sandbox:
         timeout: float,
         stop: threading.Event | None = None,
         api_key: str | None = None,
-        stocks: bool = False,
         services: bool = False,
     ) -> tuple[int, bool]:
         """Run one container of the image image_id to its end, keeping its output in log_path. With services set (a
         full-stack build) Postgres and Redis run next to it, see _run_behind.
 
-        With an api_key, a customer's Claude Console API key or OpenRouter API key, or with stocks set (a build)
-        while the runner has a stock key, the workload gets a proxy of its own, `<name>-proxy`, which is removed when
-        the run ends (see _remove_proxy): of the kind proxy_kind chooses, sending that key instead of the runner's,
-        or without an api_key the shared proxy's kind with the runner's key. With stocks set it also serves the
-        routes of every stock the runner has, with their keys; the shared proxy never does, so a call without stocks
-        (a turn) never reaches one. timeout counts from this call, so starting that proxy and setting up the network
-        are part of it. Once it passes or stop is set, the container is removed,
+        With an api_key, a customer's Claude Console API key or OpenRouter API key, the workload gets a proxy of its
+        own, `<name>-proxy`, which is removed when the run ends (see _remove_proxy): of the kind proxy_kind chooses,
+        sending that key instead of the runner's. Any other workload uses the shared proxy. Either serves the routes
+        of every stock the runner has, with their keys. timeout counts from this call, so starting that proxy and
+        setting up the network are part of it. Once it passes or stop is set, the container is removed,
         retrying while Docker may still be creating it. When the time is up or stop is set before the container
         starts, none starts (exit code -1); stop wins when both are. Returns the exit code and whether the time ran
         out.
@@ -382,14 +380,12 @@ class Sandbox:
         """
         ends = time.monotonic() + timeout
         stop = stop or threading.Event()
-        keys = self._stocks if stocks else {}
-        if api_key is None and not keys:
+        if api_key is None:
             return self._run_behind(self.proxy, name, image_id, entrypoint, mounts, log_path, ends, stop, services)
-        kind = RUNNER_PROXY if api_key is None else proxy_kind(api_key)
-        secret = os.environ.get(RUNNER_PROXY.variable, "") if api_key is None else api_key
-        proxy = Proxy(f"{name}-proxy", kind, self.label, self.egress, self.reader_type, keys)
+        kind = proxy_kind(api_key)
+        proxy = Proxy(f"{name}-proxy", kind, self.label, self.egress, self.reader_type, self._stocks)
         try:
-            if not proxy.start(secret, ends, stop):
+            if not proxy.start(api_key, ends, stop):
                 return -1, not stop.is_set()
             return self._run_behind(proxy.name, name, image_id, entrypoint, mounts, log_path, ends, stop, services)
         finally:
