@@ -1,0 +1,1323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FactoryHorde Factory Isolation — 100% Linode VPC Architecture</title>
+<style>
+  :root {
+    --bg-outer: #050914;
+    --bg-slide: #0f172a;
+    --bg-card: #162033;
+    --bg-card-alt: #1e293b;
+    --border: #334155;
+    --border-soft: #263349;
+    --text: #f8fafc;
+    --text-sec: #cbd5e1;
+    --text-muted: #94a3b8;
+    --blue: #3b82f6;
+    --blue-light: #60a5fa;
+    --blue-bg: rgba(59, 130, 246, 0.14);
+    --amber: #f97316;
+    --amber-light: #fb923c;
+    --amber-bg: rgba(249, 115, 22, 0.14);
+    --emerald: #10b981;
+    --emerald-light: #34d399;
+    --emerald-bg: rgba(16, 185, 129, 0.14);
+    --red: #ef4444;
+    --red-light: #fca5a5;
+    --red-bg: rgba(239, 68, 68, 0.14);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg-outer);
+    color: var(--text);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #viewport {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background:
+      radial-gradient(circle at 18% 20%, rgba(59, 130, 246, 0.12), transparent 44%),
+      radial-gradient(circle at 82% 84%, rgba(16, 185, 129, 0.10), transparent 45%),
+      var(--bg-outer);
+  }
+
+  #stage {
+    position: relative;
+    width: 1280px;
+    height: 720px;
+    transform-origin: center center;
+    background: var(--bg-slide);
+    border: 1px solid #1f2d45;
+    border-radius: 14px;
+    box-shadow: 0 32px 80px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+  }
+
+  .slide {
+    position: absolute;
+    inset: 0;
+    padding: 36px 48px 58px 48px;
+    display: flex;
+    flex-direction: column;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(26px);
+    transition: opacity 0.25s ease, transform 0.25s ease;
+    background:
+      radial-gradient(circle at 92% 6%, rgba(59, 130, 246, 0.08), transparent 36%),
+      linear-gradient(180deg, #0f172a 0%, #0c1425 100%);
+  }
+
+  .slide.active {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(0);
+    z-index: 2;
+  }
+
+  .slide.exit-left {
+    opacity: 0;
+    transform: translateX(-26px);
+  }
+
+  /* Header */
+  .slide-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 12px;
+    margin-bottom: 18px;
+    flex-shrink: 0;
+  }
+
+  .kicker {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--blue-light);
+    margin-bottom: 4px;
+  }
+
+  .kicker.amber { color: var(--amber-light); }
+  .kicker.emerald { color: var(--emerald-light); }
+
+  h2 {
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    color: var(--text);
+  }
+
+  .legend {
+    display: flex;
+    gap: 18px;
+    align-items: center;
+    font-size: 12.5px;
+    color: var(--text-sec);
+  }
+
+  .legend-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .legend-dot::before {
+    content: "";
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    display: inline-block;
+  }
+
+  .dot-blue::before { background: var(--blue); }
+  .dot-amber::before { background: var(--amber); }
+  .dot-emerald::before { background: var(--emerald); }
+  .dot-red::before { background: var(--red); }
+
+  /* Diagram container */
+  .diagram-area {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #0b1222;
+    border: 1px solid var(--border-soft);
+    border-radius: 14px;
+    padding: 12px 14px;
+  }
+
+  .diagram-area svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Takeaway bullets under diagrams */
+  .takeaways {
+    display: flex;
+    justify-content: space-between;
+    gap: 18px;
+    margin-top: 16px;
+    flex-shrink: 0;
+  }
+
+  .takeaway {
+    flex: 1;
+    background: var(--bg-card);
+    border: 1px solid var(--border-soft);
+    border-left: 3px solid var(--blue-light);
+    border-radius: 9px;
+    padding: 12px 16px;
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--text);
+    line-height: 1.3;
+  }
+
+  .takeaway.emerald { border-left-color: var(--emerald-light); }
+  .takeaway.amber { border-left-color: var(--amber-light); }
+
+  /* Badges */
+  .badge {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 3px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .badge.blue { background: var(--blue-bg); color: var(--blue-light); border: 1px solid rgba(59, 130, 246, 0.45); }
+  .badge.amber { background: var(--amber-bg); color: var(--amber-light); border: 1px solid rgba(249, 115, 22, 0.45); }
+  .badge.emerald { background: var(--emerald-bg); color: var(--emerald-light); border: 1px solid rgba(16, 185, 129, 0.45); }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.9em;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid #2b3c58;
+    color: #93c5fd;
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+
+  /* Title slide */
+  .slide-title {
+    justify-content: center;
+    padding: 60px 64px 76px 64px;
+    background:
+      radial-gradient(circle at 80% 24%, rgba(59, 130, 246, 0.20), transparent 44%),
+      radial-gradient(circle at 18% 78%, rgba(16, 185, 129, 0.14), transparent 42%),
+      radial-gradient(circle at 86% 82%, rgba(249, 115, 22, 0.12), transparent 36%),
+      #0c1425;
+  }
+
+  .title-pill-row {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 24px;
+  }
+
+  .title-h1 {
+    font-size: 62px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
+    margin-bottom: 20px;
+  }
+
+  .title-sub {
+    font-size: 22.5px;
+    line-height: 1.38;
+    color: var(--text-sec);
+    margin-bottom: 44px;
+    font-weight: 400;
+  }
+
+  .title-cards {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 18px;
+  }
+
+  .title-card {
+    background: rgba(22, 32, 51, 0.9);
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    padding: 20px 20px;
+  }
+  .title-card.blue { border-color: rgba(59, 130, 246, 0.65); }
+  .title-card.emerald { border-color: rgba(16, 185, 129, 0.65); }
+  .title-card.amber { border-color: rgba(249, 115, 22, 0.65); }
+
+  .title-card-name {
+    font-size: 19.5px;
+    font-weight: 700;
+    color: var(--text);
+    margin: 12px 0 8px 0;
+  }
+
+  .title-card-desc {
+    font-size: 14.5px;
+    color: var(--text-sec);
+    line-height: 1.38;
+  }
+
+  .title-footer {
+    margin-top: 40px;
+    font-size: 14px;
+    color: var(--text-muted);
+    display: flex;
+    gap: 16px;
+  }
+
+  /* Two-column layouts (Slides 7 & 8) */
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr;
+    gap: 28px;
+    flex: 1;
+    min-height: 0;
+    align-items: stretch;
+  }
+
+  .two-col.even {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .panel {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .panel-title {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .panel-note {
+    font-size: 14px;
+    color: var(--text-muted);
+    margin-top: -8px;
+  }
+
+  .metric-card {
+    background: #0f172a;
+    border: 1px solid var(--border-soft);
+    border-left: 4px solid var(--emerald-light);
+    border-radius: 11px;
+    padding: 18px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: 1;
+  }
+
+  .metric-card.amber { border-left-color: var(--amber-light); }
+
+  .metric-label { font-size: 18px; font-weight: 700; color: var(--text); }
+  .metric-sub { font-size: 14px; color: var(--text-muted); margin-top: 4px; }
+  .metric-val { font-size: 28px; font-weight: 800; color: var(--emerald-light); white-space: nowrap; }
+  .metric-card.amber .metric-val { color: var(--amber-light); }
+
+  .phase-card {
+    background: #0f172a;
+    border: 1px solid var(--border-soft);
+    border-radius: 11px;
+    padding: 16px 18px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex: 1;
+  }
+
+  .phase-pill {
+    min-width: 142px;
+    text-align: center;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 7px 12px;
+    border-radius: 8px;
+  }
+  .phase-pill.blue { background: var(--blue-bg); color: var(--blue-light); border: 1px solid rgba(59, 130, 246, 0.45); }
+  .phase-pill.emerald { background: var(--emerald-bg); color: var(--emerald-light); border: 1px solid rgba(16, 185, 129, 0.45); }
+  .phase-pill.amber { background: var(--amber-bg); color: var(--amber-light); border: 1px solid rgba(249, 115, 22, 0.45); }
+  .phase-pill.slate { background: #1e293b; color: #cbd5e1; border: 1px solid #475569; }
+
+  .phase-text {
+    font-size: 16px;
+    color: var(--text);
+    line-height: 1.35;
+  }
+
+  .proof-row {
+    background: #0f172a;
+    border: 1px solid var(--border-soft);
+    border-radius: 11px;
+    padding: 18px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex: 1;
+  }
+
+  .proof-name { font-size: 17px; font-weight: 700; color: var(--text); }
+  .proof-detail { font-size: 14px; color: var(--text-muted); margin-top: 3px; }
+  .proof-score {
+    font-family: var(--mono);
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--emerald-light);
+    background: var(--emerald-bg);
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    padding: 6px 12px;
+    border-radius: 8px;
+    white-space: nowrap;
+  }
+
+  .step-card {
+    background: #0f172a;
+    border: 1.5px solid rgba(59, 130, 246, 0.45);
+    border-radius: 12px;
+    padding: 24px 24px;
+    display: flex;
+    gap: 18px;
+    align-items: flex-start;
+    flex: 1;
+  }
+
+  .step-num {
+    min-width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    background: var(--blue-bg);
+    border: 1.5px solid var(--blue-light);
+    color: var(--blue-light);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+    font-weight: 800;
+  }
+
+  .step-title { font-size: 20px; font-weight: 700; color: var(--text); margin-bottom: 8px; }
+  .step-desc { font-size: 16px; color: var(--text-sec); line-height: 1.48; }
+
+  /* HUD */
+  #hud {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 24px;
+    background: rgba(11, 17, 32, 0.92);
+    border-top: 1px solid rgba(51, 65, 85, 0.55);
+    z-index: 20;
+  }
+
+  .hud-left, .hud-right { display: flex; align-items: center; gap: 10px; }
+  .hud-title { font-size: 12.5px; color: var(--text-muted); font-weight: 500; }
+
+  .hud-btn {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    height: 28px;
+    min-width: 34px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .hud-btn:hover { background: #26354d; border-color: var(--blue-light); }
+  .hud-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  #slide-counter {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: var(--text-sec);
+    min-width: 52px;
+    text-align: center;
+  }
+
+  #progress-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    background: rgba(51, 65, 85, 0.45);
+    z-index: 25;
+  }
+
+  #progress-bar {
+    height: 100%;
+    width: 12.5%;
+    background: linear-gradient(90deg, var(--blue), var(--emerald));
+    transition: width 0.25s ease;
+  }
+
+  @media print {
+    html, body { overflow: visible; background: #0f172a; }
+    #viewport { position: static; display: block; background: none; }
+    #stage { transform: none !important; width: 1280px; height: auto; border: none; border-radius: 0; box-shadow: none; overflow: visible; }
+    .slide { position: relative; opacity: 1 !important; pointer-events: auto; transform: none !important; width: 1280px; height: 720px; page-break-after: always; }
+    #hud, #progress-track { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="viewport">
+  <div id="stage">
+
+    <!-- SLIDE 1: TITLE -->
+    <section class="slide slide-title active" data-slide="1" data-title="Title">
+      <div class="title-pill-row">
+        <span class="badge blue">100% Linode VPC</span>
+        <span class="badge emerald">Zero Secrets on Workers</span>
+        <span class="badge amber">Isolated Gateways</span>
+      </div>
+      <h1 class="title-h1">FactoryHorde<br>Factory Isolation</h1>
+      <p class="title-sub">Single-Tenant VPC Linodes · Dedicated Credential Gateway · Dedicated Egress Proxy</p>
+
+      <div class="title-cards">
+        <div class="title-card blue">
+          <span class="badge blue">Control Plane</span>
+          <div class="title-card-name">Trusted Linodes</div>
+          <div class="title-card-desc">Wallet, DB, judge, pools — zero inbound from workers.</div>
+        </div>
+        <div class="title-card emerald">
+          <span class="badge emerald">Keys Only</span>
+          <div class="title-card-name">Credential Gateway</div>
+          <div class="title-card-desc">Stateless VPC proxy (<code>:8444</code>) — holds API keys, zero disk cache.</div>
+        </div>
+        <div class="title-card emerald">
+          <span class="badge emerald">Zero Keys</span>
+          <div class="title-card-name">Egress Proxy</div>
+          <div class="title-card-desc">VPC IP-gated <code>:8080</code> PyPI/npm &amp; <code>:3128</code> GHCR — zero API keys.</div>
+        </div>
+        <div class="title-card amber">
+          <span class="badge amber">Untrusted</span>
+          <div class="title-card-name">Throwaway Workers</div>
+          <div class="title-card-desc">One clean VPC VM per active chat or job.</div>
+        </div>
+      </div>
+
+      <div class="title-footer">
+        <span>Architecture &amp; Rollout Briefing</span>
+        <span>·</span>
+        <span>2026-12-21</span>
+        <span>·</span>
+        <span>Arrow keys / Space to navigate · F for fullscreen</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 2: SYSTEM MAP -->
+    <section class="slide" data-slide="2" data-title="System Map">
+      <div class="slide-header">
+        <div>
+          <div class="kicker">System Map</div>
+          <h2>Components &amp; Communication</h2>
+        </div>
+        <div class="legend">
+          <span class="legend-dot dot-blue">Trusted (Ours)</span>
+          <span class="legend-dot dot-emerald">Isolated Gateways</span>
+          <span class="legend-dot dot-amber">Untrusted Worker</span>
+          <span class="legend-dot dot-red">Blocked</span>
+        </div>
+      </div>
+
+      <div class="diagram-area">
+        <svg viewBox="0 0 1160 456" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Zero-crossing system map with Trusted Linodes on the left, Egress Proxy, Throwaway Workers, and Credential Gateway stacked in the center, and external services aligned on the right">
+          <defs>
+            <marker id="m2-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+            </marker>
+            <marker id="m2-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+            </marker>
+          </defs>
+
+          <!-- Top bus: Trusted Linodes -> Linode API -->
+          <path d="M 166 68 L 166 24 L 1025 24 L 1025 56" fill="none" stroke="#60a5fa" stroke-width="2.6" marker-end="url(#m2-blue)"/>
+          <rect x="444" y="9" width="312" height="28" rx="14" fill="#101e36" stroke="#3b82f6" stroke-width="1.3"/>
+          <text x="600" y="28" text-anchor="middle" fill="#dbeafe" font-size="14" font-weight="700">HTTPS · create / delete VPC VMs</text>
+
+          <!-- LEFT: TRUSTED LINODES -->
+          <rect x="18" y="68" width="296" height="366" rx="16" fill="#101e36" stroke="#3b82f6" stroke-width="2.8"/>
+          <text x="166" y="100" text-anchor="middle" fill="#93c5fd" font-size="16" font-weight="800" letter-spacing="0.6">TRUSTED LINODES</text>
+
+          <rect x="40" y="118" width="252" height="58" rx="10" fill="#162642" stroke="#3b82f6" stroke-width="1.6"/>
+          <text x="166" y="153" text-anchor="middle" fill="#f8fafc" font-size="16.5" font-weight="700">Validator + Pylon</text>
+
+          <rect x="40" y="192" width="252" height="58" rx="10" fill="#162642" stroke="#3b82f6" stroke-width="1.6"/>
+          <text x="166" y="227" text-anchor="middle" fill="#f8fafc" font-size="16.5" font-weight="700">Facilitator + DB</text>
+
+          <rect x="40" y="266" width="252" height="58" rx="10" fill="#162642" stroke="#3b82f6" stroke-width="1.6"/>
+          <text x="166" y="301" text-anchor="middle" fill="#f8fafc" font-size="16.5" font-weight="700">Runner Control Planes</text>
+
+          <rect x="40" y="346" width="252" height="64" rx="10" fill="#0f172a" stroke="#10b981" stroke-width="1.4" stroke-dasharray="5 3"/>
+          <text x="166" y="384" text-anchor="middle" fill="#6ee7b7" font-size="14" font-weight="700">Zero inbound from workers</text>
+
+          <!-- CENTER TOP: EGRESS PROXY (0 KEYS) -->
+          <rect x="482" y="68" width="268" height="124" rx="14" fill="#0c2220" stroke="#10b981" stroke-width="2.8"/>
+          <text x="616" y="96" text-anchor="middle" fill="#6ee7b7" font-size="14.5" font-weight="800" letter-spacing="0.4">EGRESS PROXY (0 KEYS)</text>
+
+          <rect x="502" y="108" width="228" height="34" rx="7" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
+          <text x="616" y="131" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="700">GHCR Pull :3128</text>
+
+          <rect x="502" y="148" width="228" height="34" rx="7" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
+          <text x="616" y="171" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="700">PyPI / npm :8080</text>
+
+          <!-- CENTER MIDDLE: THROWAWAY WORKERS (VPC) -->
+          <rect x="482" y="236" width="268" height="86" rx="14" fill="#231812" stroke="#f97316" stroke-width="2.8"/>
+          <text x="616" y="262" text-anchor="middle" fill="#fdba74" font-size="13.5" font-weight="800" letter-spacing="0.4">THROWAWAY WORKERS (VPC)</text>
+          <text x="616" y="288" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="700">Warm Pool → 1 VM · 0 secrets</text>
+          <text x="616" y="309" text-anchor="middle" fill="#cbd5e1" font-size="13">per chat, build, or eval</text>
+
+          <!-- CENTER BOTTOM: CREDENTIAL GATEWAY (KEYS ONLY) -->
+          <rect x="482" y="366" width="268" height="68" rx="14" fill="#0c2220" stroke="#10b981" stroke-width="2.8"/>
+          <text x="616" y="394" text-anchor="middle" fill="#6ee7b7" font-size="13.5" font-weight="800" letter-spacing="0.3">CREDENTIAL GATEWAY (KEYS ONLY)</text>
+          <text x="616" y="418" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="700">HTTPS :8444 · real API keys</text>
+
+          <!-- RIGHT: ALIGNED EXTERNAL TARGETS -->
+          <rect x="908" y="60" width="234" height="38" rx="9" fill="#162033" stroke="#64748b" stroke-width="2"/>
+          <text x="1025" y="85" text-anchor="middle" fill="#f8fafc" font-size="15.5" font-weight="800">Linode API</text>
+
+          <rect x="908" y="106" width="234" height="38" rx="9" fill="#162033" stroke="#64748b" stroke-width="2"/>
+          <text x="1025" y="131" text-anchor="middle" fill="#f8fafc" font-size="15.5" font-weight="800">GHCR</text>
+
+          <rect x="908" y="152" width="234" height="38" rx="9" fill="#162033" stroke="#64748b" stroke-width="2"/>
+          <text x="1025" y="177" text-anchor="middle" fill="#f8fafc" font-size="15.5" font-weight="800">PyPI / npm</text>
+
+          <rect x="908" y="250" width="234" height="58" rx="11" fill="rgba(239,68,68,0.12)" stroke="#ef4444" stroke-width="2" stroke-dasharray="6 4"/>
+          <text x="1025" y="285" text-anchor="middle" fill="#fca5a5" font-size="16.5" font-weight="800">Direct Internet</text>
+
+          <rect x="908" y="366" width="234" height="68" rx="12" fill="#162033" stroke="#64748b" stroke-width="2.2"/>
+          <text x="1025" y="396" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="800">OpenRouter / Anthropic</text>
+          <text x="1025" y="418" text-anchor="middle" fill="#cbd5e1" font-size="13.5">&amp; Pixabay</text>
+
+          <!-- LEFT -> CENTER ARROWS -->
+          <!-- Trusted -> Egress Proxy Admin :8443 -->
+          <line x1="314" y1="130" x2="476" y2="130" stroke="#60a5fa" stroke-width="2.6" marker-end="url(#m2-blue)"/>
+          <text x="397" y="119" text-anchor="middle" fill="#93c5fd" font-size="13.5" font-weight="700">HTTPS :8443 Admin</text>
+
+          <!-- Trusted -> Workers SSH :22 -->
+          <line x1="314" y1="260" x2="476" y2="260" stroke="#60a5fa" stroke-width="2.8" marker-end="url(#m2-blue)"/>
+          <text x="397" y="249" text-anchor="middle" fill="#93c5fd" font-size="13.5" font-weight="700">SSH :22 (VPC)</text>
+          <text x="397" y="276" text-anchor="middle" fill="#cbd5e1" font-size="12">CP initiates</text>
+
+          <!-- Workers X Trusted -->
+          <line x1="480" y1="304" x2="320" y2="304" stroke="#ef4444" stroke-width="2.8"/>
+          <rect x="320" y="292" width="156" height="24" rx="12" fill="#2a1216" stroke="#ef4444" stroke-width="1.5"/>
+          <text x="398" y="309" text-anchor="middle" fill="#fca5a5" font-size="12" font-weight="800">✕ BLOCKED · zero inbound</text>
+
+          <!-- Trusted -> Credential Gateway Admin :8443 -->
+          <line x1="314" y1="400" x2="476" y2="400" stroke="#60a5fa" stroke-width="2.6" marker-end="url(#m2-blue)"/>
+          <text x="397" y="389" text-anchor="middle" fill="#93c5fd" font-size="13.5" font-weight="700">HTTPS :8443 Admin</text>
+
+          <!-- CENTER VERTICAL ARROWS (WORKERS -> EGRESS UP / CRED GW DOWN) -->
+          <line x1="616" y1="236" x2="616" y2="198" stroke="#34d399" stroke-width="3" marker-end="url(#m2-green)"/>
+          <rect x="626" y="202" width="218" height="24" rx="6" fill="#0b1222"/>
+          <text x="735" y="219" text-anchor="middle" fill="#6ee7b7" font-size="13" font-weight="700">VPC · :8080 / :3128 (IP-gated)</text>
+
+          <line x1="616" y1="322" x2="616" y2="360" stroke="#34d399" stroke-width="3" marker-end="url(#m2-green)"/>
+          <rect x="626" y="331" width="224" height="24" rx="6" fill="#0b1222"/>
+          <text x="738" y="348" text-anchor="middle" fill="#6ee7b7" font-size="13" font-weight="700">VPC · HTTPS :8444 (IP-gated)</text>
+
+          <!-- CENTER -> RIGHT STRAIGHT HORIZONTAL ARROWS -->
+          <line x1="750" y1="125" x2="902" y2="125" stroke="#34d399" stroke-width="2.6" marker-end="url(#m2-green)"/>
+          <text x="828" y="116" text-anchor="middle" fill="#6ee7b7" font-size="13" font-weight="700">HTTPS</text>
+
+          <line x1="750" y1="171" x2="902" y2="171" stroke="#34d399" stroke-width="2.6" marker-end="url(#m2-green)"/>
+          <text x="828" y="162" text-anchor="middle" fill="#6ee7b7" font-size="13" font-weight="700">HTTPS</text>
+
+          <line x1="750" y1="279" x2="902" y2="279" stroke="#ef4444" stroke-width="2.8"/>
+          <rect x="774" y="266" width="108" height="26" rx="13" fill="#2a1216" stroke="#ef4444" stroke-width="1.5"/>
+          <text x="828" y="284" text-anchor="middle" fill="#fca5a5" font-size="13" font-weight="800">✕ BLOCKED</text>
+
+          <line x1="750" y1="400" x2="902" y2="400" stroke="#34d399" stroke-width="2.8" marker-end="url(#m2-green)"/>
+          <text x="828" y="389" text-anchor="middle" fill="#6ee7b7" font-size="13" font-weight="700">HTTPS + real keys</text>
+        </svg>
+      </div>
+
+      <div class="takeaways">
+        <div class="takeaway">Egress Proxy holds zero API keys; Credential Gateway does zero package parsing or caching.</div>
+        <div class="takeaway emerald">Trusted Linodes accept zero inbound connections from workers.</div>
+      </div>
+    </section>
+
+    <!-- SLIDE 3: INFERENCE & SECRETS FLOW (VPC SOURCE-IP AUTH) -->
+    <section class="slide" data-slide="3" data-title="Inference & Secrets Flow">
+      <div class="slide-header">
+        <div>
+          <div class="kicker emerald">Inference &amp; Secrets</div>
+          <h2>Inference &amp; Secrets Flow (VPC Source-IP Auth)</h2>
+        </div>
+        <div class="legend">
+          <span class="legend-dot dot-blue">Admin Lease</span>
+          <span class="legend-dot dot-amber">Untrusted Worker</span>
+          <span class="legend-dot dot-emerald">Keys-Only GW</span>
+          <span class="legend-dot dot-red">Blocked</span>
+        </div>
+      </div>
+
+      <div class="diagram-area">
+        <svg viewBox="0 0 1160 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Inference and secrets flow using VPC source-IP authentication on the stateless Credential Gateway">
+          <defs>
+            <marker id="m3-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+            </marker>
+            <marker id="m3-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb923c"/>
+            </marker>
+            <marker id="m3-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+            </marker>
+            <marker id="m3-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/>
+            </marker>
+          </defs>
+
+          <!-- Top Control Plane Admin Node above Credential Gateway -->
+          <rect x="598" y="14" width="256" height="58" rx="12" fill="#101e36" stroke="#3b82f6" stroke-width="2.4"/>
+          <text x="726" y="40" text-anchor="middle" fill="#93c5fd" font-size="17" font-weight="800">Control Plane</text>
+          <text x="726" y="61" text-anchor="middle" fill="#cbd5e1" font-size="13">HTTPS :8443</text>
+
+          <line x1="726" y1="72" x2="726" y2="114" stroke="#60a5fa" stroke-width="2.8" marker-end="url(#m3-blue)"/>
+          <rect x="592" y="79" width="268" height="24" rx="6" fill="#0b1222"/>
+          <text x="726" y="96" text-anchor="middle" fill="#dbeafe" font-size="12.5" font-weight="700">PUT / DELETE /admin/workers/{ip}</text>
+
+          <!-- Dashed Worker backdrop -->
+          <rect x="16" y="74" width="438" height="190" rx="14" fill="rgba(249,115,22,0.06)" stroke="#f97316" stroke-width="1.6" stroke-dasharray="7 4"/>
+          <text x="235" y="100" text-anchor="middle" fill="#fdba74" font-size="13.5" font-weight="800" letter-spacing="0.7">THROWAWAY WORKER (0 SECRETS, 0 TOKENS)</text>
+
+          <!-- Node 1: Factory Container -->
+          <rect x="34" y="120" width="174" height="122" rx="12" fill="#231812" stroke="#f97316" stroke-width="2.4"/>
+          <text x="121" y="160" text-anchor="middle" fill="#f8fafc" font-size="17.5" font-weight="800">Factory</text>
+          <text x="121" y="184" text-anchor="middle" fill="#f8fafc" font-size="17.5" font-weight="800">Container</text>
+          <text x="121" y="216" text-anchor="middle" fill="#fdba74" font-size="13.5">No keys / tokens</text>
+
+          <!-- Arrow 1 -> 2 -->
+          <line x1="208" y1="181" x2="256" y2="181" stroke="#fb923c" stroke-width="2.8" marker-end="url(#m3-amber)"/>
+          <text x="233" y="167" text-anchor="middle" fill="#fdba74" font-size="13" font-weight="700">HTTP</text>
+
+          <!-- Node 2: Worker Local Relay -->
+          <rect x="260" y="120" width="176" height="122" rx="12" fill="#231812" stroke="#f97316" stroke-width="2.4"/>
+          <text x="348" y="160" text-anchor="middle" fill="#f8fafc" font-size="17.5" font-weight="800">Worker Local</text>
+          <text x="348" y="184" text-anchor="middle" fill="#f8fafc" font-size="17.5" font-weight="800">Relay</text>
+          <text x="348" y="216" text-anchor="middle" fill="#cbd5e1" font-size="13.5">Stateless · TLS client</text>
+
+          <!-- Arrow 2 -> 3 -->
+          <line x1="436" y1="181" x2="592" y2="181" stroke="#34d399" stroke-width="3.2" marker-end="url(#m3-green)"/>
+          <text x="515" y="166" text-anchor="middle" fill="#6ee7b7" font-size="14" font-weight="800">HTTPS :8444</text>
+          <text x="515" y="201" text-anchor="middle" fill="#d1fae5" font-size="13" font-weight="600">(VPC)</text>
+
+          <!-- Node 3: Credential Gateway -->
+          <rect x="598" y="120" width="256" height="122" rx="12" fill="#0c2220" stroke="#10b981" stroke-width="2.8"/>
+          <text x="726" y="156" text-anchor="middle" fill="#6ee7b7" font-size="18" font-weight="800">Credential Gateway</text>
+          <text x="726" y="183" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="600">Keys only · stateless</text>
+          <text x="726" y="208" text-anchor="middle" fill="#cbd5e1" font-size="13">Lookup VPC IP · ACL + cap + TTL</text>
+
+          <!-- Arrow 3 -> 4 -->
+          <line x1="854" y1="181" x2="942" y2="181" stroke="#60a5fa" stroke-width="2.8" marker-end="url(#m3-blue)"/>
+          <text x="899" y="158" text-anchor="middle" fill="#93c5fd" font-size="13" font-weight="700">HTTPS</text>
+          <text x="899" y="174" text-anchor="middle" fill="#dbeafe" font-size="12.5" font-weight="600">+ real key</text>
+
+          <!-- Node 4: External APIs -->
+          <rect x="946" y="120" width="198" height="122" rx="12" fill="#162033" stroke="#64748b" stroke-width="2.2"/>
+          <text x="1045" y="158" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="800">OpenRouter /</text>
+          <text x="1045" y="182" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="800">Anthropic</text>
+          <text x="1045" y="212" text-anchor="middle" fill="#cbd5e1" font-size="14.5">&amp; Pixabay</text>
+
+          <!-- Red blocked callout below middle -->
+          <rect x="444" y="258" width="380" height="36" rx="18" fill="#2a1216" stroke="#ef4444" stroke-width="1.8"/>
+          <text x="634" y="281" text-anchor="middle" fill="#fca5a5" font-size="14.5" font-weight="800">✕ Idle / Unleased VPC IP → 403 Forbidden</text>
+
+          <!-- 4-step lifecycle strip -->
+          <rect x="18" y="318" width="1124" height="84" rx="14" fill="#162033" stroke="#334155" stroke-width="1.6"/>
+
+          <rect x="34" y="338" width="244" height="44" rx="9" fill="#101e36" stroke="#3b82f6" stroke-width="1.8"/>
+          <text x="156" y="365" text-anchor="middle" fill="#dbeafe" font-size="13.5" font-weight="700">1. PUT /admin/workers/{ip}</text>
+
+          <line x1="278" y1="360" x2="306" y2="360" stroke="#34d399" stroke-width="2.4" marker-end="url(#m3-green)"/>
+
+          <rect x="312" y="338" width="234" height="44" rx="9" fill="#0c2220" stroke="#10b981" stroke-width="1.8"/>
+          <text x="429" y="365" text-anchor="middle" fill="#d1fae5" font-size="13.5" font-weight="700">2. Plain SSH runs factory</text>
+
+          <line x1="546" y1="360" x2="574" y2="360" stroke="#fb923c" stroke-width="2.4" marker-end="url(#m3-amber)"/>
+
+          <rect x="580" y="338" width="268" height="44" rx="9" fill="#231812" stroke="#f97316" stroke-width="1.8"/>
+          <text x="714" y="365" text-anchor="middle" fill="#ffedd5" font-size="13.5" font-weight="700">3. DELETE /admin/workers/{ip}</text>
+
+          <line x1="848" y1="360" x2="876" y2="360" stroke="#ef4444" stroke-width="2.4" marker-end="url(#m3-red)"/>
+
+          <rect x="882" y="338" width="242" height="44" rx="9" fill="#2a1216" stroke="#ef4444" stroke-width="1.8"/>
+          <text x="1003" y="365" text-anchor="middle" fill="#fecaca" font-size="13" font-weight="700">4. Revoke both IPs &amp; delete VM</text>
+        </svg>
+      </div>
+
+      <div class="takeaways">
+        <div class="takeaway emerald">Workers hold zero keys or tokens — authenticated by VPC IP.</div>
+        <div class="takeaway">Per-turn lease enforces ACL, request cap, and hard TTL.</div>
+        <div class="takeaway amber">Revoked on exit and before VM deletion — zero idle spend.</div>
+      </div>
+    </section>
+
+    <!-- SLIDE 4: WARM POOL LIFECYCLE -->
+    <section class="slide" data-slide="4" data-title="Warm Pool Lifecycle">
+      <div class="slide-header">
+        <div>
+          <div class="kicker">Lifecycle &amp; Latency</div>
+          <h2>Warm Pool: Chat vs. Build Lifecycle</h2>
+        </div>
+        <div class="legend">
+          <span class="legend-dot dot-blue">Warm Pool</span>
+          <span class="legend-dot dot-amber">Single-Tenant VPC VM</span>
+          <span class="legend-dot dot-red">Revoke &amp; Delete</span>
+        </div>
+      </div>
+
+      <div class="diagram-area">
+        <svg viewBox="0 0 1160 396" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two-lane horizontal timeline comparing Interactive Chat and Build or Validator Run lifecycles from a Linode VPC warm pool">
+          <defs>
+            <marker id="m4-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+            </marker>
+            <marker id="m4-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb923c"/>
+            </marker>
+            <marker id="m4-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/>
+            </marker>
+          </defs>
+
+          <!-- LANE 1: INTERACTIVE CHAT -->
+          <rect x="20" y="20" width="1120" height="166" rx="16" fill="#131e33" stroke="#334155" stroke-width="1.8"/>
+          <text x="44" y="50" fill="#93c5fd" font-size="14.5" font-weight="800" letter-spacing="0.8">LANE 1 · INTERACTIVE CHAT</text>
+
+          <rect x="44" y="68" width="194" height="92" rx="12" fill="#101e36" stroke="#3b82f6" stroke-width="2.4"/>
+          <text x="141" y="108" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="800">Warm Pool</text>
+          <text x="141" y="135" text-anchor="middle" fill="#93c5fd" font-size="15">2–5 clean VMs</text>
+
+          <line x1="238" y1="114" x2="314" y2="114" stroke="#60a5fa" stroke-width="2.8" marker-end="url(#m4-blue)"/>
+          <text x="276" y="100" text-anchor="middle" fill="#93c5fd" font-size="14" font-weight="700">&lt;1s claim</text>
+
+          <rect x="318" y="68" width="212" height="92" rx="12" fill="#231812" stroke="#f97316" stroke-width="2.4"/>
+          <text x="424" y="106" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="800">Turn 1</text>
+          <text x="424" y="134" text-anchor="middle" fill="#fdba74" font-size="14.5">IP lease · sync /state</text>
+
+          <line x1="530" y1="114" x2="606" y2="114" stroke="#fb923c" stroke-width="2.8" marker-end="url(#m4-amber)"/>
+          <text x="568" y="100" text-anchor="middle" fill="#fdba74" font-size="13.5" font-weight="700">same VM</text>
+
+          <rect x="610" y="68" width="228" height="92" rx="12" fill="#231812" stroke="#f97316" stroke-width="2.4"/>
+          <text x="724" y="106" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="800">Turns 2..N</text>
+          <text x="724" y="134" text-anchor="middle" fill="#cbd5e1" font-size="14.5">~0.5s · fresh container</text>
+
+          <line x1="838" y1="114" x2="926" y2="114" stroke="#ef4444" stroke-width="2.8" marker-end="url(#m4-red)"/>
+          <text x="882" y="100" text-anchor="middle" fill="#fca5a5" font-size="13.5" font-weight="700">10–15m idle</text>
+
+          <rect x="930" y="68" width="186" height="92" rx="12" fill="#2a1216" stroke="#ef4444" stroke-width="2.4"/>
+          <text x="1023" y="106" text-anchor="middle" fill="#fecaca" font-size="18" font-weight="800">Delete VM</text>
+          <text x="1023" y="134" text-anchor="middle" fill="#fca5a5" font-size="14">revoke IPs, delete</text>
+
+          <!-- LANE 2: BUILD / VALIDATOR RUN -->
+          <rect x="20" y="210" width="1120" height="166" rx="16" fill="#131e33" stroke="#334155" stroke-width="1.8"/>
+          <text x="44" y="240" fill="#6ee7b7" font-size="14.5" font-weight="800" letter-spacing="0.8">LANE 2 · BUILD / VALIDATOR RUN</text>
+
+          <rect x="44" y="258" width="194" height="92" rx="12" fill="#101e36" stroke="#3b82f6" stroke-width="2.4"/>
+          <text x="141" y="298" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="800">Warm Pool</text>
+          <text x="141" y="325" text-anchor="middle" fill="#93c5fd" font-size="15">2–5 clean VMs</text>
+
+          <line x1="238" y1="304" x2="314" y2="304" stroke="#60a5fa" stroke-width="2.8" marker-end="url(#m4-blue)"/>
+          <text x="276" y="290" text-anchor="middle" fill="#93c5fd" font-size="14" font-weight="700">&lt;1s claim</text>
+
+          <rect x="318" y="258" width="212" height="92" rx="12" fill="#231812" stroke="#f97316" stroke-width="2.4"/>
+          <text x="424" y="296" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="800">Fresh VM</text>
+          <text x="424" y="324" text-anchor="middle" fill="#fdba74" font-size="14.5">1 isolated job</text>
+
+          <line x1="530" y1="304" x2="606" y2="304" stroke="#fb923c" stroke-width="2.8" marker-end="url(#m4-amber)"/>
+          <text x="568" y="290" text-anchor="middle" fill="#fdba74" font-size="13.5" font-weight="700">finish</text>
+
+          <rect x="610" y="258" width="228" height="92" rx="12" fill="#0c2220" stroke="#10b981" stroke-width="2.4"/>
+          <text x="724" y="296" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="800">Stream /output</text>
+          <text x="724" y="324" text-anchor="middle" fill="#6ee7b7" font-size="14.5">back to Control Plane</text>
+
+          <line x1="838" y1="304" x2="926" y2="304" stroke="#ef4444" stroke-width="2.8" marker-end="url(#m4-red)"/>
+          <text x="882" y="290" text-anchor="middle" fill="#fca5a5" font-size="13.5" font-weight="700">immediately</text>
+
+          <rect x="930" y="258" width="186" height="92" rx="12" fill="#2a1216" stroke="#ef4444" stroke-width="2.4"/>
+          <text x="1023" y="296" text-anchor="middle" fill="#fecaca" font-size="18" font-weight="800">Delete VM</text>
+          <text x="1023" y="324" text-anchor="middle" fill="#fca5a5" font-size="14">revoke IPs, delete</text>
+        </svg>
+      </div>
+
+      <div class="takeaways">
+        <div class="takeaway">Warm pool hides VM boot time.</div>
+        <div class="takeaway emerald">/state syncs back after every turn.</div>
+        <div class="takeaway amber">VMs are never reused across customers or miners.</div>
+      </div>
+    </section>
+
+    <!-- SLIDE 5: CONTROLLED EGRESS & SOURCE-IP GATING -->
+    <section class="slide" data-slide="5" data-title="Controlled Egress & IP Gating">
+      <div class="slide-header">
+        <div>
+          <div class="kicker emerald">Network Boundary</div>
+          <h2>Controlled Egress &amp; Source-IP Gating</h2>
+        </div>
+        <div class="legend">
+          <span class="legend-dot dot-blue">Admin Gate</span>
+          <span class="legend-dot dot-emerald">Allowed Door</span>
+          <span class="legend-dot dot-red">Blocked</span>
+        </div>
+      </div>
+
+      <div class="diagram-area">
+        <svg viewBox="0 0 1160 422" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three-column diagram showing VPC Worker inside Linode Cloud Firewall, dedicated zero-key Egress Proxy Linode with two IP-gated doors, and upstream GHCR and PyPI/npm">
+          <defs>
+            <marker id="m5-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+            </marker>
+            <marker id="m5-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+            </marker>
+          </defs>
+
+          <!-- Top Admin API node -->
+          <rect x="406" y="14" width="424" height="66" rx="12" fill="#101e36" stroke="#3b82f6" stroke-width="2.4"/>
+          <text x="618" y="42" text-anchor="middle" fill="#93c5fd" font-size="16.5" font-weight="800">Control Plane → Egress Admin API</text>
+          <text x="618" y="65" text-anchor="middle" fill="#cbd5e1" font-size="13.5">HTTPS :8443 · PUT/DELETE /admin/workers/{vpc_ip}</text>
+          <line x1="618" y1="80" x2="618" y2="112" stroke="#60a5fa" stroke-width="2.8" marker-end="url(#m5-blue)"/>
+
+          <!-- LEFT: Worker inside Cloud Firewall -->
+          <rect x="20" y="118" width="322" height="288" rx="16" fill="#0c2220" stroke="#10b981" stroke-width="2.8" stroke-dasharray="9 5"/>
+          <text x="181" y="150" text-anchor="middle" fill="#6ee7b7" font-size="15" font-weight="800" letter-spacing="0.5">LINODE CLOUD FIREWALL</text>
+
+          <rect x="46" y="172" width="270" height="114" rx="12" fill="#231812" stroke="#f97316" stroke-width="2.4"/>
+          <text x="181" y="208" text-anchor="middle" fill="#f8fafc" font-size="17.5" font-weight="800">Throwaway Worker (VPC)</text>
+          <text x="181" y="236" text-anchor="middle" fill="#6ee7b7" font-size="13.5" font-weight="700">OUT: Egress :8080 / :3128 only</text>
+          <text x="181" y="260" text-anchor="middle" fill="#cbd5e1" font-size="12.5">Cred GW :8444 is separate</text>
+
+          <!-- Blocked Direct Internet / DNS / Internal -->
+          <line x1="181" y1="286" x2="181" y2="332" stroke="#ef4444" stroke-width="3"/>
+          <rect x="52" y="330" width="258" height="48" rx="10" fill="#2a1216" stroke="#ef4444" stroke-width="2"/>
+          <text x="181" y="352" text-anchor="middle" fill="#fca5a5" font-size="14" font-weight="800">✕ BLOCKED</text>
+          <text x="181" y="370" text-anchor="middle" fill="#fecaca" font-size="13">Direct Internet · DNS · Internal</text>
+
+          <!-- CENTER: Dedicated Egress Proxy Linode (0 Keys) -->
+          <rect x="406" y="118" width="424" height="288" rx="16" fill="#0c2220" stroke="#10b981" stroke-width="2.8"/>
+          <text x="618" y="152" text-anchor="middle" fill="#6ee7b7" font-size="15.5" font-weight="800" letter-spacing="0.5">EGRESS PROXY LINODE (0 KEYS)</text>
+
+          <!-- Door 1: :3128 -->
+          <rect x="434" y="176" width="368" height="94" rx="12" fill="#0f172a" stroke="#10b981" stroke-width="2"/>
+          <text x="456" y="209" fill="#f8fafc" font-size="17.5" font-weight="800">Door 1 · :3128 GHCR Pull</text>
+          <text x="456" y="235" fill="#cbd5e1" font-size="14.5">Open for docker pull only</text>
+          <text x="456" y="256" fill="#fbbf24" font-size="13.5" font-weight="700">Closed before factory starts</text>
+
+          <!-- Door 2: :8080 -->
+          <rect x="434" y="288" width="368" height="96" rx="12" fill="#0f172a" stroke="#10b981" stroke-width="2"/>
+          <text x="456" y="321" fill="#f8fafc" font-size="17.5" font-weight="800">Door 2 · :8080 PyPI / npm</text>
+          <text x="456" y="347" fill="#cbd5e1" font-size="14.5">Open for full-stack / install only</text>
+          <text x="456" y="368" fill="#6ee7b7" font-size="13.5" font-weight="700">GET / HEAD only (PUT / POST = 405)</text>
+
+          <!-- Arrows Worker -> Doors -->
+          <path d="M 316 216 L 428 216" fill="none" stroke="#34d399" stroke-width="2.8" marker-end="url(#m5-green)"/>
+          <rect x="334" y="189" width="84" height="22" rx="5" fill="#0b1222"/>
+          <text x="376" y="205" text-anchor="middle" fill="#6ee7b7" font-size="13" font-weight="700">HTTP :3128</text>
+
+          <path d="M 316 248 L 376 248 L 376 336 L 428 336" fill="none" stroke="#34d399" stroke-width="2.8" marker-end="url(#m5-green)"/>
+          <rect x="334" y="342" width="84" height="22" rx="5" fill="#0b1222"/>
+          <text x="376" y="358" text-anchor="middle" fill="#6ee7b7" font-size="13" font-weight="700">HTTP :8080</text>
+
+          <!-- RIGHT: Upstreams -->
+          <rect x="920" y="176" width="218" height="94" rx="12" fill="#162033" stroke="#64748b" stroke-width="2.2"/>
+          <text x="1029" y="218" text-anchor="middle" fill="#f8fafc" font-size="20" font-weight="800">GHCR</text>
+          <text x="1029" y="246" text-anchor="middle" fill="#cbd5e1" font-size="14">Container images</text>
+
+          <rect x="920" y="288" width="218" height="96" rx="12" fill="#162033" stroke="#64748b" stroke-width="2.2"/>
+          <text x="1029" y="330" text-anchor="middle" fill="#f8fafc" font-size="20" font-weight="800">PyPI / npm</text>
+          <text x="1029" y="358" text-anchor="middle" fill="#cbd5e1" font-size="14">Cached packages</text>
+
+          <!-- Arrows Doors -> Upstreams -->
+          <line x1="802" y1="223" x2="914" y2="223" stroke="#34d399" stroke-width="2.8" marker-end="url(#m5-green)"/>
+          <text x="860" y="211" text-anchor="middle" fill="#6ee7b7" font-size="14" font-weight="700">HTTPS</text>
+
+          <line x1="802" y1="336" x2="914" y2="336" stroke="#34d399" stroke-width="2.8" marker-end="url(#m5-green)"/>
+          <text x="860" y="324" text-anchor="middle" fill="#6ee7b7" font-size="14" font-weight="700">HTTPS</text>
+        </svg>
+      </div>
+
+      <div class="takeaways">
+        <div class="takeaway emerald">Cloud Firewall enforces rules outside the guest VM.</div>
+        <div class="takeaway">Control Plane gates <code>:3128</code> and <code>:8080</code> by worker IP and phase.</div>
+      </div>
+    </section>
+
+    <!-- SLIDE 6: VALIDATOR & JUDGE COMMUNICATION -->
+    <section class="slide" data-slide="6" data-title="Validator & Judge">
+      <div class="slide-header">
+        <div>
+          <div class="kicker">Component Split</div>
+          <h2>Validator &amp; Judge Communication</h2>
+        </div>
+        <div class="legend">
+          <span class="legend-dot dot-blue">Trusted Validator</span>
+          <span class="legend-dot dot-emerald">SSH RPC (VPC)</span>
+          <span class="legend-dot dot-amber">Throwaway Sandbox</span>
+        </div>
+      </div>
+
+      <div class="diagram-area">
+        <svg viewBox="0 0 1160 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two-zone diagram showing Trusted Validator Linode communicating over VPC SSH RPC to a Throwaway App Linode">
+          <defs>
+            <marker id="m6-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+            </marker>
+            <marker id="m6-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+            </marker>
+          </defs>
+
+          <!-- LEFT ZONE: TRUSTED VALIDATOR LINODE -->
+          <rect x="20" y="26" width="460" height="346" rx="16" fill="#101e36" stroke="#3b82f6" stroke-width="2.8"/>
+          <text x="250" y="60" text-anchor="middle" fill="#93c5fd" font-size="16" font-weight="800" letter-spacing="0.6">TRUSTED VALIDATOR LINODE</text>
+
+          <rect x="48" y="84" width="166" height="92" rx="11" fill="#162642" stroke="#3b82f6" stroke-width="2"/>
+          <text x="131" y="126" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="800">Validator</text>
+          <text x="131" y="152" text-anchor="middle" fill="#cbd5e1" font-size="13.5">file protocol v1</text>
+
+          <line x1="214" y1="130" x2="274" y2="130" stroke="#60a5fa" stroke-width="2.6" marker-end="url(#m6-blue)"/>
+          <text x="247" y="114" text-anchor="middle" fill="#93c5fd" font-size="12" font-weight="700">protocol v1</text>
+
+          <rect x="280" y="84" width="174" height="92" rx="11" fill="#162642" stroke="#10b981" stroke-width="2"/>
+          <text x="367" y="124" text-anchor="middle" fill="#6ee7b7" font-size="16.5" font-weight="800">executor-bridge</text>
+          <text x="367" y="150" text-anchor="middle" fill="#cbd5e1" font-size="14">no Docker</text>
+
+          <line x1="367" y1="176" x2="367" y2="218" stroke="#60a5fa" stroke-width="2.6" marker-end="url(#m6-blue)"/>
+          <text x="406" y="202" fill="#93c5fd" font-size="13" font-weight="700">local</text>
+
+          <rect x="48" y="224" width="406" height="118" rx="12" fill="#162642" stroke="#3b82f6" stroke-width="2.2"/>
+          <text x="251" y="268" text-anchor="middle" fill="#f8fafc" font-size="19" font-weight="800">factory-horde-judge</text>
+          <text x="251" y="298" text-anchor="middle" fill="#6ee7b7" font-size="15" font-weight="600">Writes /report/report.json locally</text>
+          <text x="251" y="322" text-anchor="middle" fill="#94a3b8" font-size="13.5">First-party controller</text>
+
+          <!-- CENTER ARROW: SSH RPC (VPC) -->
+          <line x1="480" y1="278" x2="672" y2="278" stroke="#34d399" stroke-width="3.2" marker-end="url(#m6-green)"/>
+          <rect x="498" y="226" width="164" height="40" rx="10" fill="#0c2220" stroke="#10b981" stroke-width="1.8"/>
+          <text x="580" y="252" text-anchor="middle" fill="#6ee7b7" font-size="15.5" font-weight="800">SSH RPC (VPC)</text>
+          <text x="580" y="302" text-anchor="middle" fill="#d1fae5" font-size="13.5" font-weight="600">trusted initiates</text>
+          <text x="580" y="322" text-anchor="middle" fill="#cbd5e1" font-size="13">run cmd · trigger install</text>
+          <text x="580" y="340" text-anchor="middle" fill="#cbd5e1" font-size="13">fetch PNG</text>
+
+          <!-- RIGHT ZONE: THROWAWAY APP LINODE -->
+          <rect x="678" y="26" width="462" height="346" rx="16" fill="#231812" stroke="#f97316" stroke-width="2.8"/>
+          <text x="909" y="60" text-anchor="middle" fill="#fdba74" font-size="16" font-weight="800" letter-spacing="0.6">THROWAWAY APP LINODE</text>
+
+          <rect x="708" y="86" width="402" height="90" rx="12" fill="#0f172a" stroke="#f97316" stroke-width="2"/>
+          <text x="909" y="126" text-anchor="middle" fill="#f8fafc" font-size="18.5" font-weight="800">App Container</text>
+          <text x="909" y="154" text-anchor="middle" fill="#6ee7b7" font-size="15" font-weight="700">--network none</text>
+
+          <!-- Shared /app/.deps -->
+          <line x1="909" y1="176" x2="909" y2="196" stroke="#60a5fa" stroke-width="2.4"/>
+          <rect x="774" y="196" width="270" height="38" rx="9" fill="#101e36" stroke="#3b82f6" stroke-width="1.8"/>
+          <text x="909" y="221" text-anchor="middle" fill="#93c5fd" font-size="15" font-weight="700">Shared /app/.deps</text>
+          <line x1="909" y1="234" x2="909" y2="254" stroke="#60a5fa" stroke-width="2.4"/>
+
+          <rect x="708" y="254" width="402" height="90" rx="12" fill="#0f172a" stroke="#10b981" stroke-width="2"/>
+          <text x="909" y="294" text-anchor="middle" fill="#f8fafc" font-size="18.5" font-weight="800">Short-Lived Install Container</text>
+          <text x="909" y="322" text-anchor="middle" fill="#6ee7b7" font-size="14" font-weight="600">→ :8080 Egress Proxy (VPC IP-gated)</text>
+        </svg>
+      </div>
+
+      <div class="takeaways">
+        <div class="takeaway">File protocol v1 stays untouched.</div>
+        <div class="takeaway emerald">Judge controller and scores stay on trusted Linode.</div>
+        <div class="takeaway amber">Full-stack <code>Dockerfile</code> judging uses a separate VM.</div>
+      </div>
+    </section>
+
+    <!-- SLIDE 7: COST & PHASED ROLLOUT -->
+    <section class="slide" data-slide="7" data-title="Cost & Phased Rollout">
+      <div class="slide-header">
+        <div>
+          <div class="kicker">Cost &amp; Rollout</div>
+          <h2>Cost &amp; Phased Rollout</h2>
+        </div>
+        <span class="badge blue">4 GB Linode ≈ $0.036/hr + $5 Cred GW + $5–$12 Egress</span>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-title">Estimated Worker Infra</div>
+          <div class="panel-note">Includes 3-VM warm pool + marginal VMs + separate gateways</div>
+
+          <div class="metric-card">
+            <div>
+              <div class="metric-label">Early / Refinery</div>
+              <div class="metric-sub">100 chats + 50 builds / mo</div>
+            </div>
+            <div class="metric-val">~$87–$102/mo</div>
+          </div>
+
+          <div class="metric-card">
+            <div>
+              <div class="metric-label">Moderate Mainnet</div>
+              <div class="metric-sub">500 chats + 200 builds / mo</div>
+            </div>
+            <div class="metric-val">~$119–$139/mo</div>
+          </div>
+
+          <div class="metric-card amber">
+            <div>
+              <div class="metric-label">High Growth</div>
+              <div class="metric-sub">5,000 chats + 1,000 builds / mo</div>
+            </div>
+            <div class="metric-val">~$310–$330/mo</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">Rollout Phases</div>
+          <div class="panel-note">Prove on Refinery before promoting to mainnet</div>
+
+          <div class="phase-card">
+            <div class="phase-pill blue">Phase 1 · Refinery</div>
+            <div class="phase-text">Credential Gateway + Egress Proxy + Linode VPC + Facilitator Warm Pool</div>
+          </div>
+
+          <div class="phase-card">
+            <div class="phase-pill emerald">Phase 2 · Refinery</div>
+            <div class="phase-text">Validator <code>executor-bridge</code> + Judge Split</div>
+          </div>
+
+          <div class="phase-card">
+            <div class="phase-pill amber">Phase 3 · Mainnet</div>
+            <div class="phase-text">Subnet 12 rollout + legacy executor cleanup</div>
+          </div>
+
+          <div class="phase-card">
+            <div class="phase-pill slate">Phase 4 · Optional</div>
+            <div class="phase-text">Tier 2 Custom-Domain Egress · Full-stack Judging VM · High-scale Interview Packing</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 8: VALIDATION & NEXT STEPS -->
+    <section class="slide" data-slide="8" data-title="Validation & Next Steps">
+      <div class="slide-header">
+        <div>
+          <div class="kicker emerald">Evidence &amp; Execution</div>
+          <h2>Validation &amp; Next Steps</h2>
+        </div>
+        <span class="badge emerald">100% Offline Deck</span>
+      </div>
+
+      <div class="two-col even">
+        <div class="panel">
+          <div class="panel-title">Proven Locally</div>
+
+          <div class="proof-row">
+            <div>
+              <div class="proof-name">Hardened <code>runc</code> containment</div>
+              <div class="proof-detail">Non-kernel-disclosure probes</div>
+            </div>
+            <div class="proof-score">21 / 21</div>
+          </div>
+
+          <div class="proof-row">
+            <div>
+              <div class="proof-name">Deterministic Chromium audits</div>
+              <div class="proof-detail">Bit-identical JSON &amp; PNGs</div>
+            </div>
+            <div class="proof-score">3.335s</div>
+          </div>
+
+          <div class="proof-row">
+            <div>
+              <div class="proof-name">VPC source-IP credential gateway</div>
+              <div class="proof-detail">Zero keys or tokens; instant revoke + TTL</div>
+            </div>
+            <div class="proof-score">13 / 13</div>
+          </div>
+
+          <div class="proof-row">
+            <div>
+              <div class="proof-name">Read-only egress proxy &amp; IP gating</div>
+              <div class="proof-detail">GET/HEAD only, phase-gated <code>:3128</code>/<code>:8080</code></div>
+            </div>
+            <div class="proof-score">17 / 17</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">Immediate Next Steps</div>
+
+          <div class="step-card">
+            <div class="step-num">1</div>
+            <div>
+              <div class="step-title">1-hour live Linode VPC spike (~$0.10)</div>
+              <div class="step-desc">Confirm VPC + Cloud Firewall <code>DROP</code> rules, golden-image boot, HTTPS <code>:8444</code> SSE streaming, and <code>:3128</code> pull revocation.</div>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">2</div>
+            <div>
+              <div class="step-title">Start Phase 1 implementation</div>
+              <div class="step-desc">Egress Proxy → Credential Gateway → Linode VPC Pool → <code>LinodeSshBackend</code> (<code>IMPLEMENTATION_PLAN.md</code>).</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- HUD -->
+    <div id="hud">
+      <div class="hud-left">
+        <span class="hud-title" id="hud-slide-title">Title</span>
+      </div>
+      <div class="hud-right">
+        <button class="hud-btn" id="btn-prev" title="Previous slide (Left Arrow)">‹ Prev</button>
+        <span id="slide-counter">1 / 8</span>
+        <button class="hud-btn" id="btn-next" title="Next slide (Right Arrow / Space)">Next ›</button>
+        <button class="hud-btn" id="btn-fs" title="Toggle fullscreen (F)">⛶</button>
+      </div>
+    </div>
+    <div id="progress-track"><div id="progress-bar"></div></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const stage = document.getElementById("stage");
+  const slides = Array.from(document.querySelectorAll(".slide"));
+  const counter = document.getElementById("slide-counter");
+  const titleEl = document.getElementById("hud-slide-title");
+  const progressBar = document.getElementById("progress-bar");
+  const btnPrev = document.getElementById("btn-prev");
+  const btnNext = document.getElementById("btn-next");
+  const btnFs = document.getElementById("btn-fs");
+
+  let current = 0;
+
+  function fitStage() {
+    const pad = 16;
+    const scaleX = (window.innerWidth - pad) / 1280;
+    const scaleY = (window.innerHeight - pad) / 720;
+    const scale = Math.min(scaleX, scaleY, 1.35);
+    stage.style.transform = "scale(" + Math.max(scale, 0.2) + ")";
+  }
+
+  function showSlide(index) {
+    const clamped = Math.max(0, Math.min(slides.length - 1, index));
+    slides.forEach(function (el, i) {
+      el.classList.remove("active", "exit-left");
+      if (i === clamped) {
+        el.classList.add("active");
+      } else if (i < clamped) {
+        el.classList.add("exit-left");
+      }
+    });
+    current = clamped;
+    counter.textContent = (current + 1) + " / " + slides.length;
+    titleEl.textContent = slides[current].getAttribute("data-title") || "";
+    progressBar.style.width = (((current + 1) / slides.length) * 100).toFixed(2) + "%";
+    btnPrev.disabled = current === 0;
+    btnNext.disabled = current === slides.length - 1;
+    try {
+      history.replaceState(null, "", "#slide-" + (current + 1));
+    } catch (_) {}
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      if (document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(function () {});
+      }
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen().catch(function () {});
+    }
+  }
+
+  btnPrev.addEventListener("click", function () { showSlide(current - 1); });
+  btnNext.addEventListener("click", function () { showSlide(current + 1); });
+  btnFs.addEventListener("click", toggleFullscreen);
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+      e.preventDefault();
+      showSlide(current + 1);
+    } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+      e.preventDefault();
+      showSlide(current - 1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      showSlide(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      showSlide(slides.length - 1);
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      toggleFullscreen();
+    }
+  });
+
+  window.addEventListener("resize", fitStage);
+
+  const hashMatch = /^#slide-(\d+)$/.exec(window.location.hash || "");
+  if (hashMatch) {
+    const parsed = parseInt(hashMatch[1], 10) - 1;
+    if (!isNaN(parsed) && parsed >= 0 && parsed < slides.length) {
+      current = parsed;
+    }
+  }
+
+  fitStage();
+  showSlide(current);
+})();
+</script>
+</body>
+</html>
