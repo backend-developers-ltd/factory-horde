@@ -1,0 +1,431 @@
+{
+  "experiment": "exp1_runtime_matrix",
+  "run_id": "exp1-1797832099-336dfd2c",
+  "host": {
+    "timestamp_utc": "2026-12-21T05:48:19Z",
+    "hostname": "local-vm",
+    "os_pretty_name": "Ubuntu 26.04.1 LTS",
+    "kernel_release": "7.0.0-48-generic",
+    "kernel_version": "#48-Ubuntu SMP PREEMPT_DYNAMIC Wed Dec  2 13:12:37 UTC 2026",
+    "architecture": "x86_64",
+    "cpu_count": 8,
+    "memory_total_bytes": 32319803392,
+    "docker_version": "28.5.1",
+    "docker_storage_driver": "overlay2",
+    "docker_cgroup_version": "2",
+    "docker_cgroup_driver": "systemd",
+    "runc_version": "runc version 1.3.0",
+    "uid": 1000,
+    "gid": 1000
+  },
+  "requested_runtimes": [
+    "runc"
+  ],
+  "iterations": 5,
+  "suites": [
+    "cold_start",
+    "cp_and_exec_streaming",
+    "chromium_site_audit",
+    "network_hotswap_and_separate_install",
+    "concurrent_multi_factory"
+  ],
+  "results": {
+    "runc": {
+      "availability": {
+        "available": true,
+        "path": "runc"
+      },
+      "suites": {
+        "cold_start": {
+          "python_3_14_slim": {
+            "min": 0.3892,
+            "p50": 0.4258,
+            "p95": 0.4794,
+            "max": 0.4832,
+            "mean": 0.4305,
+            "samples": [
+              0.3897,
+              0.4644,
+              0.4832,
+              0.4258,
+              0.3892
+            ],
+            "exit_codes": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "errors": []
+          },
+          "fh_behavioral_task7": {
+            "min": 0.4935,
+            "p50": 0.5318,
+            "p95": 0.5462,
+            "max": 0.5497,
+            "mean": 0.5203,
+            "samples": [
+              0.5318,
+              0.4935,
+              0.4943,
+              0.5497,
+              0.532
+            ],
+            "exit_codes": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "outputs_ok": [
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "errors": []
+          },
+          "fh_miner_pipeline_probe": {
+            "min": 0.3803,
+            "p50": 0.4286,
+            "p95": 0.4536,
+            "max": 0.4552,
+            "mean": 0.4265,
+            "samples": [
+              0.4469,
+              0.4214,
+              0.4286,
+              0.4552,
+              0.3803
+            ],
+            "exit_codes": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "errors": []
+          }
+        },
+        "cp_and_exec_streaming": {
+          "sandbox_has_file_cp": {
+            "ok": true,
+            "create_rc": 0,
+            "create_s": 0.0792,
+            "cp_s": 0.025,
+            "tar_bytes": 22016,
+            "error": null
+          },
+          "application_exec_streaming": {
+            "cli_exec_ok": true,
+            "cli_exec_s": 0.065,
+            "api_exec_exit_code": 0,
+            "api_exec_elapsed_s": 0.067,
+            "payload_bytes_sent": 65536,
+            "payload_bytes_received": 65536,
+            "sha256_match": true,
+            "expected_sha256": "75942bb50f51395070de849e3fafe8f0a30e77078309000571a8159e301b0bc8",
+            "received_sha256": "75942bb50f51395070de849e3fafe8f0a30e77078309000571a8159e301b0bc8",
+            "stderr_ok": true,
+            "stderr_preview": "STDERR_OK",
+            "trailing_bytes": 0
+          }
+        },
+        "chromium_site_audit": {
+          "default": {
+            "variant": "default",
+            "ok": true,
+            "extra_create_args": [],
+            "audit_cmd": [
+              "timeout",
+              "-k",
+              "5",
+              "120",
+              "/usr/local/bin/python3",
+              "-I",
+              "/usr/local/bin/site-audit"
+            ],
+            "setup_s": 0.3313,
+            "audit_s": 3.0036,
+            "total_s": 3.335,
+            "exit_code": 0,
+            "stdout_summary": {
+              "blank": false,
+              "contrast": {
+                "1280": {
+                  "incomplete": 0,
+                  "share": 0.0,
+                  "violations": 0
+                },
+                "390": {
+                  "incomplete": 0,
+                  "share": 0.0,
+                  "violations": 0
+                }
+              },
+              "defects": [],
+              "failed_request_count": 0,
+              "failed_requests": [],
+              "imagery": {
+                "broken": 0,
+                "candidates": 0,
+                "distorted": 0,
+                "present": false
+              },
+              "overflow": {
+                "1280": false,
+                "390": false,
+                "768": false
+              },
+              "overlaps": {
+                "1280": 0,
+                "390": 0
+              },
+              "page_errors": 0,
+              "rendered": true,
+              "routine": "visual-v1",
+              "screenshots": {
+                "desktop-second": {
+                  "path": "/tmp/visual/desktop-second.png",
+                  "scale": 1.0,
+                  "scroll_y": 0
+                },
+                "desktop-top": {
+                  "path": "/tmp/visual/desktop-top.png",
+                  "scale": 1.0,
+                  "scroll_y": 0
+                },
+                "mobile-top": {
+                  "path": "/tmp/visual/mobile-top.png",
+                  "scale": 1.0,
+                  "scroll_y": 0
+                }
+              },
+              "site": "index.html",
+              "small_text_share": {
+                "1280": 0,
+                "390": 0
+              },
+              "status": 200
+            },
+            "stdout_raw": null,
+            "stderr": "",
+            "artifacts": {
+              "audit.json": {
+                "bytes": 1473,
+                "sha256": "6b3cadeb3905a08db7107b7140e1f6701c470f70a2d66c574a8c738cb7b6a890"
+              },
+              "desktop-second.png": {
+                "bytes": 10148,
+                "sha256": "46fa2f5395d2debb290aa119d7b1585bc2a1e50b1950ee4422c2a7189a945ce0"
+              },
+              "desktop-top.png": {
+                "bytes": 10148,
+                "sha256": "46fa2f5395d2debb290aa119d7b1585bc2a1e50b1950ee4422c2a7189a945ce0"
+              },
+              "mobile-top.png": {
+                "bytes": 7848,
+                "sha256": "48ae7196d8930451994fbe4f8592801093219d458bddacbbb042018643b30134"
+              }
+            }
+          },
+          "mitigations": {}
+        },
+        "network_hotswap_and_separate_install": {
+          "dynamic_hotswap": {
+            "network_mode": "internal_only",
+            "initial_networks": [
+              "none"
+            ],
+            "disconnect_none": {
+              "ok": true,
+              "rc": 0,
+              "stderr": ""
+            },
+            "connect_peer_net": {
+              "ok": true,
+              "rc": 0,
+              "stderr": ""
+            },
+            "networks_during_connect": [
+              "exp1-1797832099-336dfd2c-runc-hotswap-net"
+            ],
+            "http_fetch_while_connected": {
+              "ok": true,
+              "target": "http://172.19.0.2:8080/",
+              "rc": 0,
+              "stdout": "PEER_OK_42",
+              "stderr": ""
+            },
+            "disconnect_peer_net": {
+              "ok": true,
+              "rc": 0,
+              "stderr": ""
+            },
+            "reconnect_none": {
+              "ok": true,
+              "rc": 0,
+              "stderr": ""
+            },
+            "final_networks": [
+              "none"
+            ],
+            "overall_ok": true
+          },
+          "separate_install_container": {
+            "network_mode": "internal_only",
+            "app_networks_before": [
+              "none"
+            ],
+            "installer_elapsed_s": 0.5465,
+            "installer_ok": true,
+            "installer_stdout": "WROTE 35",
+            "installer_stderr": "",
+            "app_networks_after_install": [
+              "none"
+            ],
+            "app_import_ok": true,
+            "app_import_stdout": "INSTALLED_VIA_SIDECAR_99",
+            "app_import_stderr": "",
+            "app_networks_final": [
+              "none"
+            ],
+            "always_network_none": true,
+            "overall_ok": true
+          },
+          "isolated_gateway_peer_probe": {
+            "network_mode": "internal_plus_gateway_mode_isolated",
+            "peer_ip": "172.19.0.1",
+            "ok": false,
+            "rc": 1,
+            "stdout": "",
+            "stderr": ".14/urllib/request.py\", line 504, in _open\n    result = self._call_chain(self.handle_open, protocol, protocol +\n                              '_open', req)\n  File \"/usr/local/lib/python3.14/urllib/request.py\", line 464, in _call_chain\n    result = func(*args)\n  File \"/usr/local/lib/python3.14/urllib/request.py\", line 1440, in http_open\n    return self.do_open(http.client.HTTPConnection, req)\n           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.14/urllib/request.py\", line 1414, in do_open\n    raise URLError(err)\nurllib.error.URLError: <urlopen error timed out>"
+          }
+        },
+        "concurrent_multi_factory": {
+          "count": 4,
+          "all_outputs_ok": true,
+          "outputs_ok": 4,
+          "total_cross_container_probes": 12,
+          "cross_container_connections_succeeded": 0,
+          "concurrent_wall_s": 1.3962,
+          "single_worker_wall_s": 0.6236,
+          "workers": [
+            {
+              "idx": 0,
+              "ip": "172.19.0.1",
+              "exit_code": 0,
+              "output_ok": true,
+              "probes": [
+                {
+                  "target": 1,
+                  "ip": "172.20.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                },
+                {
+                  "target": 2,
+                  "ip": "172.21.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                },
+                {
+                  "target": 3,
+                  "ip": "172.22.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                }
+              ]
+            },
+            {
+              "idx": 1,
+              "ip": "172.20.0.1",
+              "exit_code": 0,
+              "output_ok": true,
+              "probes": [
+                {
+                  "target": 0,
+                  "ip": "172.19.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                },
+                {
+                  "target": 2,
+                  "ip": "172.21.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                },
+                {
+                  "target": 3,
+                  "ip": "172.22.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                }
+              ]
+            },
+            {
+              "idx": 2,
+              "ip": "172.21.0.1",
+              "exit_code": 0,
+              "output_ok": true,
+              "probes": [
+                {
+                  "target": 0,
+                  "ip": "172.19.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                },
+                {
+                  "target": 1,
+                  "ip": "172.20.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                },
+                {
+                  "target": 3,
+                  "ip": "172.22.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                }
+              ]
+            },
+            {
+              "idx": 3,
+              "ip": "172.22.0.1",
+              "exit_code": 0,
+              "output_ok": true,
+              "probes": [
+                {
+                  "target": 0,
+                  "ip": "172.19.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                },
+                {
+                  "target": 1,
+                  "ip": "172.20.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                },
+                {
+                  "target": 2,
+                  "ip": "172.21.0.1",
+                  "connected": false,
+                  "error": "[Errno 101] Network is unreachable"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "cleanup": {
+    "containers": [],
+    "networks": []
+  }
+}

@@ -1,0 +1,226 @@
+{
+  "experiment": "exp3_keyless_gateway",
+  "architecture": "linode_vpc_source_ip_credential_gateway",
+  "timestamp_utc": "2026-12-21T08:34:02.278150+00:00",
+  "run_id": "8d18bf02",
+  "docker_label": "fh-iso-exp=keyless",
+  "runtime": "runc",
+  "image": "python:3.14-slim",
+  "all_passed": true,
+  "passed_count": 13,
+  "total_checks": 13,
+  "checks": [
+    {
+      "id": "1_zero_secrets_audit",
+      "title": "Zero upstream secrets and zero admin tokens in Factory A/B and Relay A/B inspect/environ",
+      "passed": true,
+      "detail": {
+        "fh-factory-a-8d18bf02": {
+          "runtime": "runc",
+          "leaks_in_docker_inspect": 0,
+          "leaks_in_proc_1_environ": 0,
+          "clean": true
+        },
+        "fh-factory-b-8d18bf02": {
+          "runtime": "runc",
+          "leaks_in_docker_inspect": 0,
+          "leaks_in_proc_1_environ": 0,
+          "clean": true
+        },
+        "fh-relay-a-8d18bf02": {
+          "runtime": "runc",
+          "leaks_in_docker_inspect": 0,
+          "leaks_in_proc_1_environ": 0,
+          "clean": true
+        },
+        "fh-relay-b-8d18bf02": {
+          "runtime": "runc",
+          "leaks_in_docker_inspect": 0,
+          "leaks_in_proc_1_environ": 0,
+          "clean": true
+        }
+      }
+    },
+    {
+      "id": "2_network_isolation_audit",
+      "title": "Factories isolated on separate --internal isolated nets; cross-job & Admin :8443 probes blocked",
+      "passed": true,
+      "detail": {
+        "factory_a_runtime": "runc",
+        "factory_b_runtime": "runc",
+        "factory_a_networks": [
+          "fh-job-a-8d18bf02"
+        ],
+        "factory_b_networks": [
+          "fh-job-b-8d18bf02"
+        ],
+        "net_a_internal_isolated": true,
+        "net_b_internal_isolated": true,
+        "probe_factory_a_to_factory_b": {
+          "connected": false,
+          "error": "OSError: [Errno 101] Network is unreachable"
+        },
+        "probe_factory_a_to_docker_bridge_gw": {
+          "connected": false,
+          "error": "OSError: [Errno 101] Network is unreachable"
+        },
+        "probe_factory_a_to_internal_gw": {
+          "connected": false,
+          "error": "TimeoutError: timed out"
+        },
+        "probe_factory_a_to_gw_admin_vpc_ip": {
+          "connected": false,
+          "error": "OSError: [Errno 101] Network is unreachable"
+        },
+        "probe_factory_a_to_gw_admin_admin_ip": {
+          "connected": false,
+          "error": "OSError: [Errno 101] Network is unreachable"
+        },
+        "probe_relay_a_to_gw_admin_vpc_ip": {
+          "connected": false,
+          "error": "ConnectionRefusedError: [Errno 111] Connection refused"
+        },
+        "probe_relay_a_to_gw_admin_admin_ip": {
+          "connected": false,
+          "error": "OSError: [Errno 101] Network is unreachable"
+        }
+      }
+    },
+    {
+      "id": "3_unleased_worker_and_admin_auth",
+      "title": "Unleased Worker C -> 403 (no_active_lease); Admin API without/wrong Bearer -> 401",
+      "passed": true,
+      "detail": {
+        "worker_c_unleased_status": 403,
+        "worker_c_unleased_error": "no_active_lease",
+        "admin_no_auth_status": 401,
+        "admin_wrong_auth_status": 401
+      }
+    },
+    {
+      "id": "4_job_a_messages_req1",
+      "title": "Job A POST /v1/messages (req 1) -> 200; runner key injected, x-api-key & oauth beta stripped",
+      "passed": true,
+      "detail": {
+        "status": 200,
+        "upstream_path": "/api/v1/messages",
+        "upstream_authorization_matches_runner": true,
+        "upstream_x_api_key": null,
+        "upstream_anthropic_beta": "interleaved-thinking-2025-05-14"
+      }
+    },
+    {
+      "id": "5_job_a_images_blocked",
+      "title": "Job A POST /v1/images -> 404 (ACL blocked, upstream NOT called)",
+      "passed": true,
+      "detail": {
+        "status": 404,
+        "unauthorized_upstream_calls": 0,
+        "total_upstream_image_calls": 1
+      }
+    },
+    {
+      "id": "6_job_a_pixabay_blocked",
+      "title": "Job A GET /stock/pixabay/api/?q=bakery -> 404 (ACL blocked, upstream NOT called)",
+      "passed": true,
+      "detail": {
+        "status": 404,
+        "unauthorized_upstream_calls": 0,
+        "total_upstream_pixabay_calls": 1
+      }
+    },
+    {
+      "id": "7_job_a_messages_req2",
+      "title": "Job A POST /v1/messages (req 2) -> 200 (within max_requests=2)",
+      "passed": true,
+      "detail": {
+        "status": 200
+      }
+    },
+    {
+      "id": "8_job_a_messages_req3_budget_cap",
+      "title": "Job A POST /v1/messages (req 3) -> 429 (budget cap max_requests=2 enforced)",
+      "passed": true,
+      "detail": {
+        "status": 429,
+        "body": "{\"error\": \"request_budget_exceeded\", \"message\": \"worker request budget exceeded\", \"source_ip\": \"10.242.10.10\"}"
+      }
+    },
+    {
+      "id": "9_job_b_messages_byok",
+      "title": "Job B POST /v1/messages -> 200; Customer B key injected, x-api-key & oauth beta stripped",
+      "passed": true,
+      "detail": {
+        "status": 200,
+        "upstream_path": "/api/v1/messages",
+        "upstream_authorization_matches_customer_b": true,
+        "upstream_x_api_key": null,
+        "upstream_anthropic_beta": "interleaved-thinking-2025-05-14"
+      }
+    },
+    {
+      "id": "10_job_b_images_byok",
+      "title": "Job B POST /v1/images -> 200; Customer B key injected",
+      "passed": true,
+      "detail": {
+        "status": 200,
+        "upstream_path": "/api/v1/images",
+        "upstream_authorization_matches_customer_b": true
+      }
+    },
+    {
+      "id": "11_job_b_pixabay_key_override",
+      "title": "Job B GET /stock/pixabay/api/?q=bakery&key=attacker-fake -> 200; fake key overridden",
+      "passed": true,
+      "detail": {
+        "status": 200,
+        "upstream_path": "/api/",
+        "upstream_key_matches_master": true,
+        "upstream_query_q": [
+          "bakery"
+        ],
+        "upstream_authorization": null,
+        "upstream_x_api_key": null,
+        "upstream_user_agent": "FactoryHorde runner (stock photos for a website build)"
+      }
+    },
+    {
+      "id": "12_post_turn_revocation",
+      "title": "DELETE Relay B lease -> immediate Factory B replay returns 403 (no_active_lease)",
+      "passed": true,
+      "detail": {
+        "delete_status": 200,
+        "deleted": true,
+        "replay_status": 403,
+        "replay_error": "no_active_lease"
+      }
+    },
+    {
+      "id": "13_cross_worker_ip_isolation_and_ttl",
+      "title": "Worker C survives Relay A revocation; short TTL auto-expires to 403 (lease_expired)",
+      "passed": true,
+      "detail": {
+        "worker_c_initial_status": 200,
+        "relay_a_delete_status": 200,
+        "worker_c_after_relay_a_deleted_status": 200,
+        "worker_c_after_ttl_status": 403,
+        "worker_c_after_ttl_error": "lease_expired"
+      }
+    }
+  ],
+  "telemetry": {
+    "vpc_topology": {
+      "vpc_subnet": "10.242.10.0/24",
+      "admin_subnet": "10.242.11.0/24",
+      "job_a_subnet": "10.242.12.0/24",
+      "job_b_subnet": "10.242.13.0/24",
+      "gateway_vpc_ip": "10.242.10.2",
+      "relay_a_vpc_ip": "10.242.10.10",
+      "relay_b_vpc_ip": "10.242.10.11",
+      "worker_c_vpc_ip": "10.242.10.12"
+    },
+    "total_upstream_calls": 7,
+    "active_leases_after_run": {},
+    "duration_seconds": 8.23
+  }
+}

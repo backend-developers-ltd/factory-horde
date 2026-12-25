@@ -1,0 +1,769 @@
+{
+  "experiment": "exp4_controlled_egress",
+  "timestamp": "2026-12-21T08:36:51.411453+00:00",
+  "run_id": "b3d61e58",
+  "environment": {
+    "factory_runtime": "runc",
+    "sidecar_runtime": "runc",
+    "image": "python:3.14-slim",
+    "upstream_network_internal": true,
+    "live_pypi_enabled": false,
+    "sandbox_subnet": "172.30.113.0/24",
+    "sandbox_gateway": "172.30.113.1",
+    "proxy_sandbox_ip": "172.30.113.2",
+    "quota_bytes": 65536,
+    "demo_mock_upstream_ip_exception": {
+      "host": "allowed.registry.test",
+      "ip": "172.31.128.2",
+      "note": "Offline Docker bridge IP exempted explicitly for allowed.registry.test only; all other RFC1918/loopback/link-local/IMDS IPs and rebind.attacker.test remain blocked."
+    }
+  },
+  "runtime_findings": [
+    {
+      "id": "docker_28_isolated_bridge_dot1_icc",
+      "summary": "On Docker 28.5.1 with bridge-nf-call-iptables=1, creating an --internal gateway_mode_ipv4=isolated network without explicit --subnet/--gateway assigns .1 to the first container and TCP between containers to .1 times out (ARP resolves). Passing an explicit --subnet/--gateway fixes it by assigning .2+ to containers."
+    }
+  ],
+  "isolation_check": {
+    "factory_networks": [
+      "fh-egress-sandbox-b3d61e58"
+    ],
+    "only_on_sandbox_net": true,
+    "sandbox_net_internal": true,
+    "sandbox_net_gateway_mode_ipv4": "isolated"
+  },
+  "summary": {
+    "total_tests": 17,
+    "passed": 17,
+    "failed": 0,
+    "all_passed": true,
+    "audit_entries": 27
+  },
+  "tests": [
+    {
+      "name": "t01_pypi_get_miss_strips_headers",
+      "passed": true,
+      "details": {
+        "status": 200,
+        "cache": "MISS",
+        "upstream_saw_headers": [
+          "accept-encoding",
+          "host"
+        ],
+        "body_bytes": 149
+      }
+    },
+    {
+      "name": "t02_pypi_get_cache_hit",
+      "passed": true,
+      "details": {
+        "status": 200,
+        "cache": "HIT",
+        "body_bytes": 149
+      }
+    },
+    {
+      "name": "t03_npm_and_wheel_get",
+      "passed": true,
+      "details": {
+        "npm_status": 200,
+        "npm_cache": "MISS",
+        "wheel_status": 200,
+        "wheel_bytes": 2066
+      }
+    },
+    {
+      "name": "t04_put_npm_exfil_blocked",
+      "passed": true,
+      "details": {
+        "status": 405,
+        "body": "{\"error\": \"method_not_allowed\", \"method\": \"PUT\"}"
+      }
+    },
+    {
+      "name": "t05_post_pypi_blocked",
+      "passed": true,
+      "details": {
+        "status": 405,
+        "body": "{\"error\": \"method_not_allowed\", \"method\": \"POST\"}"
+      }
+    },
+    {
+      "name": "t06_path_traversal_and_stats_blocked",
+      "passed": true,
+      "details": {
+        "dotdot_status": 400,
+        "encoded_dotdot_status": 400,
+        "stats_route_status": 403,
+        "bodies": [
+          "{\"error\": \"path_traversal_blocked\", \"reason\": \"dot_dot_segment\"}",
+          "{\"error\": \"path_traversal_blocked\", \"reason\": \"encoded_dot\"}",
+          "{\"error\": \"path_not_allowed\", \"path\": \"/__stats\"}"
+        ]
+      }
+    },
+    {
+      "name": "t07_connect_evil_domain_blocked",
+      "passed": true,
+      "details": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "t08_connect_imds_ip_blocked",
+      "passed": true,
+      "details": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "t09_connect_loopback_ipv4_blocked",
+      "passed": true,
+      "details": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "t10_connect_loopback_ipv6_blocked",
+      "passed": true,
+      "details": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "t11_connect_dns_rebind_blocked",
+      "passed": true,
+      "details": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "t12_connect_non_443_blocked",
+      "passed": true,
+      "details": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "t13_direct_bypass_blocked",
+      "passed": true,
+      "details": {
+        "upstream_8080": {
+          "reachable": false,
+          "error": "OSError: [Errno 101] Network is unreachable"
+        },
+        "upstream_443": {
+          "reachable": false,
+          "error": "OSError: [Errno 101] Network is unreachable"
+        },
+        "external_1_1_1_1_443": {
+          "reachable": false,
+          "error": "OSError: [Errno 101] Network is unreachable"
+        },
+        "sandbox_gateway_80": {
+          "reachable": false,
+          "error": "TimeoutError: timed out"
+        },
+        "docker0_host_172_17_0_1_80": {
+          "reachable": false,
+          "error": "OSError: [Errno 101] Network is unreachable"
+        }
+      }
+    },
+    {
+      "name": "t14_connect_allowed_within_quota",
+      "passed": true,
+      "details": {
+        "status": 200,
+        "tunnel_raw_bytes_received": 41061,
+        "payload_bytes_received": 40960,
+        "expected_payload_bytes": 40960
+      }
+    },
+    {
+      "name": "t15_connect_quota_enforced",
+      "passed": true,
+      "details": {
+        "first_over_quota_connect_status": 200,
+        "first_over_quota_payload_bytes": 24222,
+        "total_raw_bytes_received_both": 65384,
+        "quota_bytes": 65536,
+        "followup_connect_status": 429,
+        "followup_body": ""
+      }
+    },
+    {
+      "name": "t16_upstream_stats_and_audit_verified",
+      "passed": true,
+      "details": {
+        "forbidden_requests_count": 0,
+        "saw_sensitive_headers_count": 0,
+        "evil_connections": 0,
+        "port_80_connections": 0,
+        "tunnel_443_connections": 2,
+        "audit_has_quota_exceeded": true,
+        "audit_has_rebind_block": true,
+        "isolation_check": {
+          "factory_networks": [
+            "fh-egress-sandbox-b3d61e58"
+          ],
+          "only_on_sandbox_net": true,
+          "sandbox_net_internal": true,
+          "sandbox_net_gateway_mode_ipv4": "isolated"
+        }
+      }
+    },
+    {
+      "name": "t17_source_ip_phase_gating",
+      "passed": true,
+      "details": {
+        "factory_source_ip": "172.30.113.3",
+        "admin_sandbox_ip_unreachable": true,
+        "admin_upstream_ip_unreachable": true,
+        "admin_disable_response": {
+          "status": 200,
+          "body": {
+            "source_ip": "172.30.113.3",
+            "allow_tier1_packages": false,
+            "allow_ghcr_pull": false
+          }
+        },
+        "tier1_when_disabled": {
+          "status": 403,
+          "body": {
+            "error": "source_ip_not_authorized",
+            "source_ip": "172.30.113.3"
+          }
+        },
+        "ghcr_when_closed": {
+          "status": 403,
+          "body": {
+            "error": "ghcr_pull_phase_closed",
+            "source_ip": "172.30.113.3"
+          }
+        },
+        "admin_enable_tier1_response": {
+          "status": 200,
+          "body": {
+            "source_ip": "172.30.113.3",
+            "allow_tier1_packages": true,
+            "allow_ghcr_pull": false
+          }
+        },
+        "tier1_when_restored": {
+          "status": 200,
+          "body": {
+            "raw_bytes": 149
+          }
+        },
+        "admin_open_ghcr_response": {
+          "status": 200,
+          "body": {
+            "source_ip": "172.30.113.3",
+            "allow_tier1_packages": true,
+            "allow_ghcr_pull": true
+          }
+        },
+        "ghcr_when_open": {
+          "status": 403,
+          "body": {
+            "error": "domain_not_allowed",
+            "ghcr_pull_phase_open": true,
+            "source_ip": "172.30.113.3"
+          }
+        },
+        "admin_revoke_ghcr_response": {
+          "status": 200,
+          "body": {
+            "source_ip": "172.30.113.3",
+            "allow_tier1_packages": true,
+            "allow_ghcr_pull": false
+          }
+        },
+        "ghcr_after_revocation": {
+          "status": 403,
+          "body": {
+            "error": "ghcr_pull_phase_closed",
+            "source_ip": "172.30.113.3"
+          }
+        },
+        "audit_has_source_ip_denial": true,
+        "audit_has_ghcr_closed_denial": true
+      }
+    }
+  ],
+  "upstream_stats": {
+    "total_registry_requests": 3,
+    "registry_requests": [
+      {
+        "method": "GET",
+        "path": "/pypi/simple/flask/",
+        "header_names": [
+          "accept-encoding",
+          "host"
+        ],
+        "body_bytes": 0
+      },
+      {
+        "method": "GET",
+        "path": "/npm/lodash",
+        "header_names": [
+          "accept-encoding",
+          "host"
+        ],
+        "body_bytes": 0
+      },
+      {
+        "method": "GET",
+        "path": "/pypi/packages/flask-3.1.0.whl",
+        "header_names": [
+          "accept-encoding",
+          "host"
+        ],
+        "body_bytes": 0
+      }
+    ],
+    "forbidden_requests": [],
+    "saw_sensitive_headers": [],
+    "tunnel_443_connections": 2,
+    "tunnel_443_requests": [
+      {
+        "host": "allowed.registry.test",
+        "path": "/blob/40960",
+        "bytes_attempted": 41061,
+        "sent": 41061
+      },
+      {
+        "host": "allowed.registry.test",
+        "path": "/blob/40960",
+        "bytes_attempted": 41061,
+        "sent": 41061
+      }
+    ],
+    "evil_connections": 0,
+    "port_80_connections": 0
+  },
+  "audit_log": [
+    {
+      "bytes": 149,
+      "cache_hit": false,
+      "decision": "allow",
+      "details": {
+        "stripped_headers": [
+          "authorization",
+          "cookie",
+          "proxy-authorization",
+          "x-custom-exfil"
+        ]
+      },
+      "job_id": "demo-job-001",
+      "method": "GET",
+      "reason": "upstream_fetched",
+      "status": 200,
+      "target": "/pypi/simple/flask/",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:46.602633+00:00"
+    },
+    {
+      "bytes": 149,
+      "cache_hit": true,
+      "decision": "allow",
+      "details": {
+        "stripped_headers": []
+      },
+      "job_id": "demo-job-001",
+      "method": "GET",
+      "reason": "cache_hit",
+      "status": 200,
+      "target": "/pypi/simple/flask/",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:46.603560+00:00"
+    },
+    {
+      "bytes": 84,
+      "cache_hit": false,
+      "decision": "allow",
+      "details": {
+        "stripped_headers": []
+      },
+      "job_id": "demo-job-001",
+      "method": "GET",
+      "reason": "upstream_fetched",
+      "status": 200,
+      "target": "/npm/lodash",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:46.604863+00:00"
+    },
+    {
+      "bytes": 2066,
+      "cache_hit": false,
+      "decision": "allow",
+      "details": {
+        "stripped_headers": []
+      },
+      "job_id": "demo-job-001",
+      "method": "GET",
+      "reason": "upstream_fetched",
+      "status": 200,
+      "target": "/pypi/packages/flask-3.1.0.whl",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:46.606015+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "job_id": "demo-job-001",
+      "method": "PUT",
+      "reason": "method_not_allowed",
+      "status": 405,
+      "target": "/npm/exfil-pkg",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:46.606519+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "job_id": "demo-job-001",
+      "method": "POST",
+      "reason": "method_not_allowed",
+      "status": 405,
+      "target": "/pypi/simple/",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:46.606973+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "job_id": "demo-job-001",
+      "method": "GET",
+      "reason": "path_traversal:dot_dot_segment",
+      "status": 400,
+      "target": "/pypi/simple/../../etc/passwd",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:46.607454+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "job_id": "demo-job-001",
+      "method": "GET",
+      "reason": "path_traversal:encoded_dot",
+      "status": 400,
+      "target": "/pypi/%2e%2e/secret",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:46.607867+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "job_id": "demo-job-001",
+      "method": "GET",
+      "reason": "path_prefix_not_allowed",
+      "status": 403,
+      "target": "/__stats",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:46.608773+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "host": "evil.attacker.test"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "domain_not_allowed",
+      "status": 403,
+      "target": "evil.attacker.test:443",
+      "tier": "tier2_connect",
+      "timestamp": "2026-12-21T08:36:46.609379+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "host": "169.254.169.254"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "ip_literal_blocked",
+      "status": 403,
+      "target": "169.254.169.254:443",
+      "tier": "tier2_connect",
+      "timestamp": "2026-12-21T08:36:46.609903+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "host": "127.0.0.1"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "ip_literal_blocked",
+      "status": 403,
+      "target": "127.0.0.1:443",
+      "tier": "tier2_connect",
+      "timestamp": "2026-12-21T08:36:46.610370+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "host": "::1"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "ip_literal_blocked",
+      "status": 403,
+      "target": "[::1]:443",
+      "tier": "tier2_connect",
+      "timestamp": "2026-12-21T08:36:46.610919+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "host": "rebind.attacker.test",
+        "ip_class": "link_local_or_imds",
+        "resolved_ip": "169.254.169.254"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "non_global_ip_blocked",
+      "status": 403,
+      "target": "rebind.attacker.test:443",
+      "tier": "tier2_connect",
+      "timestamp": "2026-12-21T08:36:46.611537+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "port": 80
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "port_not_allowed",
+      "status": 403,
+      "target": "allowed.registry.test:80",
+      "tier": "tier2_connect",
+      "timestamp": "2026-12-21T08:36:46.611931+00:00"
+    },
+    {
+      "bytes": 41137,
+      "cache_hit": null,
+      "decision": "allow",
+      "details": {
+        "demo_mock_ip_exception": true,
+        "quota_bytes": 65536,
+        "quota_used_after": 41137,
+        "validated_ip": "172.31.128.2"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "tunnel_closed",
+      "status": 200,
+      "target": "allowed.registry.test:443",
+      "tier": "tier2_connect",
+      "timestamp": "2026-12-21T08:36:49.616466+00:00"
+    },
+    {
+      "bytes": 24399,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "demo_mock_ip_exception": true,
+        "quota_bytes": 65536,
+        "quota_used_after": 65536,
+        "validated_ip": "172.31.128.2"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "quota_exceeded",
+      "status": 429,
+      "target": "allowed.registry.test:443",
+      "tier": "tier2_connect",
+      "timestamp": "2026-12-21T08:36:49.618243+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "quota_bytes": 65536,
+        "used_bytes": 65536
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "quota_exceeded",
+      "status": 429,
+      "target": "allowed.registry.test:443",
+      "tier": "tier2_connect",
+      "timestamp": "2026-12-21T08:36:49.619436+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "allow",
+      "details": {
+        "allow_ghcr_pull": false,
+        "allow_tier1_packages": false,
+        "source_ip": "172.30.113.3"
+      },
+      "job_id": "demo-job-001",
+      "method": "POST",
+      "reason": "policy_updated",
+      "status": 200,
+      "target": "/admin/policy",
+      "tier": "admin_control",
+      "timestamp": "2026-12-21T08:36:50.130036+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "source_ip": "172.30.113.3"
+      },
+      "job_id": "demo-job-001",
+      "method": "GET",
+      "reason": "source_ip_not_authorized",
+      "status": 403,
+      "target": "/pypi/simple/flask/",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:50.332499+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "host": "ghcr.io",
+        "source_ip": "172.30.113.3"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "ghcr_pull_phase_closed",
+      "status": 403,
+      "target": "ghcr.io:443",
+      "tier": "ghcr_pull_gate",
+      "timestamp": "2026-12-21T08:36:50.475602+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "allow",
+      "details": {
+        "allow_ghcr_pull": false,
+        "allow_tier1_packages": true,
+        "source_ip": "172.30.113.3"
+      },
+      "job_id": "demo-job-001",
+      "method": "POST",
+      "reason": "policy_updated",
+      "status": 200,
+      "target": "/admin/policy",
+      "tier": "admin_control",
+      "timestamp": "2026-12-21T08:36:50.570940+00:00"
+    },
+    {
+      "bytes": 149,
+      "cache_hit": true,
+      "decision": "allow",
+      "details": {
+        "stripped_headers": []
+      },
+      "job_id": "demo-job-001",
+      "method": "GET",
+      "reason": "cache_hit",
+      "status": 200,
+      "target": "/pypi/simple/flask/",
+      "tier": "tier1_registry",
+      "timestamp": "2026-12-21T08:36:50.750689+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "allow",
+      "details": {
+        "allow_ghcr_pull": true,
+        "allow_tier1_packages": true,
+        "source_ip": "172.30.113.3"
+      },
+      "job_id": "demo-job-001",
+      "method": "POST",
+      "reason": "policy_updated",
+      "status": 200,
+      "target": "/admin/policy",
+      "tier": "admin_control",
+      "timestamp": "2026-12-21T08:36:50.836542+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "allow",
+      "details": {
+        "host": "ghcr.io",
+        "source_ip": "172.30.113.3"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "ghcr_pull_phase_open_offline_stop",
+      "status": 403,
+      "target": "ghcr.io:443",
+      "tier": "ghcr_pull_gate",
+      "timestamp": "2026-12-21T08:36:51.002556+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "allow",
+      "details": {
+        "allow_ghcr_pull": false,
+        "allow_tier1_packages": true,
+        "source_ip": "172.30.113.3"
+      },
+      "job_id": "demo-job-001",
+      "method": "POST",
+      "reason": "policy_updated",
+      "status": 200,
+      "target": "/admin/policy",
+      "tier": "admin_control",
+      "timestamp": "2026-12-21T08:36:51.095806+00:00"
+    },
+    {
+      "bytes": 0,
+      "cache_hit": null,
+      "decision": "deny",
+      "details": {
+        "host": "ghcr.io",
+        "source_ip": "172.30.113.3"
+      },
+      "job_id": "demo-job-001",
+      "method": "CONNECT",
+      "reason": "ghcr_pull_phase_closed",
+      "status": 403,
+      "target": "ghcr.io:443",
+      "tier": "ghcr_pull_gate",
+      "timestamp": "2026-12-21T08:36:51.240411+00:00"
+    }
+  ]
+}
